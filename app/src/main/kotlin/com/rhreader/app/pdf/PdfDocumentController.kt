@@ -262,6 +262,9 @@ class PdfDocumentController private constructor(
       synchronized(indexLock) {
         cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }.add(key.widthPx)
       }
+    } else {
+      // Bitmap exceeded cache budget and was immediately evicted; avoid infinite re-render loop.
+      failedKeys[key] = true
     }
     inFlight.remove(key)
     mainHandler.post {
@@ -274,12 +277,13 @@ class PdfDocumentController private constructor(
     aspect: Float,
     targetWidth: Int,
   ): Bitmap? {
+    val maxPixels = (cacheBytes.toLong() / 8L).coerceAtLeast(1_500_000L)
     return try {
-      rasterizeRawBitmap(page, aspect, targetWidth)
+      rasterizeRawBitmap(page, aspect, targetWidth, maxPixels)
     } catch (_: OutOfMemoryError) {
       bitmapCache.trimToSize(cacheBytes / 3)
       try {
-        rasterizeRawBitmap(page, aspect, (targetWidth * 3) / 4)
+        rasterizeRawBitmap(page, aspect, (targetWidth * 3) / 4, maxPixels / 2L)
       } catch (_: OutOfMemoryError) {
         bitmapCache.evictAll()
         null
@@ -389,12 +393,20 @@ class PdfDocumentController private constructor(
       page: PdfRenderer.Page,
       aspect: Float,
       reqWidth: Int,
+      maxPixels: Long = 6_000_000L,
     ): Bitmap {
-      var width = reqWidth.coerceIn(240, MAX_RENDER_WIDTH_PX)
-      var height = (width / aspect).toInt().coerceAtLeast(240)
+      val safeAspect = aspect.coerceIn(0.08f, 12.0f)
+      var width = reqWidth.coerceIn(64, MAX_RENDER_WIDTH_PX)
+      var height = (width / safeAspect).toInt().coerceAtLeast(64)
       if (height > MAX_RENDER_HEIGHT_PX) {
         height = MAX_RENDER_HEIGHT_PX
-        width = (height * aspect).toInt().coerceIn(240, MAX_RENDER_WIDTH_PX)
+        width = (height * safeAspect).toInt().coerceIn(64, MAX_RENDER_WIDTH_PX)
+      }
+      val pixels = width.toLong() * height.toLong()
+      if (pixels > maxPixels && pixels > 0L) {
+        val scale = kotlin.math.sqrt(maxPixels.toDouble() / pixels.toDouble())
+        width = (width * scale).toInt().coerceAtLeast(64)
+        height = (height * scale).toInt().coerceAtLeast(64)
       }
       val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
       bmp.eraseColor(Color.WHITE)
@@ -454,7 +466,8 @@ class PdfDocumentController private constructor(
               while (true) {
                 if (cancelled.get()) throw InterruptedException("Cancelled")
                 val read = input.read(buf)
-                if (read <= 0) break
+                if (read < 0) break
+                if (read == 0) continue
                 output.write(buf, 0, read)
               }
             }

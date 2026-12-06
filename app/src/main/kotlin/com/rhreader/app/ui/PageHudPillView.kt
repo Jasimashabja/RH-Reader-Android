@@ -12,42 +12,29 @@ import android.widget.TextView
 import kotlin.math.roundToInt
 
 /**
- * Minimal auto-fading reading status pill with zero buttons.
- * Tap on multi-page PDFs to jump straight to any page.
+ * Minimal auto-fading liquid-glass reading status pill (no dot, warm cream accent).
+ * Tap to open Jump-to-Page (multi-page PDF) and reveal the top-right Light/Dark toggle.
  */
 internal class PageHudPillView(context: Context) : LinearLayout(context) {
-  private val crimsonAccent = 0xFFDC2626.toInt()
-  private val crimsonGlow = 0xFFF87171.toInt()
+  private val creamAccent = 0xFFF2DBC4.toInt()
+  private val creamGlow = 0xFFFFF5EA.toInt()
   private val trackWidthPx = context.dp(104f)
   private val trackHeightPx = context.dp(2.5f).coerceAtLeast(2)
 
-  private val dotView: View
   private val labelText: TextView
   private val trackContainer: FrameLayout
   private val progressFill: View
 
   private var isShownState = false
-  private var isDark = true
+  private var isDark = false
   private var progressFraction = 0f
 
   init {
     orientation = VERTICAL
     gravity = Gravity.CENTER_HORIZONTAL
-    val padH = context.dp(14f)
+    val padH = context.dp(16f)
     val padV = context.dp(8f)
     setPadding(padH, padV, padH, padV)
-
-    val row = LinearLayout(context).apply {
-      orientation = HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-    }
-
-    dotView = View(context).apply {
-      background = roundRect(crimsonAccent, context.dpF(3f))
-    }
-    row.addView(dotView, LayoutParams(context.dp(5f), context.dp(5f)).apply {
-      marginEnd = context.dp(7f)
-    })
 
     labelText = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -55,13 +42,12 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
       letterSpacing = 0.02f
       fontFeatureSettings = "tnum"
     }
-    row.addView(labelText)
-    addView(row)
+    addView(labelText)
 
     trackContainer = FrameLayout(context)
     progressFill = View(context).apply {
       background = gradientRect(
-        colors = intArrayOf(crimsonAccent, crimsonGlow),
+        colors = intArrayOf(creamAccent, creamGlow),
         radiusPx = trackHeightPx.toFloat(),
         orientation = GradientDrawable.Orientation.LEFT_RIGHT,
       )
@@ -78,16 +64,16 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     elevation = context.dpF(6f)
     alpha = 0f
     visibility = GONE
-    applyTheme(darkMode = true)
+    applyTheme(darkMode = false)
   }
 
   fun applyTheme(darkMode: Boolean) {
     isDark = darkMode
-    val surface = if (darkMode) 0xE011131B.toInt() else 0xF0FFFFFF.toInt()
-    val topBorder = if (darkMode) 0x38FFFFFF else 0x260F172A
-    val bottomBorder = if (darkMode) 0x0DFFFFFF else 0x100F172A
-    val primaryText = if (darkMode) 0xFFF3F4F6.toInt() else 0xFF0F172A.toInt()
-    val trackBg = if (darkMode) 0x26FFFFFF else 0x1A0F172A
+    val surface = if (darkMode) 0xE61C0A12.toInt() else 0xEB6B0A28.toInt()
+    val topBorder = if (darkMode) 0x42FFF0E0 else 0x52FFF0E0
+    val bottomBorder = if (darkMode) 0x12FFF0E0 else 0x1AFFF0E0
+    val primaryText = 0xFFFFF5EB.toInt()
+    val trackBg = if (darkMode) 0x2EFFF0E0 else 0x36FFF0E0
 
     background = glassPanel(surface, context.dpF(20f), topBorder, bottomBorder, context.dp(1f).coerceAtLeast(1))
     labelText.setTextColor(primaryText)
@@ -99,7 +85,7 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     totalPages: Int,
     zoom: Float = 1f,
     singlePageMode: Boolean = false,
-    onClickJump: (() -> Unit)?,
+    onClickPill: (() -> Unit)?,
   ) {
     val safeTotal = totalPages.coerceAtLeast(1)
     val safeCur = currentPageOneBased.coerceIn(1, safeTotal)
@@ -112,22 +98,31 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     val modeLabel = if (singlePageMode) "  ·  Single" else ""
     labelText.text = "$safeCur / $safeTotal$zoomLabel$modeLabel"
     setProgress(if (safeTotal <= 1) 1f else safeCur.toFloat() / safeTotal.toFloat())
-    if (onClickJump != null && safeTotal > 1) {
+    if (onClickPill != null) {
       isClickable = true
-      setOnClickListener { onClickJump() }
+      setOnClickListener { onClickPill() }
     } else {
       isClickable = false
       setOnClickListener(null)
     }
   }
 
-  fun updateProgress(fraction: Float, singlePageMode: Boolean = false) {
+  fun updateProgress(
+    fraction: Float,
+    singlePageMode: Boolean = false,
+    onClickPill: (() -> Unit)? = null,
+  ) {
     val clamped = fraction.coerceIn(0f, 1f)
     val modeLabel = if (singlePageMode) "  ·  Single" else ""
     labelText.text = "${(clamped * 100f).roundToInt()}%$modeLabel"
     setProgress(clamped)
-    isClickable = false
-    setOnClickListener(null)
+    if (onClickPill != null) {
+      isClickable = true
+      setOnClickListener { onClickPill() }
+    } else {
+      isClickable = false
+      setOnClickListener(null)
+    }
   }
 
   private fun setProgress(fraction: Float) {

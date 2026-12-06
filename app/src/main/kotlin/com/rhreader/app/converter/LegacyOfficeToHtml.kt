@@ -86,12 +86,14 @@ object LegacyOfficeToHtml {
             pre, code { font-family: monospace; font-size: 13.5px; background: #f8fafc; }
             pre { padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; white-space: pre-wrap; overflow-wrap: break-word; }
             pre.plain { background: transparent; border: none; padding: 0; font-size: 14px; line-height: 1.48; }
-            blockquote { border-left: 3px solid #dc2626; border-radius: 0 6px 6px 0; margin: 8px 0; padding: 6px 12px; color: #475569; background: #f8fafc; }
+            blockquote { border-left: 3px solid #8F0B2F; border-radius: 0 6px 6px 0; margin: 8px 0; padding: 6px 12px; color: #475569; background: #f8fafc; }
             .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; }
             table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
             th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
             th { background: #f1f5f9; font-weight: 700; }
-            .legacy-slide { margin-bottom: 20px; padding: 14px; border: 1px solid #cbd5e1; border-radius: 8px; }
+            .slide-wrap { margin-bottom: 16px; }
+            .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; }
+            .legacy-slide { width: 100%; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px; background: #ffffff; box-shadow: 0 4px 14px rgba(0,0,0,0.08); overflow-y: auto; }
             .legacy-slide h1 { font-size: 18px; color: #1e3a5f; }
         """.trimIndent()
 
@@ -104,7 +106,8 @@ object LegacyOfficeToHtml {
         var remaining = maxBytes
         while (remaining > 0) {
             val read = input.read(buf, 0, minOf(buf.size, remaining))
-            if (read <= 0) break
+            if (read < 0) break
+            if (read == 0) continue
             out.write(buf, 0, read)
             remaining -= read
         }
@@ -123,7 +126,8 @@ object LegacyOfficeToHtml {
         while (true) {
             val toRead = minOf(buf.size, MAX_TEXT_BYTES - total + 1)
             val read = input.read(buf, 0, toRead)
-            if (read <= 0) break
+            if (read < 0) break
+            if (read == 0) continue
             if (total + read > MAX_TEXT_BYTES) {
                 val keep = MAX_TEXT_BYTES - total
                 if (keep > 0) out.write(buf, 0, keep)
@@ -554,9 +558,14 @@ object LegacyOfficeToHtml {
             val slides = extractPptSlides(ppt)
             val sb = StringBuilder()
             for ((i, s) in slides.withIndex()) {
-                sb.append("<section class=\"legacy-slide\"><h1>Slide ").append(i + 1).append("</h1>")
-                for (p in s) sb.append("<p>").append(htmlEscape(p)).append("</p>")
-                sb.append("</section>")
+                sb.append("<div class=\"slide-wrap\"><div class=\"slide-num\">Slide ")
+                    .append(i + 1).append(" / ").append(slides.size)
+                    .append("</div><section class=\"slide legacy-slide\">")
+                for ((idx, p) in s.withIndex()) {
+                    val tag = if (idx == 0 && p.length <= 120) "h2" else "p"
+                    sb.append('<').append(tag).append('>').append(htmlEscape(p)).append("</").append(tag).append('>')
+                }
+                sb.append("</section></div>")
             }
             return sb.toString().ifEmpty { "<p>No readable slide text found.</p>" }
         }
@@ -969,13 +978,13 @@ object LegacyOfficeToHtml {
             }
             return out.toByteArray()
         }
-        val dir = readChain(firstDir)
+        val dir = readChain(firstDir, data.size)
         val db = ByteBuffer.wrap(dir).order(ByteOrder.LITTLE_ENDIAN)
 
         // Read MiniFAT + Root Entry mini-stream container for small (<4 KB) streams like 0Table/1Table.
         val miniFat = ArrayList<Int>()
         if (firstMiniFat >= 0) {
-            val mfBytes = readChain(firstMiniFat)
+            val mfBytes = readChain(firstMiniFat, data.size)
             val mfb = ByteBuffer.wrap(mfBytes).order(ByteOrder.LITTLE_ENDIAN)
             for (i in 0 until mfBytes.size / 4) miniFat.add(mfb.getInt(i * 4))
         }
@@ -1016,7 +1025,7 @@ object LegacyOfficeToHtml {
                         } else if (miniContainer.isNotEmpty() && miniFat.isNotEmpty()) {
                             readMiniChain(startSec, safeSz)
                         } else {
-                            continue
+                            readChain(startSec, safeSz)
                         }
                     }
                 }

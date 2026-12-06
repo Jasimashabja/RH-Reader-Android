@@ -11,8 +11,8 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 25
-    versionName = "5.4"
+    versionCode = 30
+    versionName = "6.4"
 
     if (enableNativeKernel) {
       ndk {
@@ -45,6 +45,10 @@ android {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
   }
+  testOptions {
+    unitTests.isReturnDefaultValues = true
+  }
+
   buildFeatures {
     aidl = false
     buildConfig = false

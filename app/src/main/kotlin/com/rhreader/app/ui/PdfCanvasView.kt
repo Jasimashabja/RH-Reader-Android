@@ -164,13 +164,13 @@ internal class PdfCanvasView(
   private val spinnerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = context.dpF(2f)
-    color = 0x2EDC2626
+    color = 0x2E8F0B2F
   }
   private val spinnerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = context.dpF(2f)
     strokeCap = Paint.Cap.ROUND
-    color = 0xFFDC2626.toInt()
+    color = 0xFF8F0B2F.toInt()
   }
   private val errorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     textSize = context.dpF(12.5f)
@@ -319,7 +319,7 @@ internal class PdfCanvasView(
     shadowPaint.color = if (darkMode) 0x4A000000 else 0x180F172A
     rimPaint.color = if (darkMode) 0x16FFFFFF else 0x120F172A
     errorTextPaint.color = if (darkMode) 0xFF9CA3AF.toInt() else 0xFF4B5563.toInt()
-    val edgeColor = if (darkMode) 0x55EF4444 else 0x44DC2626
+    val edgeColor = if (darkMode) 0x55F3DEC8 else 0x448F0B2F
     topEdge.color = edgeColor
     bottomEdge.color = edgeColor
     leftEdge.color = edgeColor
@@ -416,6 +416,7 @@ internal class PdfCanvasView(
 
   fun toggleSinglePageMode(focusPage: Int = currentPage) {
     isScrubbingFastBar = false
+    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     cancelFlingAndAnimations()
     releaseAllEdges()
 
@@ -473,6 +474,7 @@ internal class PdfCanvasView(
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
     if (w <= 0 || h <= 0 || controller.pageCount == 0) return
+    isScrubbingFastBar = false
     cancelFlingAndAnimations()
     panX = 0f
     panY = 0f
@@ -990,8 +992,12 @@ internal class PdfCanvasView(
     if (maxY <= 1f) return false
 
     val elapsed = SystemClock.uptimeMillis() - lastScrollActivityMs
-    if (elapsed >= 1300L) return false
-    val alphaFactor = if (elapsed <= 1050L) 1f else (1f - (elapsed - 1050f) / 250f).coerceIn(0f, 1f)
+    if (!isScrubbingFastBar && elapsed >= 1300L) return false
+    val alphaFactor = when {
+      isScrubbingFastBar -> 1f
+      elapsed <= 1050L -> 1f
+      else -> (1f - (elapsed - 1050f) / 250f).coerceIn(0f, 1f)
+    }
 
     val trackTop = topInsetPx + baseTopPadPx
     val trackBottom = (h - bottomInsetPx - baseTopPadPx).coerceAtLeast(trackTop + 40f)
@@ -1001,12 +1007,13 @@ internal class PdfCanvasView(
     val progress = (scrollYPos / maxY).coerceIn(0f, 1f)
     val thumbTop = trackTop + (trackH - thumbH) * progress
 
-    val baseAlpha = if (darkMode) 150 else 135
+    val baseAlpha = if (isScrubbingFastBar) 235 else if (darkMode) 170 else 155
     val a = (baseAlpha * alphaFactor).roundToInt().coerceIn(0, 255)
-    scrollbarPaint.color = (a shl 24) or (if (darkMode) 0x00EF4444 else 0x00DC2626)
+    scrollbarPaint.color = (a shl 24) or (if (darkMode) 0x00F3DEC8 else 0x008F0B2F)
 
+    val activeBarW = if (isScrubbingFastBar) scrollbarWidthPx * 1.65f else scrollbarWidthPx
     val right = w - scrollbarMarginPx
-    val left = right - scrollbarWidthPx
+    val left = right - activeBarW
     scrollbarRect.set(left, thumbTop, right, thumbTop + thumbH)
     canvas.drawRoundRect(scrollbarRect, scrollbarWidthPx, scrollbarWidthPx, scrollbarPaint)
     return true
@@ -1158,9 +1165,9 @@ internal class PdfCanvasView(
     val top = (scrubTouchY - bubbleH * 0.5f).coerceIn(minTop, maxTop)
     scrubBubbleRect.set(left, top, right, top + bubbleH)
 
-    scrubBubbleBgPaint.color = if (darkMode) 0xEB12151F.toInt() else 0xF5FFFFFF.toInt()
-    scrubBubbleRimPaint.color = if (darkMode) 0x38FFFFFF else 0x240F172A
-    scrubBubbleTextPaint.color = if (darkMode) 0xFFF3F4F6.toInt() else 0xFF0F172A.toInt()
+    scrubBubbleBgPaint.color = if (darkMode) 0xEB1C0A12.toInt() else 0xEB6B0A28.toInt()
+    scrubBubbleRimPaint.color = if (darkMode) 0x48FFF0E0 else 0x52FFF0E0
+    scrubBubbleTextPaint.color = 0xFFFFF5EB.toInt()
 
     val r = bubbleH * 0.5f
     canvas.drawRoundRect(scrubBubbleRect, r, r, scrubBubbleBgPaint)
@@ -1232,10 +1239,11 @@ internal class PdfCanvasView(
     velocityTracker?.addMovement(event)
 
     // Right-edge fast-scrubber drag on long PDFs (8+ pages in Continuous mode at 1x).
-    if (!singlePageMode && controller.pageCount >= 8 && zoom <= 1.05f && width > 0) {
+    if (isScrubbingFastBar || (!singlePageMode && controller.pageCount >= 8 && zoom <= 1.05f && width > 0)) {
       when (event.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
-          val canGrab = (SystemClock.uptimeMillis() - lastScrollActivityMs < 1400L) &&
+          val canGrab = lastScrollActivityMs > 0L &&
+            (SystemClock.uptimeMillis() - lastScrollActivityMs < 1400L) &&
             event.x >= width - scrubberTouchZonePx
           if (canGrab) {
             isScrubbingFastBar = true
@@ -1244,12 +1252,19 @@ internal class PdfCanvasView(
             return true
           }
         }
+        MotionEvent.ACTION_POINTER_DOWN -> if (isScrubbingFastBar) {
+          isScrubbingFastBar = false
+          recycleVelocityTracker()
+          invalidate()
+          return true
+        }
         MotionEvent.ACTION_MOVE -> if (isScrubbingFastBar) {
           scrubToTouchY(event.y)
           return true
         }
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (isScrubbingFastBar) {
           isScrubbingFastBar = false
+          recycleVelocityTracker()
           invalidate()
           return true
         }

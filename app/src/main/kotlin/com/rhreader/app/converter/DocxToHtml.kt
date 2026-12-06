@@ -110,7 +110,7 @@ object DocxToHtml {
                 h4 { font-size: 15.5px; font-weight: 600; color: #334155; }
                 p.doc-title { font-size: 26px; font-weight: 700; color: #0f172a; margin-bottom: 4px; line-height: 1.2; }
                 p.doc-subtitle { font-size: 16px; color: #475569; margin-bottom: 14px; }
-                p.doc-quote { border-left: 3px solid #dc2626; padding: 6px 12px; margin: 8px 0; color: #475569; background: #f8fafc; font-style: italic; }
+                p.doc-quote { border-left: 3px solid #8F0B2F; padding: 6px 12px; margin: 8px 0; color: #475569; background: #f8fafc; font-style: italic; }
                 ul, ol { margin: 4px 0 8px 0; padding-left: 22px; }
                 li { margin: 3px 0; }
                 .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 12px 0; }

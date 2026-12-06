@@ -2,7 +2,6 @@ package com.rhreader.app.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
 import android.graphics.Typeface
 import android.text.Editable
 import android.text.InputFilter
@@ -21,17 +20,23 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.roundToInt
 
-/** Lightweight pure-Android Jump-to-Page overlay with numeric input + touch-scrubbable bar. */
+/**
+ * Lightweight on-demand liquid-glass Jump-to-Page overlay:
+ * numeric input, touch-scrubbable bar, quick Single/Scroll toggle, and 1-tap Return-to-Previous-Page.
+ */
 @SuppressLint("ClickableViewAccessibility")
 internal class JumpToPageOverlayView(
   context: Context,
   private val onDismiss: () -> Unit,
   private val onJumpToPage: (Int) -> Unit,
+  private val onToggleSinglePageMode: () -> Unit,
 ) : FrameLayout(context) {
 
-  private val crimson = 0xFFDC2626.toInt()
+  private val accentBurgundy = 0xFF8F0B2F.toInt()
+  private val accentCream = 0xFFF3DEC8.toInt()
   private val card: LinearLayout
   private val titleView: TextView
+  private val modeChip: TextView
   private val inputField: EditText
   private val goButton: TextView
   private val scrubContainer: FrameLayout
@@ -39,10 +44,14 @@ internal class JumpToPageOverlayView(
   private val scrubFill: View
   private val scrubThumb: View
   private val thumbSizePx = context.dp(16f)
+  private val footerRow: LinearLayout
   private val hintView: TextView
+  private val returnChip: TextView
 
   private var totalPages = 1
   private var selectedPage = 1
+  private var returnTargetPage: Int? = null
+  private var singlePageActive = false
   private var updatingTextInternally = false
   private var bottomImeInsetPx = 0
   private var isDismissing = false
@@ -59,12 +68,33 @@ internal class JumpToPageOverlayView(
       isClickable = true
     }
 
+    // Header row: Page progress title + subtle Single/Scroll view chip
+    val headerRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
     titleView = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       fontFeatureSettings = "tnum"
     }
-    card.addView(titleView)
+    headerRow.addView(titleView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+    modeChip = TextView(context).apply {
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      setPadding(context.dp(11f), context.dp(5f), context.dp(11f), context.dp(5f))
+      isClickable = true
+      attachPressScale(0.95f)
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        singlePageActive = !singlePageActive
+        updateModeChipText()
+        onToggleSinglePageMode()
+      }
+    }
+    headerRow.addView(modeChip)
+    card.addView(headerRow)
 
     val row = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
@@ -109,14 +139,15 @@ internal class JumpToPageOverlayView(
 
     goButton = TextView(context).apply {
       text = "Go"
-      setTextColor(Color.WHITE)
+      setTextColor(0xFFFFF5EB.toInt())
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       gravity = Gravity.CENTER
       val ph = context.dp(18f)
       val pv = context.dp(11f)
       setPadding(ph, pv, ph, pv)
-      background = withRipple(roundRect(crimson, context.dpF(12f)), 0x33FFFFFF)
+      background = withRipple(roundRect(accentBurgundy, context.dpF(12f)), 0x33FFF0E0)
+      attachPressScale(0.96f)
       setOnClickListener { submit() }
     }
     row.addView(
@@ -136,7 +167,7 @@ internal class JumpToPageOverlayView(
     scrubContainer = FrameLayout(context)
     scrubTrack = FrameLayout(context)
     scrubFill = View(context).apply {
-      background = roundRect(crimson, context.dpF(6f))
+      background = roundRect(accentCream, context.dpF(6f))
     }
     scrubTrack.addView(
       scrubFill,
@@ -147,7 +178,7 @@ internal class JumpToPageOverlayView(
       LayoutParams(LayoutParams.MATCH_PARENT, context.dp(6f), Gravity.CENTER_VERTICAL),
     )
     scrubThumb = View(context).apply {
-      background = roundRect(crimson, thumbSizePx * 0.5f, Color.WHITE, context.dp(2f).coerceAtLeast(2))
+      background = roundRect(accentCream, thumbSizePx * 0.5f, accentBurgundy, context.dp(2f).coerceAtLeast(2))
       elevation = context.dpF(3f)
     }
     scrubContainer.addView(
@@ -180,14 +211,37 @@ internal class JumpToPageOverlayView(
       },
     )
 
+    footerRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
     hintView = TextView(context).apply {
-      text = "Drag bar or enter page · Tap outside to close"
+      text = "Drag bar or enter page"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
     }
+    footerRow.addView(hintView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+    returnChip = TextView(context).apply {
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      setPadding(context.dp(10f), context.dp(4f), context.dp(10f), context.dp(4f))
+      isClickable = true
+      attachPressScale(0.95f)
+      visibility = GONE
+      setOnClickListener {
+        val target = returnTargetPage ?: return@setOnClickListener
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        hideKeyboard()
+        visibility = GONE
+        onJumpToPage(target.coerceIn(1, totalPages))
+      }
+    }
+    footerRow.addView(returnChip)
+
     card.addView(
-      hintView,
-      LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        topMargin = context.dp(4f)
+      footerRow,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = context.dp(8f)
       },
     )
 
@@ -199,10 +253,32 @@ internal class JumpToPageOverlayView(
     visibility = GONE
   }
 
-  fun show(currentPageOneBased: Int, total: Int, darkMode: Boolean) {
+  private fun updateModeChipText() {
+    modeChip.text = if (singlePageActive) "Single Page" else "Scroll View"
+  }
+
+  fun show(
+    currentPageOneBased: Int,
+    total: Int,
+    darkMode: Boolean,
+    singlePageMode: Boolean = false,
+    previousPageOneBased: Int? = null,
+  ) {
     isDismissing = false
     totalPages = total.coerceAtLeast(1)
     selectedPage = currentPageOneBased.coerceIn(1, totalPages)
+    singlePageActive = singlePageMode
+    updateModeChipText()
+
+    val validReturn = previousPageOneBased?.takeIf { it in 1..totalPages && it != selectedPage }
+    returnTargetPage = validReturn
+    if (validReturn != null) {
+      returnChip.text = "Back to p. $validReturn"
+      returnChip.visibility = VISIBLE
+    } else {
+      returnChip.visibility = GONE
+    }
+
     val pct = ((selectedPage.toFloat() / totalPages.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
     titleView.text = "Page $selectedPage of $totalPages  ·  $pct%"
     setTextQuietly(selectedPage.toString())
@@ -219,18 +295,27 @@ internal class JumpToPageOverlayView(
   }
 
   fun applyTheme(darkMode: Boolean) {
-    val cardBg = if (darkMode) 0xF512151F.toInt() else 0xFAFFFFFF.toInt()
-    val topBorder = if (darkMode) 0x38FFFFFF else 0x240F172A
-    val bottomBorder = if (darkMode) 0x0EFFFFFF else 0x120F172A
-    val cardBorder = if (darkMode) 0x24FFFFFF else 0x1A0F172A
-    val fieldBg = if (darkMode) 0xFF1A1E29.toInt() else 0xFFF1F5F9.toInt()
-    val primaryText = if (darkMode) 0xFFF3F4F6.toInt() else 0xFF0F172A.toInt()
-    val secondaryText = if (darkMode) 0xFF9CA3AF.toInt() else 0xFF4B5563.toInt()
-    val trackBg = if (darkMode) 0x26FFFFFF else 0x1C0F172A
+    val cardBg = if (darkMode) 0xF51A0B12.toInt() else 0xFAFFFBF8.toInt()
+    val topBorder = if (darkMode) 0x38FFF0E0 else 0x266E0826
+    val bottomBorder = if (darkMode) 0x10FFF0E0 else 0x126E0826
+    val cardBorder = if (darkMode) 0x28FFF0E0 else 0x1E6E0826
+    val fieldBg = if (darkMode) 0xFF26111B.toInt() else 0xFFF7EFEA.toInt()
+    val primaryText = if (darkMode) 0xFFFFF5EB.toInt() else 0xFF2B0A16.toInt()
+    val secondaryText = if (darkMode) 0xFFCDB8C0.toInt() else 0xFF7A5662.toInt()
+    val trackBg = if (darkMode) 0x26FFF0E0 else 0x1C6E0826
+    val chipBg = if (darkMode) 0x24FFF0E0 else 0x148F0B2F
+    val chipBorder = if (darkMode) 0x3AFFF0E0 else 0x2C8F0B2F
+    val chipText = if (darkMode) 0xFFFFF0E0.toInt() else 0xFF7D0A29.toInt()
+    val chipRipple = if (darkMode) 0x24FFF0E0 else 0x1A8F0B2F
+    val stroke1 = context.dp(1f).coerceAtLeast(1)
 
-    card.background = glassPanel(cardBg, context.dpF(20f), topBorder, bottomBorder, context.dp(1f).coerceAtLeast(1))
+    card.background = glassPanel(cardBg, context.dpF(20f), topBorder, bottomBorder, stroke1)
     titleView.setTextColor(primaryText)
-    inputField.background = roundRect(fieldBg, context.dpF(12f), cardBorder, context.dp(1f).coerceAtLeast(1))
+    modeChip.setTextColor(chipText)
+    modeChip.background = withRipple(roundRect(chipBg, context.dpF(12f), chipBorder, stroke1), chipRipple)
+    returnChip.setTextColor(chipText)
+    returnChip.background = withRipple(roundRect(chipBg, context.dpF(12f), chipBorder, stroke1), chipRipple)
+    inputField.background = roundRect(fieldBg, context.dpF(12f), cardBorder, stroke1)
     inputField.setTextColor(primaryText)
     scrubTrack.background = roundRect(trackBg, context.dpF(6f))
     hintView.setTextColor(secondaryText)

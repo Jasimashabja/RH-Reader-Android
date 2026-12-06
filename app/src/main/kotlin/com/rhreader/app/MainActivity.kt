@@ -46,10 +46,12 @@ class MainActivity : Activity() {
   private var closingReaderView: ReaderView? = null
   private var resolvingOverlay: FrameLayout? = null
 
-  private var systemDarkMode = false
+  private var appDarkMode = false
+  private var maxSavedFiles = 0
   private var activeDoc: ActiveDocument? = null
   private var resolvingIncoming = false
   private var intentConsumed = false
+  private var launchedFromExternalApp = false
 
   private var topInsetPx = 0
   private var bottomInsetPx = 0
@@ -69,15 +71,13 @@ class MainActivity : Activity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    systemDarkMode = isNightMode(resources.configuration)
-
-    rootContainer = FrameLayout(this)
-    setContentView(rootContainer)
-    configureEdgeToEdge(systemDarkMode)
-    setupWindowInsets()
+    maxSavedFiles = loadHistoryLimit()
+    appDarkMode = false
 
     if (savedInstanceState != null) {
       intentConsumed = savedInstanceState.getBoolean(STATE_INTENT_CONSUMED, false)
+      launchedFromExternalApp = savedInstanceState.getBoolean(STATE_EXTERNAL_LAUNCH, false)
+      appDarkMode = savedInstanceState.getBoolean(STATE_DARK_MODE, false)
       val savedUri = savedInstanceState.getString(STATE_ACTIVE_URI)
       val savedName = savedInstanceState.getString(STATE_ACTIVE_NAME)
       val savedExt = savedInstanceState.getString(STATE_ACTIVE_EXT)
@@ -88,11 +88,17 @@ class MainActivity : Activity() {
       }
     }
 
+    rootContainer = FrameLayout(this)
+    setContentView(rootContainer)
+    configureEdgeToEdge(appDarkMode)
+    setupWindowInsets()
+
     val launchUri = if (!intentConsumed) extractUriFromIntent(intent) else null
     val restoredDoc = activeDoc
     when {
       launchUri != null -> {
         intentConsumed = true
+        launchedFromExternalApp = true
         launchResolveIncoming(launchUri)
       }
       restoredDoc != null -> {
@@ -111,19 +117,13 @@ class MainActivity : Activity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
-      applySystemBarContrast(systemDarkMode)
+      applySystemBarContrast(appDarkMode)
     }
   }
 
   override fun onResume() {
     super.onResume()
-    val currentDark = isNightMode(resources.configuration)
-    if (currentDark != systemDarkMode) {
-      systemDarkMode = currentDark
-      applySystemBarContrast(currentDark)
-      quickOpenView?.applyTheme(currentDark)
-      readerView?.applyTheme(currentDark)
-    }
+    applySystemBarContrast(appDarkMode)
     quickOpenView?.refreshRelativeTimes()
   }
 
@@ -145,6 +145,8 @@ class MainActivity : Activity() {
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     outState.putBoolean(STATE_INTENT_CONSUMED, intentConsumed)
+    outState.putBoolean(STATE_EXTERNAL_LAUNCH, launchedFromExternalApp)
+    outState.putBoolean(STATE_DARK_MODE, appDarkMode)
     activeDoc?.let { doc ->
       outState.putString(STATE_ACTIVE_URI, doc.uriKey)
       outState.putString(STATE_ACTIVE_NAME, doc.displayName)
@@ -154,22 +156,19 @@ class MainActivity : Activity() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    val nextDark = isNightMode(newConfig)
-    if (nextDark != systemDarkMode) {
-      systemDarkMode = nextDark
-      applySystemBarContrast(nextDark)
-      quickOpenView?.applyTheme(nextDark)
-      readerView?.applyTheme(nextDark)
-      resolvingOverlay?.setBackgroundColor(if (nextDark) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
-    }
+    applySystemBarContrast(appDarkMode)
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    extractUriFromIntent(intent)?.let { uri ->
+    val uri = extractUriFromIntent(intent)
+    if (uri != null) {
       intentConsumed = true
+      launchedFromExternalApp = true
       launchResolveIncoming(uri)
+    } else if (intent.action == Intent.ACTION_MAIN) {
+      launchedFromExternalApp = false
     }
   }
 
@@ -265,7 +264,11 @@ class MainActivity : Activity() {
         View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
       if (!dark) {
         @Suppress("DEPRECATION")
-        flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+          @Suppress("DEPRECATION")
+          flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
       }
       @Suppress("DEPRECATION")
       window.decorView.systemUiVisibility = flags
@@ -297,7 +300,7 @@ class MainActivity : Activity() {
   private fun showResolvingSpinner() {
     if (resolvingOverlay != null) return
     val overlay = FrameLayout(this).apply {
-      setBackgroundColor(if (systemDarkMode) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
+      setBackgroundColor(if (appDarkMode) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
       val spinner = SpinnerView(this@MainActivity, strokeDp = 2.5f)
       addView(spinner, FrameLayout.LayoutParams(dp(28f), dp(28f), Gravity.CENTER))
     }
@@ -311,6 +314,7 @@ class MainActivity : Activity() {
   }
 
   private fun showHomeScreen() {
+    launchedFromExternalApp = false
     removeResolvingSpinner()
     readerView?.let {
       it.release()
@@ -323,14 +327,20 @@ class MainActivity : Activity() {
     val existing = quickOpenView
     val home = if (existing != null) {
       existing.visibility = View.VISIBLE
-      existing.applyTheme(systemDarkMode)
+      existing.setHistoryLimit(maxSavedFiles)
+      existing.applyTheme(appDarkMode)
       existing
     } else {
       QuickOpenView(
         context = this,
-        initialDarkMode = systemDarkMode,
-        onPickDocument = { launchDocumentPicker() },
+        initialDarkMode = appDarkMode,
+        initialHistoryLimit = maxSavedFiles,
+        onPickDocument = {
+          launchedFromExternalApp = false
+          launchDocumentPicker()
+        },
         onOpenRecent = { item ->
+          launchedFromExternalApp = false
           val parsed = runCatching { Uri.parse(item.uriKey) }.getOrNull()
           if (parsed != null) {
             openDocumentView(
@@ -343,11 +353,30 @@ class MainActivity : Activity() {
             )
           }
         },
+        onTogglePin = { item ->
+          database.setPinnedAsync(item.uriKey, !item.pinned) { refreshHomeRecents() }
+        },
         onDeleteRecent = { item ->
           database.deleteStateAsync(item.uriKey) { refreshHomeRecents() }
         },
         onClearAllRecent = {
           database.clearAllAsync { refreshHomeRecents() }
+        },
+        onChangeHistoryLimit = { nextLimit ->
+          maxSavedFiles = nextLimit
+          saveHistoryLimit(nextLimit)
+          if (nextLimit > 0) {
+            database.enqueueTrimToLimit(nextLimit) { refreshHomeRecents() }
+          } else {
+            refreshHomeRecents()
+          }
+        },
+        onToggleTheme = {
+          val nextDark = !appDarkMode
+          appDarkMode = nextDark
+          applySystemBarContrast(nextDark)
+          quickOpenView?.applyTheme(nextDark)
+          readerView?.applyTheme(nextDark)
         },
       ).also { v ->
         v.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
@@ -360,7 +389,8 @@ class MainActivity : Activity() {
   }
 
   private fun refreshHomeRecents() {
-    database.listRecentDocumentsAsync { list ->
+    val queryLimit = if (maxSavedFiles > 0) (maxSavedFiles + 50) else 200
+    database.listRecentDocumentsAsync(queryLimit) { list ->
       if (!isDestroyed) {
         quickOpenView?.setRecentDocuments(list)
       }
@@ -385,8 +415,14 @@ class MainActivity : Activity() {
       uriKey = doc.uriKey,
       displayName = doc.displayName,
       extension = doc.extension,
-      initialDarkMode = systemDarkMode,
+      initialDarkMode = appDarkMode,
+      maxSavedFiles = maxSavedFiles,
       database = database,
+      onThemeChanged = { nextDark ->
+        appDarkMode = nextDark
+        applySystemBarContrast(nextDark)
+        quickOpenView?.applyTheme(nextDark)
+      },
       onRemoveFromRecents = {
         val keyToRemove = doc.uriKey
         closeReaderAndShowHome()
@@ -413,6 +449,15 @@ class MainActivity : Activity() {
   }
 
   private fun closeReaderAndShowHome() {
+    if (launchedFromExternalApp) {
+      flushClosingReader()
+      readerView?.release()
+      readerView = null
+      activeDoc = null
+      unregisterPredictiveBackIfNeeded()
+      finish()
+      return
+    }
     flushClosingReader()
     val active = readerView
     if (active == null) {
@@ -479,8 +524,12 @@ class MainActivity : Activity() {
     }
   }
 
-  private fun isNightMode(config: Configuration): Boolean =
-    (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+  private fun loadHistoryLimit(): Int =
+    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getInt(PREF_MAX_SAVED_FILES, 0).coerceAtLeast(0)
+
+  private fun saveHistoryLimit(limit: Int) {
+    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putInt(PREF_MAX_SAVED_FILES, limit.coerceAtLeast(0)).apply()
+  }
 
   private fun extractUriFromIntent(incoming: Intent?): Uri? {
     if (incoming == null) return null
@@ -566,7 +615,13 @@ class MainActivity : Activity() {
         val stream = BufferedInputStream(raw, 8192)
         stream.mark(16)
         val header = ByteArray(8)
-        val read = stream.read(header)
+        var read = 0
+        while (read < header.size) {
+          val n = stream.read(header, read, header.size - read)
+          if (n < 0) break
+          if (n == 0) continue
+          read += n
+        }
         if (read < 4) return@use null
         if (header[0] == '%'.code.toByte() && header[1] == 'P'.code.toByte() &&
           header[2] == 'D'.code.toByte() && header[3] == 'F'.code.toByte()
@@ -582,7 +637,7 @@ class MainActivity : Activity() {
           stream.reset()
           ZipInputStream(stream).use { zis ->
             var inspected = 0
-            while (inspected < 32) {
+            while (inspected < 128) {
               val name = zis.nextEntry?.name ?: break
               inspected++
               if (name.startsWith("word/", ignoreCase = true)) return@use "docx"
@@ -623,8 +678,12 @@ class MainActivity : Activity() {
     const val REQ_PICK_DOCUMENT = 1001
     const val STATE_ACTIVE_URI = "rh_active_uri"
     const val STATE_ACTIVE_NAME = "rh_active_name"
+    const val PREFS_NAME = "rh_reader_prefs"
+    const val PREF_MAX_SAVED_FILES = "max_saved_files"
     const val STATE_ACTIVE_EXT = "rh_active_ext"
     const val STATE_INTENT_CONSUMED = "rh_intent_consumed"
+    const val STATE_EXTERNAL_LAUNCH = "rh_external_launch"
+    const val STATE_DARK_MODE = "rh_dark_mode"
 
     val ioExecutor = Executors.newCachedThreadPool { r ->
       Thread(r, "rh-main-io").apply { isDaemon = true }

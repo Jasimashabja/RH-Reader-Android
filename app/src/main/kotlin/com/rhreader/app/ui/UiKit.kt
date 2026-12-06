@@ -69,7 +69,7 @@ internal fun withRipple(content: Drawable, rippleColor: Int): Drawable =
 internal class SpinnerView(
   context: Context,
   strokeDp: Float = 2.5f,
-  color: Int = 0xFFDC2626.toInt(),
+  color: Int = 0xFF8F0B2F.toInt(),
 ) : View(context) {
   private val strokePx = context.dpF(strokeDp)
   private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -110,7 +110,7 @@ internal class SpinnerView(
   }
 }
 
-internal enum class IconKind { FOLDER_OPEN, TRASH, SEARCH, CLOSE }
+internal enum class IconKind { FOLDER_OPEN, TRASH, SEARCH, CLOSE, SUN, MOON }
 
 /** Crisp Canvas-drawn vector icons with zero XML drawables or external icon libraries. */
 internal class VectorIconView(
@@ -177,6 +177,29 @@ internal class VectorIconView(
         paint.strokeWidth = 2f
         canvas.drawLine(6f, 6f, 18f, 18f, paint)
         canvas.drawLine(18f, 6f, 6f, 18f, paint)
+      }
+      IconKind.SUN -> {
+        paint.strokeWidth = 1.85f
+        canvas.drawCircle(12f, 12f, 4.1f, paint)
+        canvas.drawLine(12f, 3.2f, 12f, 5.4f, paint)
+        canvas.drawLine(12f, 18.6f, 12f, 20.8f, paint)
+        canvas.drawLine(3.2f, 12f, 5.4f, 12f, paint)
+        canvas.drawLine(18.6f, 12f, 20.8f, 12f, paint)
+        canvas.drawLine(5.8f, 5.8f, 7.3f, 7.3f, paint)
+        canvas.drawLine(16.7f, 16.7f, 18.2f, 18.2f, paint)
+        canvas.drawLine(18.2f, 5.8f, 16.7f, 7.3f, paint)
+        canvas.drawLine(7.3f, 16.7f, 5.8f, 18.2f, paint)
+      }
+      IconKind.MOON -> {
+        paint.strokeWidth = 1.85f
+        path.moveTo(19.2f, 14.4f)
+        path.cubicTo(17.8f, 17.6f, 14.3f, 19.6f, 10.6f, 18.8f)
+        path.cubicTo(6.5f, 17.9f, 4.0f, 13.8f, 5.1f, 9.7f)
+        path.cubicTo(6.0f, 6.4f, 8.9f, 4.3f, 12.2f, 4.3f)
+        path.cubicTo(10.4f, 6.7f, 10.4f, 10.2f, 12.6f, 12.5f)
+        path.cubicTo(14.5f, 14.5f, 17.0f, 15.1f, 19.2f, 14.4f)
+        path.close()
+        canvas.drawPath(path, paint)
       }
     }
     canvas.restore()

@@ -9,6 +9,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
@@ -16,6 +17,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -32,7 +34,12 @@ private data class HomeColors(
   val textPrimary: Int,
   val textSecondary: Int,
   val monoFormats: Int,
-  val clearAction: Int,
+  val accentAction: Int,
+  val chipBg: Int,
+  val chipBorder: Int,
+  val chipText: Int,
+  val activeChipBg: Int,
+  val activeChipText: Int,
   val trashTint: Int,
   val logoGlow: Int,
   val ripple: Int,
@@ -47,52 +54,70 @@ private data class FormatAccent(
 )
 
 private val DarkHomeColors = HomeColors(
-  bgGradient = intArrayOf(0xFF0C0E14.toInt(), 0xFF06070A.toInt(), 0xFF050608.toInt()),
-  topSpotlight = 0x26EF4444,
-  heroGradient = intArrayOf(0xFF151924.toInt(), 0xFF0E1017.toInt()),
-  cardBg = 0xFF10131A.toInt(),
-  cardBorder = 0x1EFFFFFF,
-  textPrimary = 0xFFF3F4F6.toInt(),
-  textSecondary = 0xFF9CA3AF.toInt(),
-  monoFormats = 0xFF7B8494.toInt(),
-  clearAction = 0xFFF87171.toInt(),
-  trashTint = 0xFF6B7280.toInt(),
-  logoGlow = 0x45DC2626,
-  ripple = 0x22FFFFFF,
-  progressTrack = 0x14FFFFFF,
+  bgGradient = intArrayOf(0xFF14080E.toInt(), 0xFF0A0508.toInt(), 0xFF060305.toInt()),
+  topSpotlight = 0x33A8143D,
+  heroGradient = intArrayOf(0xFF1D0D15.toInt(), 0xFF12080D.toInt()),
+  cardBg = 0xFF160B10.toInt(),
+  cardBorder = 0x24FFF0E0,
+  textPrimary = 0xFFFFF5EB.toInt(),
+  textSecondary = 0xFFCDB4BE.toInt(),
+  monoFormats = 0xFFA58692.toInt(),
+  accentAction = 0xFFF3DEC8.toInt(),
+  chipBg = 0x22FFF0E0,
+  chipBorder = 0x34FFF0E0,
+  chipText = 0xFFFFF0E0.toInt(),
+  activeChipBg = 0xFF8F0B2F.toInt(),
+  activeChipText = 0xFFFFF5EB.toInt(),
+  trashTint = 0xFF9C7E8A.toInt(),
+  logoGlow = 0x529F1239,
+  ripple = 0x22FFF0E0,
+  progressTrack = 0x1EFFF0E0,
 )
 
 private val LightHomeColors = HomeColors(
-  bgGradient = intArrayOf(0xFFF8F9FC.toInt(), 0xFFF1F4F9.toInt(), 0xFFEAEFF6.toInt()),
-  topSpotlight = 0x14DC2626,
-  heroGradient = intArrayOf(0xFFFFFFFF.toInt(), 0xFFF8FAFD.toInt()),
+  bgGradient = intArrayOf(0xFFFFFCFA.toInt(), 0xFFFAF4F0.toInt(), 0xFFF3EAE4.toInt()),
+  topSpotlight = 0x1A9F1239,
+  heroGradient = intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFF9F5.toInt()),
   cardBg = 0xFFFFFFFF.toInt(),
-  cardBorder = 0x140F172A,
-  textPrimary = 0xFF0F172A.toInt(),
-  textSecondary = 0xFF4B5563.toInt(),
-  monoFormats = 0xFF64748B.toInt(),
-  clearAction = 0xFFDC2626.toInt(),
-  trashTint = 0xFF94A3B8.toInt(),
-  logoGlow = 0x28DC2626,
-  ripple = 0x160F172A,
-  progressTrack = 0x120F172A,
+  cardBorder = 0x186E0826,
+  textPrimary = 0xFF2A0A16.toInt(),
+  textSecondary = 0xFF73535F.toInt(),
+  monoFormats = 0xFF8C6B77.toInt(),
+  accentAction = 0xFF8F0B2F.toInt(),
+  chipBg = 0x128F0B2F,
+  chipBorder = 0x268F0B2F,
+  chipText = 0xFF7D0A29.toInt(),
+  activeChipBg = 0xFF8F0B2F.toInt(),
+  activeChipText = 0xFFFFF5EB.toInt(),
+  trashTint = 0xFF9D7E8A.toInt(),
+  logoGlow = 0x309F1239,
+  ripple = 0x186E0826,
+  progressTrack = 0x186E0826,
 )
 
 internal class QuickOpenView(
   context: Context,
   initialDarkMode: Boolean,
+  initialHistoryLimit: Int,
   private val onPickDocument: () -> Unit,
   private val onOpenRecent: (SavedDocumentState) -> Unit,
+  private val onTogglePin: (SavedDocumentState) -> Unit,
   private val onDeleteRecent: (SavedDocumentState) -> Unit,
   private val onClearAllRecent: () -> Unit,
+  private val onChangeHistoryLimit: (Int) -> Unit,
+  private val onToggleTheme: () -> Unit,
 ) : FrameLayout(context) {
 
-  private val crimsonPrimary = 0xFFEF4444.toInt()
-  private val crimsonDark = 0xFFDC2626.toInt()
+  private val burgundyStart = 0xFF9F1239.toInt()
+  private val burgundyEnd = 0xFF6B0825.toInt()
+  private val creamOnBurgundy = 0xFFFFF5EB.toInt()
+  private val limitPresets = intArrayOf(5, 10, 20, 50, 0)
 
   private var darkTheme = initialDarkMode
+  private var historyLimit = initialHistoryLimit
   private var recents: List<SavedDocumentState> = emptyList()
   private var searchQuery = ""
+  private var activeFilter = "All"
   private var topInsetPx = 0
   private var bottomInsetPx = 0
   private var imeBottomPx = 0
@@ -103,17 +128,21 @@ internal class QuickOpenView(
   private val topSpotlightView: View
   private val scrollView: ScrollView
   private val contentCol: LinearLayout
-  private val heroCard: LinearLayout
+  private val heroFrame: FrameLayout
+  private val heroThemeBtn: FrameLayout
   private val logoGlowBox: FrameLayout
   private val titleText: TextView
   private val subtitleText: TextView
   private val formatsLine: TextView
   private val recentHeaderTitle: TextView
+  private val limitChipBtn: TextView
   private val clearAllBtn: TextView
   private val searchBar: LinearLayout
   private val searchIcon: VectorIconView
   private val searchInput: EditText
   private val searchClearBtn: VectorIconView
+  private val filterScroll: HorizontalScrollView
+  private val filterRow: LinearLayout
   private val recentsContainer: LinearLayout
 
   init {
@@ -134,12 +163,14 @@ internal class QuickOpenView(
       descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
     }
 
-    // Hero card
-    heroCard = LinearLayout(context).apply {
+    heroFrame = FrameLayout(context).apply {
+      elevation = context.dpF(4f)
+    }
+
+    val heroCard = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER_HORIZONTAL
       setPadding(context.dp(22f), context.dp(28f), context.dp(22f), context.dp(24f))
-      elevation = context.dpF(4f)
     }
 
     logoGlowBox = FrameLayout(context)
@@ -149,16 +180,16 @@ internal class QuickOpenView(
       contentDescription = "RH-Reader"
       outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: android.graphics.Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, context.dpF(15f))
+          outline.setRoundRect(0, 0, view.width, view.height, context.dpF(16f))
         }
       }
       clipToOutline = true
     }
     logoGlowBox.addView(
       logoImg,
-      LayoutParams(context.dp(70f), context.dp(70f), Gravity.CENTER),
+      LayoutParams(context.dp(72f), context.dp(72f), Gravity.CENTER),
     )
-    heroCard.addView(logoGlowBox, LinearLayout.LayoutParams(context.dp(96f), context.dp(96f)))
+    heroCard.addView(logoGlowBox, LinearLayout.LayoutParams(context.dp(98f), context.dp(98f)))
 
     titleText = TextView(context).apply {
       text = "RH-Reader"
@@ -204,23 +235,23 @@ internal class QuickOpenView(
       setPadding(0, context.dp(14f), 0, context.dp(14f))
       background = withRipple(
         gradientRect(
-          colors = intArrayOf(crimsonPrimary, crimsonDark),
+          colors = intArrayOf(burgundyStart, burgundyEnd),
           radiusPx = context.dpF(14f),
           orientation = GradientDrawable.Orientation.LEFT_RIGHT,
         ),
-        0x33FFFFFF,
+        0x33FFF0E0,
       )
       elevation = context.dpF(3f)
       isClickable = true
       attachPressScale(0.985f)
       setOnClickListener { hideKeyboard(); onPickDocument() }
 
-      val folderIcon = VectorIconView(context, IconKind.FOLDER_OPEN, Color.WHITE)
+      val folderIcon = VectorIconView(context, IconKind.FOLDER_OPEN, creamOnBurgundy)
       addView(folderIcon, LinearLayout.LayoutParams(context.dp(20f), context.dp(20f)))
 
       val openLabel = TextView(context).apply {
         text = "Open Document"
-        setTextColor(Color.WHITE)
+        setTextColor(creamOnBurgundy)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       }
@@ -238,12 +269,31 @@ internal class QuickOpenView(
       },
     )
 
+    heroFrame.addView(heroCard, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+
+    // Whisper-quiet Light/Dark icon tucked cleanly in top-right of hero card
+    heroThemeBtn = FrameLayout(context).apply {
+      isClickable = true
+      contentDescription = "Toggle Light or Dark mode"
+      attachPressScale(0.92f)
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        onToggleTheme()
+      }
+    }
+    heroFrame.addView(
+      heroThemeBtn,
+      LayoutParams(context.dp(34f), context.dp(34f), Gravity.TOP or Gravity.END).apply {
+        topMargin = context.dp(14f)
+        marginEnd = context.dp(14f)
+      },
+    )
+
     contentCol.addView(
-      heroCard,
+      heroFrame,
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
     )
 
-    // Continue Reading header
     val headerRow = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -257,6 +307,29 @@ internal class QuickOpenView(
     headerRow.addView(
       recentHeaderTitle,
       LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+    )
+
+    limitChipBtn = TextView(context).apply {
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      setPadding(context.dp(10f), context.dp(4f), context.dp(10f), context.dp(4f))
+      isClickable = true
+      attachPressScale(0.96f)
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        val curIdx = limitPresets.indexOf(historyLimit)
+        val next = limitPresets[(curIdx + 1) % limitPresets.size]
+        historyLimit = next
+        updateLimitChipText()
+        onChangeHistoryLimit(next)
+      }
+    }
+    updateLimitChipText()
+    headerRow.addView(
+      limitChipBtn,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        marginEnd = context.dp(6f)
+      },
     )
 
     clearAllBtn = TextView(context).apply {
@@ -273,7 +346,6 @@ internal class QuickOpenView(
     headerRow.addView(clearAllBtn)
     contentCol.addView(headerRow)
 
-    // Search bar (shown when recents >= 4 or searchQuery non-empty)
     searchBar = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -325,11 +397,26 @@ internal class QuickOpenView(
     contentCol.addView(
       searchBar,
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        bottomMargin = context.dp(10f)
+      },
+    )
+
+    filterRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    filterScroll = HorizontalScrollView(context).apply {
+      isHorizontalScrollBarEnabled = false
+      visibility = GONE
+      addView(filterRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+    }
+    contentCol.addView(
+      filterScroll,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         bottomMargin = context.dp(12f)
       },
     )
 
-    // Recents list container
     recentsContainer = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
     }
@@ -347,6 +434,17 @@ internal class QuickOpenView(
     updateScrollPadding()
     applyTheme(initialDarkMode)
     rebuildRecentsList()
+  }
+
+  private fun updateLimitChipText() {
+    limitChipBtn.text = if (historyLimit <= 0) "Save: All" else "Save: $historyLimit"
+  }
+
+  fun setHistoryLimit(limit: Int) {
+    if (historyLimit != limit) {
+      historyLimit = limit
+      updateLimitChipText()
+    }
   }
 
   fun setSystemInsets(topPx: Int, bottomPx: Int, imePx: Int) {
@@ -375,14 +473,29 @@ internal class QuickOpenView(
 
     background = gradientRect(p.bgGradient)
     topSpotlightView.background = radialGlow(p.topSpotlight, context.dpF(220f))
-    heroCard.background = gradientRect(p.heroGradient, context.dpF(24f), GradientDrawable.Orientation.TOP_BOTTOM, p.cardBorder, stroke1)
+    heroFrame.background = gradientRect(p.heroGradient, context.dpF(24f), GradientDrawable.Orientation.TOP_BOTTOM, p.cardBorder, stroke1)
     logoGlowBox.background = radialGlow(p.logoGlow, context.dpF(48f))
     titleText.setTextColor(p.textPrimary)
     subtitleText.setTextColor(p.textSecondary)
     formatsLine.setTextColor(p.monoFormats)
 
+    heroThemeBtn.background = withRipple(
+      roundRect(p.chipBg, context.dpF(17f), p.chipBorder, stroke1),
+      p.ripple,
+    )
+    heroThemeBtn.removeAllViews()
+    heroThemeBtn.addView(
+      VectorIconView(context, if (dark) IconKind.MOON else IconKind.SUN, p.chipText),
+      LayoutParams(context.dp(17f), context.dp(17f), Gravity.CENTER),
+    )
+
     recentHeaderTitle.setTextColor(p.textPrimary)
-    clearAllBtn.setTextColor(p.clearAction)
+    limitChipBtn.setTextColor(p.chipText)
+    limitChipBtn.background = withRipple(
+      roundRect(p.chipBg, context.dpF(12f), p.chipBorder, stroke1),
+      p.ripple,
+    )
+    clearAllBtn.setTextColor(p.accentAction)
     clearAllBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(6f)), p.ripple)
 
     searchBar.background = roundRect(p.cardBg, context.dpF(14f), p.cardBorder, stroke1)
@@ -396,8 +509,9 @@ internal class QuickOpenView(
 
   fun setRecentDocuments(list: List<SavedDocumentState>) {
     recents = list
-    if (list.isEmpty() && searchQuery.isNotEmpty()) {
-      clearSearchQuietly()
+    if (list.isEmpty()) {
+      activeFilter = "All"
+      if (searchQuery.isNotEmpty()) clearSearchQuietly()
     }
     rebuildRecentsList()
     if (!hasAnimatedInitialList && list.isNotEmpty()) {
@@ -421,34 +535,100 @@ internal class QuickOpenView(
     searchClearBtn.visibility = GONE
   }
 
+  private fun categoryFor(ext: String): String =
+    when (ext.lowercase()) {
+      "pdf" -> "PDF"
+      "docx", "doc", "rtf" -> "Docs"
+      "pptx", "ppt" -> "Slides"
+      "xlsx", "xlsm", "xls", "csv", "tsv" -> "Sheets"
+      else -> "Text"
+    }
+
   private fun formatAccentFor(ext: String, dark: Boolean): FormatAccent =
     when (ext.lowercase()) {
       "pdf" -> if (dark) {
-        FormatAccent(0x26EF4444, 0x44EF4444, 0xFFFCA5A5.toInt(), 0xFFEF4444.toInt())
+        FormatAccent(0x2E9F1239, 0x52F3DEC8, 0xFFFFF0E0.toInt(), 0xFFF3DEC8.toInt())
       } else {
-        FormatAccent(0x16DC2626, 0x33DC2626, 0xFFB91C1C.toInt(), 0xFFDC2626.toInt())
+        FormatAccent(0x168F0B2F, 0x338F0B2F, 0xFF7D0A29.toInt(), 0xFF8F0B2F.toInt())
       }
       "docx", "doc" -> if (dark) {
-        FormatAccent(0x263B82F6, 0x443B82F6, 0xFF93C5FD.toInt(), 0xFF3B82F6.toInt())
+        FormatAccent(0x263B82F6, 0x443B82F6, 0xFF93C5FD.toInt(), 0xFF60A5FA.toInt())
       } else {
-        FormatAccent(0x162563EB, 0x332563EB, 0xFF1D4ED8.toInt(), 0xFF2563EB.toInt())
+        FormatAccent(0x142563EB, 0x2E2563EB, 0xFF1D4ED8.toInt(), 0xFF2563EB.toInt())
       }
       "xlsx", "xlsm", "xls", "csv", "tsv" -> if (dark) {
-        FormatAccent(0x2610B981, 0x4410B981, 0xFF6EE7B7.toInt(), 0xFF10B981.toInt())
+        FormatAccent(0x2610B981, 0x4410B981, 0xFF6EE7B7.toInt(), 0xFF34D399.toInt())
       } else {
-        FormatAccent(0x16059669, 0x33059669, 0xFF047857.toInt(), 0xFF059669.toInt())
+        FormatAccent(0x14059669, 0x2E059669, 0xFF047857.toInt(), 0xFF059669.toInt())
       }
       "pptx", "ppt" -> if (dark) {
-        FormatAccent(0x26F59E0B, 0x44F59E0B, 0xFFFCD34D.toInt(), 0xFFF59E0B.toInt())
+        FormatAccent(0x26D97706, 0x44F59E0B, 0xFFFDE68A.toInt(), 0xFFF59E0B.toInt())
       } else {
-        FormatAccent(0x16D97706, 0x33D97706, 0xFFB45309.toInt(), 0xFFD97706.toInt())
+        FormatAccent(0x14D97706, 0x2ED97706, 0xFFB45309.toInt(), 0xFFD97706.toInt())
       }
       else -> if (dark) {
-        FormatAccent(0x268B5CF6, 0x448B5CF6, 0xFFC4B5FD.toInt(), 0xFF8B5CF6.toInt())
+        FormatAccent(0x268B5CF6, 0x448B5CF6, 0xFFC4B5FD.toInt(), 0xFFA78BFA.toInt())
       } else {
-        FormatAccent(0x167C3AED, 0x337C3AED, 0xFF6D28D9.toInt(), 0xFF7C3AED.toInt())
+        FormatAccent(0x147C3AED, 0x2E7C3AED, 0xFF6D28D9.toInt(), 0xFF7C3AED.toInt())
       }
     }
+
+  private fun rebuildFilterChips(p: HomeColors, stroke1: Int) {
+    val presentCategories = LinkedHashSet<String>()
+    for (item in recents) presentCategories.add(categoryFor(item.extension))
+
+    if (recents.size < 4 || presentCategories.size < 2) {
+      activeFilter = "All"
+      filterScroll.visibility = GONE
+      return
+    }
+    if (activeFilter != "All" && activeFilter !in presentCategories) {
+      activeFilter = "All"
+    }
+
+    filterRow.removeAllViews()
+    val ordered = ArrayList<String>(presentCategories.size + 1)
+    ordered.add("All")
+    for (cat in listOf("PDF", "Docs", "Slides", "Sheets", "Text")) {
+      if (cat in presentCategories) ordered.add(cat)
+    }
+
+    val chipGap = context.dp(8f)
+    for ((idx, label) in ordered.withIndex()) {
+      val selected = label == activeFilter
+      val chip = TextView(context).apply {
+        text = label
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+        setTextColor(if (selected) p.activeChipText else p.chipText)
+        setPadding(context.dp(12f), context.dp(6f), context.dp(12f), context.dp(6f))
+        background = withRipple(
+          roundRect(
+            if (selected) p.activeChipBg else p.chipBg,
+            context.dpF(14f),
+            if (selected) Color.TRANSPARENT else p.chipBorder,
+            stroke1,
+          ),
+          p.ripple,
+        )
+        isClickable = true
+        attachPressScale(0.95f)
+        setOnClickListener {
+          if (activeFilter != label) {
+            activeFilter = label
+            rebuildRecentsList()
+          }
+        }
+      }
+      filterRow.addView(
+        chip,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          if (idx > 0) marginStart = chipGap
+        },
+      )
+    }
+    filterScroll.visibility = VISIBLE
+  }
 
   private fun rebuildRecentsList() {
     val p = if (darkTheme) DarkHomeColors else LightHomeColors
@@ -457,22 +637,24 @@ internal class QuickOpenView(
     clearAllBtn.visibility = if (recents.isNotEmpty()) VISIBLE else GONE
     val showSearch = recents.size >= 4 || searchQuery.isNotEmpty()
     searchBar.visibility = if (showSearch) VISIBLE else GONE
+    rebuildFilterChips(p, stroke1)
 
     recentsContainer.removeAllViews()
 
     val q = searchQuery.trim()
-    val filtered = if (q.isEmpty()) {
-      recents
-    } else {
-      recents.filter {
-        it.displayName.contains(q, ignoreCase = true) || it.extension.contains(q, ignoreCase = true)
-      }
+    val filtered = recents.filter { item ->
+      val matchCat = activeFilter == "All" || categoryFor(item.extension) == activeFilter
+      val matchQuery = q.isEmpty() ||
+        item.displayName.contains(q, ignoreCase = true) ||
+        item.extension.contains(q, ignoreCase = true)
+      matchCat && matchQuery
     }
 
     if (recents.isEmpty()) {
+      val limitHint = if (historyLimit <= 0) "unlimited saved history" else "up to $historyLimit saved files"
       recentsContainer.addView(
         buildMessageCard(
-          "Open any PDF, Office, Markdown, or text file. Your reading positions save automatically with no history limit.",
+          "Open any PDF, Office, Markdown, or text file. Reading positions save automatically ($limitHint). Long-press any saved file to pin it.",
           p,
           stroke1,
         ),
@@ -481,9 +663,12 @@ internal class QuickOpenView(
     }
 
     if (filtered.isEmpty()) {
-      recentsContainer.addView(
-        buildMessageCard("No recent files match \"$searchQuery\".", p, stroke1),
-      )
+      val emptyMsg = if (q.isNotEmpty()) {
+        "No recent files match \"$searchQuery\"."
+      } else {
+        "No $activeFilter files in recent history."
+      }
+      recentsContainer.addView(buildMessageCard(emptyMsg, p, stroke1))
       return
     }
 
@@ -535,16 +720,23 @@ internal class QuickOpenView(
       val rel = formatRelativeTime(item.lastOpenedMs, nowMs)
       if (rel.isNotEmpty()) append("  ·  ").append(rel)
       if (item.singlePageMode && isPdf) {
-        append("  ·  Single page")
+        append("  ·  Single")
       }
     }
 
+    val borderCol = if (item.pinned) p.chipBorder else p.cardBorder
     return LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
-      background = withRipple(roundRect(p.cardBg, context.dpF(16f), p.cardBorder, stroke1), p.ripple)
+      background = withRipple(roundRect(p.cardBg, context.dpF(16f), borderCol, stroke1), p.ripple)
       isClickable = true
+      isLongClickable = true
       attachPressScale(0.985f)
       setOnClickListener { hideKeyboard(); onOpenRecent(item) }
+      setOnLongClickListener {
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        onTogglePin(item)
+        true
+      }
 
       val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -564,6 +756,11 @@ internal class QuickOpenView(
         val textCol = LinearLayout(context).apply {
           orientation = LinearLayout.VERTICAL
         }
+
+        val nameRow = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+        }
         val nameTv = TextView(context).apply {
           text = item.displayName
           setTextColor(p.textPrimary)
@@ -572,6 +769,25 @@ internal class QuickOpenView(
           maxLines = 1
           ellipsize = TextUtils.TruncateAt.END
         }
+        nameRow.addView(nameTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        if (item.pinned) {
+          val pinTag = TextView(context).apply {
+            text = "PIN"
+            setTextColor(p.chipText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(context.dp(6f), context.dp(2f), context.dp(6f), context.dp(2f))
+            background = roundRect(p.chipBg, context.dpF(6f), p.chipBorder, stroke1)
+          }
+          nameRow.addView(
+            pinTag,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+              marginStart = context.dp(6f)
+            },
+          )
+        }
+
         val subTv = TextView(context).apply {
           text = subtitle
           setTextColor(p.textSecondary)
@@ -579,7 +795,7 @@ internal class QuickOpenView(
           maxLines = 1
           ellipsize = TextUtils.TruncateAt.END
         }
-        textCol.addView(nameTv)
+        textCol.addView(nameRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         textCol.addView(
           subTv,
           LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -605,7 +821,6 @@ internal class QuickOpenView(
       }
       addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-      // Subtle 2dp hairline reading progress bar along the bottom edge of the card.
       if (progressFrac > 0f) {
         val barH = context.dp(2f).coerceAtLeast(2)
         val track = LinearLayout(context).apply {

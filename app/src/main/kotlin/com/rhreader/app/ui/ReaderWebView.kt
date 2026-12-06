@@ -16,7 +16,8 @@ import kotlin.math.roundToInt
 /**
  * Offline hardened WebView for DOCX, PPTX, DOC, PPT, Markdown, CSV, RTF, and TXT documents.
  * External links open in the system browser; OEM algorithmic darkening is disabled so images
- * are never double-darkened or inverted; monotonic generation guards rapid Dark/Light switches.
+ * are never double-darkened or inverted; monotonic generation guards rapid Dark/Light switches;
+ * axis-aware scroll restore preserves exact slide position across Single-Page and theme toggles.
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 internal class ReaderWebView(
@@ -29,8 +30,10 @@ internal class ReaderWebView(
   private var pendingScrollY: Int? = null
   private var pendingScrollFraction: Float? = null
   private var lastKnownScrollFraction: Float? = null
+  private var isHorizontalDeck = false
   private var isRestoringScroll = false
   private var hasLoadedOnce = false
+  private var suppressNextUpAfterDoubleTap = false
   private var loadGeneration = 0
   private var destroyed = false
 
@@ -45,6 +48,7 @@ internal class ReaderWebView(
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
           val cb = onDoubleTapCallback ?: return false
+          suppressNextUpAfterDoubleTap = true
           cb()
           return true
         }
@@ -80,11 +84,40 @@ internal class ReaderWebView(
 
     webViewClient =
       object : WebViewClient() {
+        private fun computeProgress(): Float {
+          val maxH = maxHorizontalScroll
+          return if (isHorizontalDeck && maxH > 1) {
+            (scrollX.toFloat() / maxH.toFloat()).coerceIn(0f, 1f)
+          } else {
+            (scrollY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
+          }
+        }
+
         private fun notifyRestoredPosition() {
           if (destroyed) return
-          val progress = (scrollY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
+          val progress = computeProgress()
           lastKnownScrollFraction = progress
-          onScrollChangedCallback(scrollY, progress)
+          onScrollChangedCallback(if (isHorizontalDeck) scrollX else scrollY, progress)
+        }
+
+        private fun applyTargetScroll(fraction: Float?, rawPos: Int?): Pair<Int, Int> {
+          return if (isHorizontalDeck) {
+            val targetX = if (fraction != null) {
+              (fraction * maxHorizontalScroll).roundToInt().coerceAtLeast(0)
+            } else {
+              rawPos ?: 0
+            }
+            scrollTo(targetX, 0)
+            targetX to scrollX
+          } else {
+            val targetY = if (fraction != null) {
+              (fraction * maxVerticalScroll).roundToInt().coerceAtLeast(0)
+            } else {
+              rawPos ?: 0
+            }
+            scrollTo(0, targetY)
+            targetY to scrollY
+          }
         }
 
         override fun shouldOverrideUrlLoading(
@@ -111,8 +144,8 @@ internal class ReaderWebView(
           if (destroyed) return
           val finishedGen = loadGeneration
           val restoreFraction = pendingScrollFraction
-          val restoreY = pendingScrollY
-          if (restoreFraction != null || (restoreY != null && restoreY > 0)) {
+          val restorePos = pendingScrollY
+          if (restoreFraction != null || (restorePos != null && restorePos > 0)) {
             pendingScrollFraction = null
             pendingScrollY = null
             postDelayed({
@@ -120,23 +153,11 @@ internal class ReaderWebView(
                 if (loadGeneration == finishedGen) isRestoringScroll = false
                 return@postDelayed
               }
-              val targetY =
-                if (restoreFraction != null) {
-                  (restoreFraction * maxVerticalScroll).roundToInt().coerceAtLeast(0)
-                } else {
-                  restoreY ?: 0
-                }
-              scrollTo(0, targetY)
-              if (targetY > 0 && scrollY < targetY - 24) {
+              val (target, actual) = applyTargetScroll(restoreFraction, restorePos)
+              if (target > 0 && actual < target - 24) {
                 postDelayed({
                   if (!destroyed && isAttachedToWindow && loadGeneration == finishedGen) {
-                    val refinedY =
-                      if (restoreFraction != null) {
-                        (restoreFraction * maxVerticalScroll).roundToInt().coerceAtLeast(0)
-                      } else {
-                        targetY
-                      }
-                    scrollTo(0, refinedY)
+                    applyTargetScroll(restoreFraction, target)
                     isRestoringScroll = false
                     notifyRestoredPosition()
                   } else if (loadGeneration == finishedGen) {
@@ -158,26 +179,41 @@ internal class ReaderWebView(
     setOnScrollChangeListener { _, nextX, nextY, _, _ ->
       if (isRestoringScroll || destroyed) return@setOnScrollChangeListener
       val maxH = (computeHorizontalScrollRange() - computeHorizontalScrollExtent())
-      val progress = if (maxH > 16 && maxVerticalScroll <= 16) {
+      val progress = if (isHorizontalDeck && maxH > 16) {
         (nextX.toFloat() / maxH.toFloat()).coerceIn(0f, 1f)
       } else {
         (nextY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
       }
       lastKnownScrollFraction = progress
-      onScrollChangedCallback(nextY, progress)
+      onScrollChangedCallback(if (isHorizontalDeck) nextX else nextY, progress)
     }
   }
 
   val maxVerticalScroll: Int
     get() = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(1)
 
-  fun loadDocumentHtml(html: String, darkMode: Boolean, initialScrollY: Int) {
+  val maxHorizontalScroll: Int
+    get() = (computeHorizontalScrollRange() - computeHorizontalScrollExtent()).coerceAtLeast(1)
+
+  fun loadDocumentHtml(
+    html: String,
+    darkMode: Boolean,
+    initialScrollY: Int,
+    horizontalMode: Boolean = false,
+  ) {
     if (destroyed) return
+    val prevHorizontal = isHorizontalDeck
     loadGeneration++
     setBackgroundColor(if (darkMode) Color.parseColor("#101218") else Color.parseColor("#FFFFFF"))
     if (hasLoadedOnce) {
-      val fraction = if (!isRestoringScroll && scrollY > 0) {
-        (scrollY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
+      val fraction = if (!isRestoringScroll) {
+        val currentPos = if (prevHorizontal) scrollX else scrollY
+        val currentMax = if (prevHorizontal) maxHorizontalScroll else maxVerticalScroll
+        if (currentPos > 0) {
+          (currentPos.toFloat() / currentMax.toFloat()).coerceIn(0f, 1f)
+        } else {
+          lastKnownScrollFraction
+        }
       } else {
         pendingScrollFraction ?: lastKnownScrollFraction
       }
@@ -191,12 +227,24 @@ internal class ReaderWebView(
       pendingScrollFraction = null
       isRestoringScroll = true
     }
+    isHorizontalDeck = horizontalMode
     hasLoadedOnce = true
     loadDataWithBaseURL("https://rh.local/", html, "text/html", "utf-8", null)
   }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
     tapDetector.onTouchEvent(event)
+    if (suppressNextUpAfterDoubleTap) {
+      if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        suppressNextUpAfterDoubleTap = false
+      }
+      // Send a synthetic cancel so WebView does not trigger native double-tap zoom on slide decks.
+      val cancel = MotionEvent.obtain(event)
+      cancel.action = MotionEvent.ACTION_CANCEL
+      super.onTouchEvent(cancel)
+      cancel.recycle()
+      return true
+    }
     return super.onTouchEvent(event)
   }
 

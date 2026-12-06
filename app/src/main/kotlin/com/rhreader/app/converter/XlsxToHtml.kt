@@ -198,7 +198,10 @@ object XlsxToHtml {
                 }
                 table.xlsx-table tr:nth-child(even) td { background: rgba(15,23,42,0.025); }
                 table.xlsx-table tr:first-child td {
-                  background: #f1f5f9;
+                  position: sticky;
+                  top: 0;
+                  z-index: 2;
+                  background: #f7efea;
                   font-weight: 600;
                 }
                 .sheet-note {

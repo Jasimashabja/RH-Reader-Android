@@ -1,6 +1,16 @@
 @echo off
 setlocal
-echo === RH-Reader: Running unit tests & building Release APK (with C11 + NEON kernel) ===
+if not exist "local.properties" (
+    if exist "%LOCALAPPDATA%\Android\Sdk" (
+        set "SDK_ESCAPED=%LOCALAPPDATA%\Android\Sdk"
+        setlocal enabledelayedexpansion
+        set "SDK_ESCAPED=!SDK_ESCAPED:\=\\!"
+        set "SDK_ESCAPED=!SDK_ESCAPED::=\:!"
+        > "local.properties" echo sdk.dir=!SDK_ESCAPED!
+        endlocal
+    )
+)
+echo === RH-Reader: Running unit tests ^& building Release APK (with C11 + NEON kernel) ===
 call gradlew.bat testDebugUnitTest assembleRelease
 if errorlevel 1 (
     echo.

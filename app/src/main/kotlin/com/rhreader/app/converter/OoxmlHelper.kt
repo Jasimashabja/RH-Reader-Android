@@ -2,13 +2,13 @@ package com.rhreader.app.converter
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.util.Base64
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.URLDecoder
+import java.util.Base64
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -34,14 +34,20 @@ internal object OoxmlHelper {
     private const val MAX_MEDIA_ENTRY_BYTES = 16 * 1024 * 1024
     private const val MAX_TOTAL_DOC_MEDIA_CHARS = 32 * 1024 * 1024
 
-    private val xmlFactory: XmlPullParserFactory by lazy {
-        XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
+    private val xmlFactory: XmlPullParserFactory? by lazy {
+        runCatching {
+            XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
+        }.getOrNull()
     }
 
-    fun newParser(stream: InputStream): XmlPullParser =
-        xmlFactory.newPullParser().apply {
-            setInput(BufferedInputStream(stream, 16 * 1024), "UTF-8")
-        }
+    fun newParser(stream: InputStream): XmlPullParser {
+        val parser = xmlFactory?.newPullParser()
+            ?: (Class.forName("org.kxml2.io.KXmlParser").getDeclaredConstructor().newInstance() as XmlPullParser).apply {
+                setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+            }
+        parser.setInput(BufferedInputStream(stream, 16 * 1024), "UTF-8")
+        return parser
+    }
 
     /**
      * Resolves a ZIP entry with exact match first, then percent-decoded match,
@@ -159,7 +165,7 @@ internal object OoxmlHelper {
             }
         }
         val currentTotalChars = cache.values.sumOf { it.length }
-        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val encoded = Base64.getEncoder().encodeToString(bytes)
         if (currentTotalChars + encoded.length > MAX_TOTAL_DOC_MEDIA_CHARS) return null
         val uri = "data:$mime;base64,$encoded"
         cache[zipPath] = uri
@@ -177,7 +183,8 @@ internal object OoxmlHelper {
             var total = 0
             while (true) {
                 val read = input.read(buf)
-                if (read <= 0) break
+                if (read < 0) break
+                if (read == 0) continue
                 total += read
                 if (total > maxBytes) return null
                 out.write(buf, 0, read)
@@ -385,6 +392,8 @@ internal object OoxmlHelper {
                 .slide.slide-light .ppt-table tr:first-child td { background: #1e293b !important; }
                 .slide.slide-light img, .slide.slide-dark img { filter: none !important; }
                 .slide.slide-dark { box-shadow: 0 4px 16px rgba(0,0,0,0.55); }
+                .slide.legacy-slide { background: #141720 !important; border-color: #334155 !important; color: #e2e8f0 !important; }
+                .slide.legacy-slide h1, .slide.legacy-slide h2, .slide.legacy-slide p { color: #e2e8f0 !important; }
             """.trimIndent()
             else -> """
                 :root { color-scheme: dark; }
@@ -438,7 +447,7 @@ internal object OoxmlHelper {
                   scroll-snap-stop: always !important;
                 }
                 .slide-num { align-self: flex-start; margin-left: 4px; }
-                .slide { width: 100% !important; max-height: 86vh !important; }
+                .slide { width: min(100%, calc(82vh * var(--ar, 1.7778))) !important; max-height: 86vh !important; }
             """.trimIndent()
         } else {
             ""

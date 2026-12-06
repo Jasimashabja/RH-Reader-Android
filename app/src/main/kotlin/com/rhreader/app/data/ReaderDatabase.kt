@@ -22,12 +22,13 @@ data class SavedDocumentState(
     val darkMode: Boolean,
     val singlePageMode: Boolean,
     val lastOpenedMs: Long,
-    /** null = automatically follow phone system dark/light mode; true/false = manual override. */
+    /** null = automatically follow default mode; true/false = manual override. */
     val themeOverride: Boolean? = null,
+    val pinned: Boolean = false,
 )
 
 /**
- * Process-wide singleton persisting reading position, zoom, and recents in WAL-enabled SQLite.
+ * Process-wide singleton persisting reading position, zoom, pins, and recents in WAL-enabled SQLite.
  * All async operations execute strictly FIFO on a single background thread so exiting a document
  * always commits before Home queries recents.
  */
@@ -62,12 +63,13 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
                 dark_mode INTEGER NOT NULL DEFAULT 0,
                 single_page INTEGER NOT NULL DEFAULT 0,
                 last_opened_ms INTEGER NOT NULL DEFAULT 0,
-                theme_override INTEGER NOT NULL DEFAULT -1
+                theme_override INTEGER NOT NULL DEFAULT -1,
+                pinned INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
         db.execSQL(
-            "CREATE INDEX IF NOT EXISTS idx_document_last_opened ON document_state(last_opened_ms DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_document_last_opened ON document_state(pinned DESC, last_opened_ms DESC)",
         )
     }
 
@@ -76,9 +78,17 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             runCatching {
                 db.execSQL("ALTER TABLE document_state ADD COLUMN theme_override INTEGER NOT NULL DEFAULT -1")
             }
-            db.execSQL(
-                "CREATE INDEX IF NOT EXISTS idx_document_last_opened ON document_state(last_opened_ms DESC)",
-            )
+        }
+        if (oldVersion < 3) {
+            runCatching {
+                db.execSQL("ALTER TABLE document_state ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+            }
+            runCatching {
+                db.execSQL("DROP INDEX IF EXISTS idx_document_last_opened")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS idx_document_last_opened ON document_state(pinned DESC, last_opened_ms DESC)",
+                )
+            }
         }
     }
 
@@ -86,8 +96,50 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
     fun submitGetState(uriKey: String): Future<SavedDocumentState?> =
         dbExecutor.submit(Callable { runCatching { getState(uriKey) }.getOrNull() })
 
-    fun enqueueUpsert(state: SavedDocumentState) {
-        dbExecutor.execute { runCatching { upsertState(state) } }
+    fun enqueueUpsert(state: SavedDocumentState, maxSavedFiles: Int = 0) {
+        dbExecutor.execute {
+            runCatching {
+                val existingPinned = getPinnedFlag(state.uriKey)
+                upsertState(state.copy(pinned = state.pinned || existingPinned))
+                if (maxSavedFiles > 0) trimToLimit(maxSavedFiles)
+            }
+        }
+    }
+
+    fun setPinnedAsync(uriKey: String, pinned: Boolean, onDone: (() -> Unit)? = null) {
+        dbExecutor.execute {
+            runCatching {
+                val cv = ContentValues(1).apply { put("pinned", if (pinned) 1 else 0) }
+                writableDatabase.update("document_state", cv, "uri_key = ?", arrayOf(uriKey))
+            }
+            if (onDone != null) mainHandler.post(onDone)
+        }
+    }
+
+    fun enqueueTrimToLimit(maxSavedFiles: Int, onDone: () -> Unit = {}) {
+        dbExecutor.execute {
+            runCatching {
+                if (maxSavedFiles > 0) trimToLimit(maxSavedFiles)
+            }
+            mainHandler.post(onDone)
+        }
+    }
+
+    /** Trims unpinned history to [maxSavedFiles] while always preserving pinned documents. */
+    fun trimToLimit(maxSavedFiles: Int) {
+        if (maxSavedFiles <= 0) return
+        writableDatabase.execSQL(
+            """
+            DELETE FROM document_state
+            WHERE pinned = 0 AND uri_key NOT IN (
+                SELECT uri_key FROM document_state
+                WHERE pinned = 0
+                ORDER BY last_opened_ms DESC
+                LIMIT ?
+            )
+            """.trimIndent(),
+            arrayOf(maxSavedFiles.toString()),
+        )
     }
 
     fun listRecentDocumentsAsync(limit: Int = 200, onResult: (List<SavedDocumentState>) -> Unit) {
@@ -111,11 +163,20 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    private fun getPinnedFlag(uriKey: String): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT pinned FROM document_state WHERE uri_key = ? LIMIT 1",
+            arrayOf(uriKey),
+        ).use { c ->
+            return c.moveToFirst() && c.getInt(0) != 0
+        }
+    }
+
     fun getState(uriKey: String): SavedDocumentState? {
         readableDatabase.rawQuery(
             """
             SELECT uri_key, display_name, extension, page_index, total_pages,
-                   scroll_y, zoom, dark_mode, single_page, last_opened_ms, theme_override
+                   scroll_y, zoom, dark_mode, single_page, last_opened_ms, theme_override, pinned
             FROM document_state WHERE uri_key = ? LIMIT 1
             """.trimIndent(),
             arrayOf(uriKey),
@@ -131,7 +192,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             false -> 0
             true -> 1
         }
-        val cv = ContentValues(11).apply {
+        val cv = ContentValues(12).apply {
             put("uri_key", state.uriKey)
             put("display_name", state.displayName)
             put("extension", state.extension)
@@ -143,6 +204,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             put("single_page", if (state.singlePageMode) 1 else 0)
             put("last_opened_ms", state.lastOpenedMs)
             put("theme_override", overrideInt)
+            put("pinned", if (state.pinned) 1 else 0)
         }
         writableDatabase.insertWithOnConflict(
             "document_state",
@@ -157,8 +219,10 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         readableDatabase.rawQuery(
             """
             SELECT uri_key, display_name, extension, page_index, total_pages,
-                   scroll_y, zoom, dark_mode, single_page, last_opened_ms, theme_override
-            FROM document_state ORDER BY last_opened_ms DESC LIMIT ?
+                   scroll_y, zoom, dark_mode, single_page, last_opened_ms, theme_override, pinned
+            FROM document_state
+            ORDER BY pinned DESC, last_opened_ms DESC
+            LIMIT ?
             """.trimIndent(),
             arrayOf(limit.toString()),
         ).use { c ->
@@ -195,12 +259,13 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             singlePageMode = c.getInt(8) != 0,
             lastOpenedMs = c.getLong(9),
             themeOverride = themeOverride,
+            pinned = c.getInt(11) != 0,
         )
     }
 
     companion object {
         private const val DB_NAME = "rh_reader.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         @Volatile
         private var instance: ReaderDatabase? = null
