@@ -11,8 +11,8 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 20
-    versionName = "4.9"
+    versionCode = 25
+    versionName = "5.4"
 
     if (enableNativeKernel) {
       ndk {
@@ -75,6 +75,6 @@ kotlin {
 
 dependencies {
   // Zero runtime dependencies — built 100% on Android OS + Kotlin stdlib + tiny C11 NEON kernel.
-  testImplementation("net.sf.kxml:kxml2:2.3.0")
   testImplementation(libs.junit)
+  testImplementation(libs.kxml2)
 }

@@ -1,145 +1,149 @@
 <div align="center">
-  <img src="app/src/main/res/drawable-nodpi/rh_logo.webp" width="96" alt="RH-Reader icon" />
-  <h1>RH-Reader</h1>
-  <p><strong>A quieter, lighter way to read.</strong><br />A fast, offline Android document reader built with native Kotlin Views, Canvas, and a C11 + ARM NEON dark-mode kernel.</p>
+  <img src="app/src/main/res/drawable-nodpi/rh_logo.webp" width="96" height="96" alt="RH-Reader Logo" />
+  <h1>RH-Reader (Android)</h1>
+  <p><strong>Ultra-lightweight, zero-dependency, distraction-free document reader for Android.</strong><br/>
+  Pure Kotlin + Native Android Canvas + C11 ARM NEON SIMD Smart Dark Mode.</p>
 
   <p>
-    <a href="https://github.com/Jasimashabja/RH-Reader-Android/releases/latest"><img src="https://img.shields.io/badge/Download-Latest%20APK-2563EB?style=for-the-badge&logo=android&logoColor=white" alt="Download the latest APK" /></a>
+    <img src="https://img.shields.io/badge/Platform-Android%208.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
+    <img src="https://img.shields.io/badge/Stack-Kotlin%20%2B%20C11%20NEON-DC2626?style=flat-square" alt="Kotlin + C11 NEON" />
+    <img src="https://img.shields.io/badge/Runtime%20Deps-Zero-0F172A?style=flat-square" alt="Zero Dependencies" />
+    <img src="https://img.shields.io/badge/Version-5.4-111319?style=flat-square" alt="Version 5.4" />
+    <img src="https://img.shields.io/badge/100%25%20Offline-No%20Ads%20%2F%20No%20Trackers-1E293B?style=flat-square" alt="100% Offline" />
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0 and newer" />
-    <img src="https://img.shields.io/badge/Kotlin%20%2B-C11%20NEON-7C3AED?style=flat-square" alt="Kotlin and C11 ARM NEON" />
-    <img src="https://img.shields.io/badge/Runtime%20dependencies-zero-0F172A?style=flat-square" alt="Zero runtime dependencies" />
-    <img src="https://img.shields.io/badge/Version-4.9-111319?style=flat-square" alt="Version 4.9" />
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="MIT License" /></a>
-    <a href="https://github.com/Jasimashabja/RH-Reader-Android/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/Jasimashabja/RH-Reader-Android/build-apk.yml?branch=main&style=flat-square&label=build" alt="GitHub Actions build status" /></a>
+    <a href="../../releases/latest">
+      <img src="https://img.shields.io/badge/Download-Latest%20APK-DC2626?style=for-the-badge&logo=android&logoColor=white" alt="Download Latest APK" />
+    </a>
   </p>
 </div>
 
 ---
 
-## Why RH-Reader
+## Why RH-Reader?
 
-Reading should open straight into your document—not into an account prompt, an ad, or a maze of controls. RH-Reader is deliberately small in scope and built directly on Android's platform APIs.
+Most mobile document readers bundle tens of megabytes of bloated frameworks, ads, and clunky toolbars. **RH-Reader** is engineered from the ground up directly on Android OS primitives (`View`, `Canvas`, `PdfRenderer`, `WebView`, `SQLite`) and a tiny **~14 KB C11 + ARM NEON** native pixel kernel.
 
-| | RH-Reader | Typical all-in-one readers |
-|---|---|---|
-| Runtime dependencies | **Zero** — native Android APIs and Kotlin | Often a stack of libraries and services |
-| Reader footprint | **About 200 KB** of reader code* | Commonly a larger, broader application |
-| Cold start | **Open and read** | May load dashboards, feeds, or onboarding |
-| PDF rendering | **Skia GPU Canvas**, designed for 120 Hz | Varies by viewer |
-| Network access | **100% offline** | May include online features |
-| Ads and trackers | **None** | Varies by app |
-| Reading controls | **Zero persistent buttons** | Toolbars often stay visible |
+| Feature | RH-Reader v5.4 | Typical Reader Apps |
+| :--- | :--- | :--- |
+| **Runtime Dependencies** | **Zero** (No Compose, AndroidX, or Material3) | Heavy UI & PDF SDKs |
+| **Cold Start & Size** | **Instant launch** · Ultra-compact APK | Slow boot · 30–150 MB+ |
+| **Reading UI** | **Zero buttons** · Auto-fading liquid-glass HUD | Cluttered toolbars & menus |
+| **Dark Mode** | **Image-preserving C11 NEON** (~2–4 ms) | Blindly inverts photos & certificates |
+| **Privacy** | **100% Offline** · Zero ads, telemetry, or JS | Analytics & cloud popups |
 
-<sub>*Approximate reader-code footprint, not a promise about the final APK size. The installed app also includes Android/Kotlin runtime components and bundled resources.</sub>
+---
 
-## Standout features
+## Highlights
 
-### Smart, image-preserving Dark Mode
+- **Smart Image-Preserving Dark Mode (C11 + ARM NEON):**
+  - Locks `Bitmap` memory directly via `AndroidBitmap_lockPixels()` with 16-pixel ARM NEON SIMD vectorization (~2–4 ms at max zoom) and automatic pure-Kotlin fallback.
+  - Preserves true photo colors, graphics, certificates, and posters—**no inverted images**.
+  - Leaves already-dark slides untouched and applies exact HSL hue-preserving lightness reflection to text, paper, and diagrams.
+  - Compliant with **Android 15/16 16 KB ELF page alignment**.
+- **120 Hz GPU-Accelerated PDF Engine (`PdfCanvasView`):**
+  - Direct Skia `Canvas` rendering with `O(log N)` binary-search page culling, zero per-frame allocations, soft rounded page corners, and 90 ms bitmap cross-fades.
+  - Focal-point elastic rubber-band pinch-to-zoom (`1.0x–4.5x`), simultaneous 2-finger pinch+pan, 2D fling inertia, and native Android 12+ `EdgeEffect` overscroll stretch.
+  - **Right-Edge Fast Scrubber:** Grab the right edge on long PDFs (`8+` pages) to scrub across hundreds of pages with a live floating page bubble (`142 / 320`).
+  - **Single-Page Focus Mode:** Double-tap to toggle with gallery swipe depth, zero page resizing, and left/right 20% edge-zone tap page turning.
+- **Distraction-Free Liquid-Glass HUD & Comfort:**
+  - Single auto-fading frosted-glass progress pill with tabular numerals (`tnum`) and a `· Single` mode indicator.
+  - Keeps the screen awake while actively reading and plays fluid fade + scale transitions when opening or closing documents.
+  - WAL-enabled SQLite saves exact page, scroll position, zoom, and view mode per document with unlimited history.
+- **Flagship Visual Polish:**
+  - 4× supersampled lossless WebP adaptive icon with full-bleed obsidian/crimson studio backdrop, floating emblem, and Android 13+ Material You monochrome layer.
 
-- A C11 image-processing kernel with ARM NEON SIMD acceleration processes Android bitmaps through `AndroidBitmap_lockPixels`, targeting roughly **2–4 ms** at maximum zoom.
-- Photographs retain their original colors instead of being blindly inverted; pages that are already dark are left alone.
-- Text, paper, and diagrams use hue-preserving HSL lightness adjustment.
-- Native libraries are linked with **16 KB ELF page alignment** for Android 15/16 devices.
-- A pure-Kotlin processing path remains available when the native toolchain or library is unavailable.
+---
 
-### 120 Hz PDF canvas
+## Supported Formats
 
-- `PdfCanvasView` draws with Android's hardware-accelerated Skia `Canvas`; visible pages are culled with **O(log N)** binary search.
-- Focal-point elastic rubber-band pinch-to-zoom spans **1.0×–4.5×**, with two-finger pan available during a pinch.
-- Double-tap toggles Single-Page Focus without resizing or jumping the page; Android 12+ `EdgeEffect` provides stretch feedback.
+| Category | Formats | Engine |
+| :--- | :--- | :--- |
+| **PDF** | `.pdf` | Native `PdfRenderer` + `PdfCanvasView` + C11 NEON Smart Dark Mode |
+| **Modern Office** | `.docx`, `.pptx`, `.xlsx`, `.xlsm` | Pure-Kotlin streaming OOXML converters (proportional `cqw` PPTX scaling + Single-Page Mode, sticky glass Excel tabs, zebra rows, merged cells, dates) |
+| **Legacy Office** | `.doc`, `.ppt`, `.xls` | Pure-Kotlin OLE2 (FAT/DIFAT/MiniFAT) & BIFF8 binary extractors |
+| **Text & Markup** | `.md`, `.markdown`, `.txt`, `.log`, `.csv`, `.tsv`, `.rtf` | Zero-temp-file streaming converters (GFM tables, task lists, RFC-4180 CSV, Windows-1252 RTF) |
 
-### A distraction-free reading HUD
+*Supports the in-app picker, **Open With** (`ACTION_VIEW`), and **Share** (`ACTION_SEND`) from file managers, WhatsApp, Telegram, and browsers, with magic-byte header sniffing for misnamed files.*
 
-- A liquid-glass-style progress pill fades away automatically and can be tapped to scrub or jump to a page.
-- WAL-backed SQLite stores reading position and view state per document, with no fixed history limit.
-- No persistent buttons compete with the document while reading.
+---
 
-## Supported formats
+## Reading Gestures
 
-| Format | Extensions | Reader |
-|---|---|---|
-| PDF | `.pdf` | Native `PdfRenderer` and `PdfCanvasView` |
-| Word / Office Open XML | `.docx`, `.pptx`, `.xlsx`, `.xlsm` | Pure-Kotlin streaming converters |
-| Legacy Office | `.doc`, `.ppt` | Kotlin OLE2 and binary extractors |
-| Markdown and text | `.md`, `.markdown`, `.txt`, `.log` | Offline streaming converters |
-| Data and rich text | `.csv`, `.tsv`, `.rtf` | CSV/TSV and RTF converters |
+| Gesture | Action |
+| :--- | :--- |
+| **Single Tap** *(center)* | Toggle the floating liquid-glass progress pill |
+| **Double Tap** *(at `1x`)* | Toggle **Single-Page Focus Mode** (PDF & PPTX) |
+| **Double Tap** *(zoomed)* | Smoothly animate zoom back to `1.0x` |
+| **Pinch** | Focal-point zoom (`1.0x–4.5x`) with simultaneous 2-finger pan |
+| **Swipe Left / Right** *(Single-Page)* | Turn pages with subtle depth scaling and haptic tick |
+| **Tap Left / Right 20%** *(PDF Single-Page at `1x`)* | Glide to previous / next page |
+| **Drag Right Edge** *(PDF `8+` pages)* | Fast-scrub with live floating page bubble |
+| **Tap Progress Pill** *(PDF)* | Open Jump-to-Page overlay with numeric input & touch scrubber |
 
-Open a document in the app, or use Android **Open With** and **Share**. The app sniffs file headers (magic bytes) so it can identify supported documents even when their extensions are misleading.
-
-## Gesture cheat sheet
-
-| Gesture | Result |
-|---|---|
-| Single tap | Show or hide the floating progress pill |
-| Double-tap at 1× | Toggle Single-Page Focus on the tapped page |
-| Double-tap while zoomed | Animate back to 1× |
-| Pinch | Zoom around the focal point; pan with both fingers |
-| Swipe left/right in Single-Page Focus | Turn pages |
-| Tap the PDF progress pill | Jump to a page or scrub through the document |
+---
 
 ## Architecture
 
 ```text
 app/src/main/
 ├── cpp/
-│   ├── CMakeLists.txt              # C11 kernel, optimization, 16 KB ELF alignment
-│   └── rh_darkmode.c               # Bitmap dark-mode processing and NEON paths
+│   ├── CMakeLists.txt           # C11, -O3, 16 KB ELF page alignment (Android 15/16)
+│   └── rh_darkmode.c            # Zero-copy RGBA_8888 ARM NEON Smart Dark Mode kernel
 └── kotlin/com/rhreader/app/
-    ├── MainActivity.kt             # Native Activity, document entry and routing
+    ├── MainActivity.kt          # Pure android.app.Activity, edge-to-edge, predictive back, magic-byte sniffer
     ├── data/
-    │   └── ReaderDatabase.kt       # WAL SQLite reading-position persistence
+    │   └── ReaderDatabase.kt    # WAL SQLite + single-thread FIFO executor
     ├── pdf/
-    │   ├── NativeDarkMode.kt       # JNI bridge and native availability
-    │   ├── PdfDarkModeProcessor.kt # Pure-Kotlin fallback
-    │   └── PdfDocumentController.kt# PDF rendering, cache and recovery
-    ├── converter/                  # OOXML, legacy Office, Markdown, CSV, RTF, text
+    │   ├── NativeDarkMode.kt    # JNI bridge with safe JVM/non-NDK fallback
+    │   ├── PdfDarkModeProcessor.kt # Pure-Kotlin 64-row strip fallback
+    │   └── PdfDocumentController.kt # Multi-core pipelined renderer + LRU cache + OOM recovery
+    ├── converter/
+    │   ├── DocxToHtml.kt        # OOXML Word converter
+    │   ├── PptxToHtml.kt        # OOXML PowerPoint converter (cqw scaling & Single-Page Mode)
+    │   ├── XlsxToHtml.kt        # OOXML Excel converter (sticky tabs, dates, merges, zebra rows)
+    │   ├── LegacyOfficeToHtml.kt # OLE2 .doc/.ppt/.xls (BIFF8), Markdown, CSV/TSV, RTF, TXT
+    │   └── OoxmlHelper.kt       # Shared ZIP/XML helpers & WCAG dark-mode accent lifting
     └── ui/
-        ├── PdfCanvasView.kt        # Hardware-accelerated PDF canvas
-        ├── ReaderWebView.kt        # Offline document presentation
-        ├── ReaderView.kt           # Reading coordination and state
-        └── PageHudPillView.kt      # Auto-fading reading progress control
+        ├── PdfCanvasView.kt     # Custom 120 Hz GPU PDF view + fast-scrubber + edge-tap turning
+        ├── ReaderWebView.kt     # Offline hardened WebView (JS disabled, horizontal/vertical tracking)
+        ├── ReaderView.kt        # Parallel open coordinator, keep-screen-awake & state persistence
+        ├── QuickOpenView.kt     # Minimal Home screen with color-coded recents & search
+        ├── PageHudPillView.kt   # Frosted-glass auto-fading status pill
+        ├── JumpToPageOverlayView.kt # Numeric + touch-scrubbable page jumper
+        └── UiKit.kt             # Programmatic drawables, glass panels, vector icons, skeleton loader
 ```
 
-The interface uses native Android Views and Canvas—**no Jetpack Compose, AndroidX, or Material3**.
+---
 
-## Build from source
+## Building from Source
 
 ### Requirements
+- **JDK 17**
+- **Android SDK** (`compileSdk = 36`, `minSdk = 26`)
+- *(Optional)* **Android NDK + CMake 3.22.1+** for the C11 + NEON native kernel (automatically falls back to pure Kotlin if NDK is not installed locally)
 
-- JDK 17
-- Android SDK with platform 36
-- Android NDK and CMake 3.22.1+ for the native C11/NEON kernel (optional for a Kotlin-fallback build)
-
-### Windows
-
-Run the included helper:
-
+### Local Build (Windows)
 ```bat
 build-apk.bat
 ```
+Runs all JUnit suites, builds the R8-minified release APK (automatically retrying with `-PskipNative=true` if NDK/CMake is absent), and outputs `RH-Reader.apk`.
 
-It runs unit tests and builds the release APK. If native NDK/CMake compilation is unavailable, it retries with `-PskipNative=true` and copies the result to `RH-Reader.apk`.
-
-### Linux and macOS
-
-```sh
+### Local Build (Linux / macOS)
+```bash
 chmod +x ./gradlew
-./gradlew testDebugUnitTest assembleRelease --no-daemon
+./gradlew testDebugUnitTest assembleRelease
+```
+To build without the NDK:
+```bash
+./gradlew testDebugUnitTest assembleRelease -PskipNative=true
 ```
 
-To build without the native kernel:
+### GitHub Actions CI
+Pushing to `main` (or triggering **Actions → Build RH-Reader APK**) automatically:
+1. Verifies `rh_darkmode.c` under `gcc -std=c11 -O3 -Wall -Wextra -Werror -Wpedantic -Wconversion`.
+2. Runs all 4 JUnit test suites (`LegacyConverterTest`, `OoxmlHelperTest`, `PdfDarkModeProcessorTest`, `XlsxToHtmlTest`).
+3. Builds the native C11 + NEON release APK and uploads `RH-Reader.apk`.
 
-```sh
-./gradlew testDebugUnitTest assembleRelease -PskipNative=true --no-daemon
-```
-
-### GitHub Actions
-
-Pushes to `main` and `v*` tags, as well as manual workflow runs, execute the build workflow. It checks the C11 kernel with strict GCC warnings, runs `testDebugUnitTest`, builds the release APK on JDK 17, and uploads `RH-Reader.apk` as an artifact. Tag pushes and manual runs also publish a GitHub Release with generated notes and the APK.
-
-## License
-
-RH-Reader is released under the [MIT License](LICENSE).
+Pushing a `v*` tag also runs this build and publishes a GitHub Release with `RH-Reader.apk`.

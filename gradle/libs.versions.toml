@@ -1,9 +1,11 @@
 [versions]
 androidGradlePlugin = "9.0.1"
 junit = "4.13.2"
+kxml2 = "2.3.0"
 
 [libraries]
 junit = { module = "junit:junit", version.ref = "junit" }
+kxml2 = { module = "net.sf.kxml:kxml2", version.ref = "kxml2" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }

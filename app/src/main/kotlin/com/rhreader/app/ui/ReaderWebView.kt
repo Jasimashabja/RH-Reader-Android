@@ -23,6 +23,7 @@ internal class ReaderWebView(
   context: Context,
   private val onScrollChangedCallback: (scrollY: Int, progressFraction: Float) -> Unit,
   private val onSingleTapCallback: () -> Unit,
+  private val onDoubleTapCallback: (() -> Unit)? = null,
 ) : WebView(context) {
 
   private var pendingScrollY: Int? = null
@@ -40,6 +41,12 @@ internal class ReaderWebView(
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
           onSingleTapCallback()
           return false
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+          val cb = onDoubleTapCallback ?: return false
+          cb()
+          return true
         }
       },
     )
@@ -148,9 +155,14 @@ internal class ReaderWebView(
         }
       }
 
-    setOnScrollChangeListener { _, _, nextY, _, _ ->
+    setOnScrollChangeListener { _, nextX, nextY, _, _ ->
       if (isRestoringScroll || destroyed) return@setOnScrollChangeListener
-      val progress = (nextY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
+      val maxH = (computeHorizontalScrollRange() - computeHorizontalScrollExtent())
+      val progress = if (maxH > 16 && maxVerticalScroll <= 16) {
+        (nextX.toFloat() / maxH.toFloat()).coerceIn(0f, 1f)
+      } else {
+        (nextY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
+      }
       lastKnownScrollFraction = progress
       onScrollChangedCallback(nextY, progress)
     }

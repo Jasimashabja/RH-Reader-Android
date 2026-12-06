@@ -114,8 +114,36 @@ internal object PdfDarkModeProcessor {
     val colorFrac = satCount.toFloat() / sampleCount.toFloat()
     val midFrac = midCount.toFloat() / sampleCount.toFloat()
 
-    // Full-bleed color photo / cover / comic page -> preserve original colors (gentle 96% dim).
-    if ((paperFrac < 0.25f || bgSat > 42) && (colorFrac > 0.25f || midFrac > 0.68f)) {
+    // Check outer 6% margins for decorative colored frames (certificates, posters, covers).
+    var edgeTotal = 0
+    var edgeColored = 0
+    val mxLim = width / 16
+    val myLim = height / 16
+    var ey = 0
+    while (ey < height) {
+      val yEdge = ey <= myLim || ey + myLim >= height
+      bitmap.getPixels(rowBuf, 0, width, 0, ey, width, 1)
+      var ex = 0
+      while (ex < width) {
+        if (yEdge || ex <= mxLim || ex + mxLim >= width) {
+          val px = rowBuf[ex]
+          val r = (px ushr 16) and 0xFF
+          val g = (px ushr 8) and 0xFF
+          val b = px and 0xFF
+          edgeTotal++
+          if (maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b)) >= 18) edgeColored++
+        }
+        ex += sampleStep
+      }
+      ey += sampleStep
+    }
+    val edgeColorFrac = if (edgeTotal > 0) edgeColored.toFloat() / edgeTotal.toFloat() else 0f
+
+    // Full-bleed photo, colored certificate, poster, or cover -> preserve true colors (gentle 96% dim).
+    if ((bgSat > 16 && colorFrac > 0.12f) ||
+      (edgeColorFrac > 0.28f && colorFrac > 0.12f) ||
+      ((paperFrac < 0.35f || bgSat > 36) && (colorFrac > 0.18f || midFrac > 0.68f))
+    ) {
       dimFullPageInPlace(bitmap, width, height)
       return
     }

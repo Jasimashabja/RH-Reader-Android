@@ -43,6 +43,7 @@ class MainActivity : Activity() {
   private lateinit var rootContainer: FrameLayout
   private var quickOpenView: QuickOpenView? = null
   private var readerView: ReaderView? = null
+  private var closingReaderView: ReaderView? = null
   private var resolvingOverlay: FrameLayout? = null
 
   private var systemDarkMode = false
@@ -132,6 +133,7 @@ class MainActivity : Activity() {
   }
 
   override fun onDestroy() {
+    flushClosingReader()
     super.onDestroy()
     mainHandler.removeCallbacks(cacheCleanupRunnable)
     resolveGen.incrementAndGet()
@@ -366,6 +368,7 @@ class MainActivity : Activity() {
   }
 
   private fun openDocumentView(doc: ActiveDocument) {
+    flushClosingReader()
     removeResolvingSpinner()
     readerView?.let {
       it.release()
@@ -400,8 +403,42 @@ class MainActivity : Activity() {
     viewer.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160L).start()
   }
 
+  private fun flushClosingReader() {
+    closingReaderView?.let { old ->
+      closingReaderView = null
+      old.animate().cancel()
+      old.release()
+      rootContainer.removeView(old)
+    }
+  }
+
   private fun closeReaderAndShowHome() {
+    flushClosingReader()
+    val active = readerView
+    if (active == null) {
+      showHomeScreen()
+      return
+    }
+    readerView = null
+    closingReaderView = active
     showHomeScreen()
+    active.isEnabled = false
+    active.isClickable = false
+    active.bringToFront()
+    active.animate().cancel()
+    active.animate()
+      .alpha(0f)
+      .scaleX(0.97f)
+      .scaleY(0.97f)
+      .setDuration(130L)
+      .withEndAction {
+        if (closingReaderView === active) {
+          closingReaderView = null
+        }
+        active.release()
+        rootContainer.removeView(active)
+      }
+      .start()
   }
 
   private fun launchDocumentPicker() {
@@ -502,6 +539,7 @@ class MainActivity : Activity() {
     val resolvedExt =
       when {
         sniffed == "ole2" && (rawExt == "ppt" || mimeExt == "ppt") -> "ppt"
+        sniffed == "ole2" && (rawExt == "xls" || mimeExt == "xls") -> "xls"
         sniffed == "ole2" -> "doc"
         sniffed != null && rawExt in AMBIGUOUS_EXTENSIONS -> sniffed
         rawExt in KNOWN_EXTENSIONS -> rawExt
@@ -593,8 +631,8 @@ class MainActivity : Activity() {
     }
 
     val KNOWN_EXTENSIONS =
-      setOf("pdf", "docx", "pptx", "xlsx", "xlsm", "doc", "ppt", "md", "markdown", "txt", "log", "csv", "tsv", "rtf")
-    val AMBIGUOUS_EXTENSIONS = setOf("doc", "ppt", "txt")
+      setOf("pdf", "docx", "pptx", "xlsx", "xlsm", "xls", "doc", "ppt", "md", "markdown", "txt", "log", "csv", "tsv", "rtf")
+    val AMBIGUOUS_EXTENSIONS = setOf("doc", "ppt", "xls", "txt")
 
     fun mimeTypeToExtension(mime: String?): String? =
       when (mime?.lowercase()) {
@@ -605,6 +643,7 @@ class MainActivity : Activity() {
         "application/vnd.ms-excel.sheet.macroenabled.12" -> "xlsx"
         "application/msword" -> "doc"
         "application/vnd.ms-powerpoint" -> "ppt"
+        "application/vnd.ms-excel" -> "xls"
         "text/markdown" -> "md"
         "text/csv", "text/comma-separated-values" -> "csv"
         "text/tab-separated-values" -> "tsv"

@@ -2,16 +2,18 @@ name: Build RH-Reader APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
     tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -44,10 +46,18 @@ jobs:
           path: RH-Reader.apk
           retention-days: 30
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'v4.9' }}
-          generate_release_notes: true
+          tag_name: ${{ github.ref_name }}
+          name: RH-Reader Android ${{ github.ref_name }}
+          body: |
+            - New Flagship Icon: 4× supersampled lossless WebP adaptive icon (full-bleed obsidian/crimson backdrop, floating emblem, Android 13+ monochrome layer, zero cut-edge artifacts).
+            - PDF & Dark Mode: Fixed Dark Mode inverting colored certificates/posters (C11 NEON + Kotlin), centered 1-page PDFs in Continuous mode, added right-edge fast-scrubber with live page bubble, edge-zone tap turning in Single-Page mode, keep-screen-awake while reading, `· Single` HUD indicator, and smooth close transition.
+            - Office & `.xls` Support: Added pure-Kotlin legacy `.xls` (BIFF8) support, fixed PPTX font scaling (`cqw`), and added double-tap Single-Page Focus Mode for PPTX slides.
+            - Stability & CI: Fixed DOCX/XLSX/legacy-DOC edge cases, BIFF8 SST bounds, `kxml2` unit-test setup, and close-transition resource cleanup.
           files: RH-Reader.apk
+          draft: false
+          prerelease: false
+          generate_release_notes: false

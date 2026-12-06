@@ -95,7 +95,7 @@ object DocxToHtml {
                   margin: 0 auto;
                   padding: 16px 18px 64px 18px;
                   color: #181a1f;
-                  background: #ffffff;
+                  background: #fafbfd;
                   font-family: -apple-system, Roboto, "Segoe UI", sans-serif;
                   font-size: 15.5px;
                   line-height: 1.5;

@@ -260,8 +260,29 @@ int rh_apply_smart_dark_mode_rgba8888(
     const float color_frac = (float)sat_count * inv_samples;
     const float mid_frac = (float)mid_count * inv_samples;
 
-    /* Full-bleed photo / cover / comic page -> preserve true colors (gentle 96% dim). */
-    if ((paper_frac < 0.25f || bg_sat > 42) && (color_frac > 0.25f || mid_frac > 0.68f)) {
+    /* Check outer 6% page margins for decorative colored frames (certificates, posters, covers). */
+    uint32_t edge_total = 0;
+    uint32_t edge_colored = 0;
+    const uint32_t mx_lim = width / 16u;
+    const uint32_t my_lim = height / 16u;
+    for (uint32_t sy = 0; sy < height; sy += sample_step) {
+        const uint8_t *row = pixels + (size_t)sy * (size_t)stride;
+        const int y_edge = (sy <= my_lim) || (sy + my_lim >= height);
+        for (uint32_t sx = 0; sx < width; sx += sample_step) {
+            if (!y_edge && sx > mx_lim && sx + mx_lim < width) continue;
+            const uint8_t *px = row + ((size_t)sx << 2);
+            const uint8_t mx = rh_max3(px[0], px[1], px[2]);
+            const uint8_t mn = rh_min3(px[0], px[1], px[2]);
+            edge_total++;
+            if ((uint32_t)(mx - mn) >= 18u) edge_colored++;
+        }
+    }
+    const float edge_color_frac = edge_total > 0u ? ((float)edge_colored / (float)edge_total) : 0.0f;
+
+    /* Full-bleed photo, colored certificate, poster, or cover -> preserve true colors (gentle 96% dim). */
+    if ((bg_sat > 16 && color_frac > 0.12f) ||
+        (edge_color_frac > 0.28f && color_frac > 0.12f) ||
+        ((paper_frac < 0.35f || bg_sat > 36) && (color_frac > 0.18f || mid_frac > 0.68f))) {
         for (uint32_t y = 0; y < height; ++y) {
             rh_dim_span(pixels + (size_t)y * (size_t)stride, width);
         }

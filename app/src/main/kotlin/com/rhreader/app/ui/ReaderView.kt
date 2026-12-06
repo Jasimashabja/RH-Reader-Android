@@ -219,7 +219,7 @@ internal class ReaderView(
       val gen = htmlRenderGen.incrementAndGet()
       ioExecutor.execute {
         if (cancelled.get() || htmlRenderGen.get() != gen) return@execute
-        val nextHtml = compiled.render(dark)
+        val nextHtml = compiled.render(dark, singlePageMode)
         mainHandler.post {
           if (!cancelled.get() && htmlRenderGen.get() == gen && darkMode == dark) {
             activeWeb.loadDocumentHtml(nextHtml, dark, initialScrollY = 0)
@@ -245,6 +245,7 @@ internal class ReaderView(
 
   fun release() {
     if (!released.compareAndSet(false, true)) return
+    keepScreenOn = false
     cancelled.set(true)
     for (f in activeFutures) f.cancel(true)
     activeFutures.clear()
@@ -371,6 +372,7 @@ internal class ReaderView(
   ) {
     activeFutures.clear()
     removeLoadingOverlay()
+    keepScreenOn = true
     pdfController = controller
     totalPages = controller.pageCount
     currentPage = startPage
@@ -423,6 +425,7 @@ internal class ReaderView(
   ) {
     activeFutures.clear()
     removeLoadingOverlay()
+    keepScreenOn = true
     compiledHtml = compiled
     singlePageMode = false
     zoom = 1f
@@ -437,13 +440,24 @@ internal class ReaderView(
         val moved = nextY != scrollY
         scrollY = nextY
         htmlProgress = progress
-        hudPill.updateProgress(progress)
+        hudPill.updateProgress(progress, singlePageMode = singlePageMode && compiled.isSlideDeck)
         if (moved) {
           pulseHud(force = false)
           schedulePersistIfChanged()
         }
       },
       onSingleTapCallback = { toggleHudOnTap() },
+      onDoubleTapCallback = if (compiled.isSlideDeck) {
+        {
+          singlePageMode = !singlePageMode
+          val nextHtml = compiled.render(darkMode, singlePageMode)
+          webView?.loadDocumentHtml(nextHtml, darkMode, initialScrollY = 0)
+          pulseHud(force = true)
+          schedulePersistIfChanged()
+        }
+      } else {
+        null
+      },
     )
     webView = wv
     val lp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
@@ -452,9 +466,9 @@ internal class ReaderView(
     }
     addView(wv, 0, lp)
 
-    val htmlToLoad = if (darkMode == initialDark) firstHtml else compiled.render(darkMode)
+    val htmlToLoad = if (darkMode == initialDark && !singlePageMode) firstHtml else compiled.render(darkMode, singlePageMode)
     wv.loadDocumentHtml(htmlToLoad, darkMode, restoredScrollY)
-    hudPill.updateProgress(htmlProgress)
+    hudPill.updateProgress(htmlProgress, singlePageMode = singlePageMode && (compiledHtml?.isSlideDeck == true))
     pulseHud(force = true)
     schedulePersistIfChanged()
   }
@@ -465,6 +479,7 @@ internal class ReaderView(
       currentPageOneBased = (currentPage + 1).coerceIn(1, count),
       totalPages = count,
       zoom = zoom,
+      singlePageMode = singlePageMode,
       onClickJump = if (count > 1) {
         {
           hudPill.setPillVisible(false)
@@ -545,6 +560,7 @@ internal class ReaderView(
 
   private fun showError(message: String) {
     hasError = true
+    keepScreenOn = false
     activeFutures.clear()
     removeLoadingOverlay()
     hudPill.setPillVisible(false)

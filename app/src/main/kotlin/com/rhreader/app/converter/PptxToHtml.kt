@@ -159,6 +159,7 @@ object PptxToHtml {
                 .slide {
                   position: relative;
                   width: 100%;
+                  container-type: inline-size;
                   background: #ffffff;
                   border-radius: 10px;
                   box-shadow: 0 4px 16px rgba(0,0,0,0.14);
@@ -434,7 +435,7 @@ object PptxToHtml {
                 }
                 "txBody" -> {
                     val defaultTextHex = if (isDarkHexColor(fillCol ?: slideBg)) "f8fafc" else "0f172a"
-                    parseTxBody(p, phType, theme, defaultTextHex, paragraphsHtml)
+                    parseTxBody(p, phType, theme, defaultTextHex, slideWIn, paragraphsHtml)
                 }
             }
         }
@@ -471,6 +472,7 @@ object PptxToHtml {
         phType: String?,
         theme: Map<String, String>,
         defaultTextHex: String,
+        slideWIn: Double,
         out: StringBuilder,
     ) {
         val tbDepth = p.depth
@@ -575,7 +577,8 @@ object PptxToHtml {
                                 else -> ""
                             }
                             val darkVar = if (isAccent) "--dc:#${brightenAccentForDark(effCol)};" else ""
-                            runs.append("<span").append(runClass).append(" style=\"font-size:").append(fmt(sz.coerceAtLeast(8.0))).append("px;color:#")
+                            val cqw = ((sz.coerceAtLeast(8.0) / (slideWIn * 72.0)) * 100.0).coerceIn(1.15, 11.0)
+                            runs.append("<span").append(runClass).append(" style=\"font-size:").append(fmt(cqw)).append("cqw;line-height:1.18;color:#")
                                 .append(effCol).append(';').append(darkVar)
                             if (bold) runs.append("font-weight:700;")
                             if (italic) runs.append("font-style:italic;")
@@ -676,7 +679,7 @@ object PptxToHtml {
                                 val cev = p.next()
                                 if (cev == XmlPullParser.END_DOCUMENT || (cev == XmlPullParser.END_TAG && p.depth == tcDepth)) break
                                 if (cev == XmlPullParser.START_TAG && p.name == "txBody") {
-                                    parseTxBody(p, null, theme, "0f172a", cellBuf)
+                                    parseTxBody(p, null, theme, "0f172a", slideWIn, cellBuf)
                                 }
                             }
                             cells.add(cellBuf.toString())

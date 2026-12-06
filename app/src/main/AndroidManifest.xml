@@ -35,6 +35,7 @@
                 <data android:mimeType="application/vnd.ms-excel.sheet.macroEnabled.12" />
                 <data android:mimeType="application/msword" />
                 <data android:mimeType="application/vnd.ms-powerpoint" />
+                <data android:mimeType="application/vnd.ms-excel" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="text/csv" />
@@ -53,6 +54,7 @@
                 <data android:mimeType="application/vnd.ms-excel.sheet.macroEnabled.12" />
                 <data android:mimeType="application/msword" />
                 <data android:mimeType="application/vnd.ms-powerpoint" />
+                <data android:mimeType="application/vnd.ms-excel" />
                 <data android:mimeType="text/plain" />
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="text/csv" />

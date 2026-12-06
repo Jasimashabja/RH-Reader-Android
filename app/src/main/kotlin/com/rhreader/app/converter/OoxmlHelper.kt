@@ -21,8 +21,8 @@ data class CompiledHtml(
     val bodyHtml: String,
     val isSlideDeck: Boolean = false,
 ) {
-    fun render(darkMode: Boolean): String =
-        OoxmlHelper.wrapHtmlDocument(title, css, bodyHtml, darkMode, isSlideDeck)
+    fun render(darkMode: Boolean, singlePageMode: Boolean = false): String =
+        OoxmlHelper.wrapHtmlDocument(title, css, bodyHtml, darkMode, isSlideDeck, singlePageMode)
 }
 
 internal data class OoxmlRel(val target: String, val type: String)
@@ -368,6 +368,7 @@ internal object OoxmlHelper {
         bodyHtml: String,
         darkMode: Boolean,
         isSlideDeck: Boolean = false,
+        singlePageMode: Boolean = false,
     ): String {
         val themeCss = when {
             !darkMode -> ":root { color-scheme: light; }"
@@ -409,12 +410,46 @@ internal object OoxmlHelper {
                 .page-break, hr { border-color: #334155 !important; }
             """.trimIndent()
         }
-        return buildString(bodyHtml.length + css.length + themeCss.length + 256) {
+        val deckModeCss = if (isSlideDeck && singlePageMode) {
+            """
+                html, body {
+                  height: 100vh !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  overflow-x: auto !important;
+                  overflow-y: hidden !important;
+                  display: flex !important;
+                  flex-direction: row !important;
+                  align-items: center !important;
+                  scroll-snap-type: x mandatory !important;
+                  -webkit-overflow-scrolling: touch !important;
+                }
+                .slide-wrap {
+                  flex: 0 0 100vw !important;
+                  width: 100vw !important;
+                  height: 100vh !important;
+                  margin: 0 !important;
+                  padding: 12px 10px !important;
+                  display: flex !important;
+                  flex-direction: column !important;
+                  justify-content: center !important;
+                  align-items: center !important;
+                  scroll-snap-align: center !important;
+                  scroll-snap-stop: always !important;
+                }
+                .slide-num { align-self: flex-start; margin-left: 4px; }
+                .slide { width: 100% !important; max-height: 86vh !important; }
+            """.trimIndent()
+        } else {
+            ""
+        }
+        return buildString(bodyHtml.length + css.length + themeCss.length + deckModeCss.length + 256) {
             append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>")
             append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes\"/>")
             append("<title>").append(htmlEscape(title)).append("</title><style>")
             append(css)
             append(themeCss)
+            append(deckModeCss)
             append("</style></head><body>")
             append(bodyHtml)
             append("</body></html>")

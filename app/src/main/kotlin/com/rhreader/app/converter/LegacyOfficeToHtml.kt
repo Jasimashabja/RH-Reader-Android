@@ -53,7 +53,7 @@ object LegacyOfficeToHtml {
             "md", "markdown" -> markdownToHtml(readTextBounded(input))
             "csv", "tsv" -> csvToHtml(readTextBounded(input))
             "rtf" -> rtfToHtml(readTextBounded(input))
-            "doc", "ppt" -> convertLegacyBinary(readBytesBounded(input, MAX_BINARY_BYTES), ext.lowercase())
+            "doc", "ppt", "xls" -> convertLegacyBinary(readBytesBounded(input, MAX_BINARY_BYTES), ext.lowercase())
             else -> {
                 val txt = readTextBounded(input)
                 if (txt.isEmpty()) "<p>Empty document.</p>" else "<pre class=\"plain\">${htmlEscape(txt)}</pre>"
@@ -69,9 +69,9 @@ object LegacyOfficeToHtml {
               padding: 16px 18px 64px 18px;
               font-family: -apple-system, Roboto, "Segoe UI", sans-serif;
               font-size: 15.5px;
-              line-height: 1.52;
+              line-height: 1.6;
               color: #181a1f;
-              background: #ffffff;
+              background: #fafbfd;
               overflow-wrap: break-word;
             }
             h1, h2, h3, h4 { color: #0f172a; margin: 14px 0 6px 0; }
@@ -521,29 +521,34 @@ object LegacyOfficeToHtml {
     }
 
     private fun convertLegacyBinary(bytes: ByteArray, ext: String): String {
-        val probe = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart()
-        if (probe.startsWith("{\\rtf", ignoreCase = true)) {
-            return rtfToHtml(String(bytes, Charsets.UTF_8))
-        }
-        if (probe.startsWith("<html", ignoreCase = true) ||
-            probe.startsWith("<!doctype", ignoreCase = true) ||
-            probe.startsWith("<meta", ignoreCase = true) ||
-            probe.startsWith("<body", ignoreCase = true)
-        ) {
-            return sanitizeHtmlDocumentFallback(String(bytes, Charsets.UTF_8))
-        }
-        if (bytes.size < 512) return "<p>Unsupported or corrupted legacy file.</p>"
-
-        val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        if (bb.getLong(0) != -0x1ee54e5e1fee3030L) { // 0xE11AB1A1E011CFD0
-            return "<p>Unsupported binary document format.</p>"
+        val isOle2 = bytes.size >= 512 &&
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getLong(0) == -0x1ee54e5e1fee3030L
+        if (!isOle2) {
+            val probe = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart()
+            if (probe.startsWith("{\\rtf", ignoreCase = true)) {
+                return rtfToHtml(String(bytes, Charsets.UTF_8))
+            }
+            if (probe.startsWith("<html", ignoreCase = true) ||
+                probe.startsWith("<!doctype", ignoreCase = true) ||
+                probe.startsWith("<meta", ignoreCase = true) ||
+                probe.startsWith("<body", ignoreCase = true) ||
+                probe.startsWith("<table", ignoreCase = true)
+            ) {
+                return sanitizeHtmlDocumentFallback(String(bytes, Charsets.UTF_8))
+            }
+            return if (bytes.size < 512) "<p>Unsupported or corrupted legacy file.</p>" else "<p>Unsupported binary document format.</p>"
         }
 
         val streams = readOleStreams(bytes)
         val hasPptStream = streams.containsKey("PowerPoint Document")
         val hasWordStream = streams.containsKey("WordDocument")
+        val xlsStream = streams["Workbook"] ?: streams["Book"]
 
-        // Auto-detect actual OLE2 stream type so misnamed or extensionless .ppt/.doc files always open!
+        // Auto-detect actual OLE2 stream type so misnamed or extensionless .xls/.ppt/.doc files always open!
+        if (ext == "xls" || (xlsStream != null && !hasWordStream && !hasPptStream)) {
+            val wb = xlsStream ?: return "<p>No readable worksheet found in this .xls file.</p>"
+            return extractXlsHtml(wb)
+        }
         if (ext == "ppt" || (hasPptStream && !hasWordStream)) {
             val ppt = streams["PowerPoint Document"] ?: return "<p>No readable slide text found.</p>"
             val slides = extractPptSlides(ppt)
@@ -709,6 +714,191 @@ object LegacyOfficeToHtml {
         }
         if (cur.isNotEmpty()) slides.add(cur)
         return slides
+    }
+
+
+    /** Pure-Kotlin BIFF8 (.xls Excel 97-2003) Workbook stream extractor. */
+    private fun extractXlsHtml(wb: ByteArray): String {
+        val bb = ByteBuffer.wrap(wb).order(ByteOrder.LITTLE_ENDIAN)
+        val sheetNames = ArrayList<String>()
+        val sst = ArrayList<String>()
+        val sheets = ArrayList<LinkedHashMap<Int, HashMap<Int, String>>>()
+        var curSheet: LinkedHashMap<Int, HashMap<Int, String>>? = null
+        var pos = 0
+
+        fun decodeRk(rk: Int): String {
+            val isInt = (rk and 0x02) != 0
+            val div100 = (rk and 0x01) != 0
+            var v = if (isInt) (rk shr 2).toDouble() else {
+                val bits = (rk and 0xFFFFFFFC.toInt()).toLong() shl 32
+                java.lang.Double.longBitsToDouble(bits)
+            }
+            if (div100) v /= 100.0
+            val longV = v.toLong()
+            return if (v == longV.toDouble()) longV.toString() else String.format(java.util.Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+        }
+
+        while (pos + 4 <= wb.size) {
+            val recType = bb.getShort(pos).toInt() and 0xFFFF
+            val recLen = bb.getShort(pos + 2).toInt() and 0xFFFF
+            val dataStart = pos + 4
+            if (dataStart + recLen > wb.size) break
+            when (recType) {
+                0x0809 -> { // BOF
+                    if (recLen >= 4) {
+                        val subType = bb.getShort(dataStart + 2).toInt() and 0xFFFF
+                        if (subType == 0x0010) { // Worksheet
+                            curSheet = LinkedHashMap()
+                            sheets.add(curSheet)
+                        }
+                    }
+                }
+                0x0085 -> { // BOUNDSHEET
+                    if (recLen >= 8) {
+                        val cch = wb[dataStart + 6].toInt() and 0xFF
+                        val flags = wb[dataStart + 7].toInt() and 0xFF
+                        val isUtf16 = (flags and 0x01) != 0
+                        val byteLen = if (isUtf16) cch * 2 else cch
+                        if (dataStart + 8 + byteLen <= dataStart + recLen) {
+                            val name = if (isUtf16) {
+                                String(wb, dataStart + 8, byteLen, Charsets.UTF_16LE)
+                            } else {
+                                String(wb, dataStart + 8, byteLen, Charsets.ISO_8859_1)
+                            }
+                            sheetNames.add(name)
+                        }
+                    }
+                }
+                0x00FC -> { // SST (Shared String Table)
+                    if (recLen >= 8) {
+                        val uniqueCount = bb.getInt(dataStart + 4).coerceIn(0, 50_000)
+                        var p = dataStart + 8
+                        val end = dataStart + recLen
+                        for (i in 0 until uniqueCount) {
+                            if (p + 3 > end) break
+                            val cch = bb.getShort(p).toInt() and 0xFFFF
+                            val flags = wb[p + 2].toInt() and 0xFF
+                            p += 3
+                            val isUtf16 = (flags and 0x01) != 0
+                            val hasExt = (flags and 0x04) != 0
+                            val hasRich = (flags and 0x08) != 0
+                            val rtRuns = if (hasRich && p + 2 <= end) { val r = bb.getShort(p).toInt() and 0xFFFF; p += 2; r } else 0
+                            val extLen = if (hasExt && p + 4 <= end) { val e = bb.getInt(p); p += 4; e } else 0
+                            if (extLen < 0) break
+                            val byteLen = if (isUtf16) cch * 2 else cch
+                            val skipTail = rtRuns.toLong() * 4L + extLen.toLong()
+                            if (p.toLong() + byteLen.toLong() > end.toLong()) break
+                            val s = if (isUtf16) String(wb, p, byteLen, Charsets.UTF_16LE) else String(wb, p, byteLen, Charsets.ISO_8859_1)
+                            sst.add(s)
+                            val nextP = p.toLong() + byteLen.toLong() + skipTail
+                            if (nextP > end.toLong() || nextP <= p.toLong()) break
+                            p = nextP.toInt()
+                        }
+                    }
+                }
+                0x00FD -> { // LABELSST
+                    val sh = curSheet
+                    if (sh != null && recLen >= 10) {
+                        val row = bb.getShort(dataStart).toInt() and 0xFFFF
+                        val col = bb.getShort(dataStart + 2).toInt() and 0xFFFF
+                        val idx = bb.getInt(dataStart + 6)
+                        if (row < 2000 && col < 100 && idx in sst.indices) {
+                            sh.getOrPut(row) { HashMap() }[col] = sst[idx]
+                        }
+                    }
+                }
+                0x0204 -> { // LABEL
+                    val sh = curSheet
+                    if (sh != null && recLen >= 9) {
+                        val row = bb.getShort(dataStart).toInt() and 0xFFFF
+                        val col = bb.getShort(dataStart + 2).toInt() and 0xFFFF
+                        val cch = bb.getShort(dataStart + 6).toInt() and 0xFFFF
+                        val isUtf16 = (wb[dataStart + 8].toInt() and 0x01) != 0
+                        val byteLen = if (isUtf16) cch * 2 else cch
+                        if (row < 2000 && col < 100 && dataStart + 9 + byteLen <= dataStart + recLen) {
+                            val s = if (isUtf16) String(wb, dataStart + 9, byteLen, Charsets.UTF_16LE) else String(wb, dataStart + 9, byteLen, Charsets.ISO_8859_1)
+                            sh.getOrPut(row) { HashMap() }[col] = s
+                        }
+                    }
+                }
+                0x0203 -> { // NUMBER
+                    val sh = curSheet
+                    if (sh != null && recLen >= 14) {
+                        val row = bb.getShort(dataStart).toInt() and 0xFFFF
+                        val col = bb.getShort(dataStart + 2).toInt() and 0xFFFF
+                        val v = bb.getDouble(dataStart + 6)
+                        if (row < 2000 && col < 100 && v.isFinite()) {
+                            val lv = v.toLong()
+                            val str = if (v == lv.toDouble()) lv.toString() else String.format(java.util.Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+                            sh.getOrPut(row) { HashMap() }[col] = str
+                        }
+                    }
+                }
+                0x027E -> { // RK
+                    val sh = curSheet
+                    if (sh != null && recLen >= 10) {
+                        val row = bb.getShort(dataStart).toInt() and 0xFFFF
+                        val col = bb.getShort(dataStart + 2).toInt() and 0xFFFF
+                        if (row < 2000 && col < 100) {
+                            sh.getOrPut(row) { HashMap() }[col] = decodeRk(bb.getInt(dataStart + 6))
+                        }
+                    }
+                }
+                0x00BD -> { // MULRK
+                    val sh = curSheet
+                    if (sh != null && recLen >= 12) {
+                        val row = bb.getShort(dataStart).toInt() and 0xFFFF
+                        val firstCol = bb.getShort(dataStart + 2).toInt() and 0xFFFF
+                        val count = (recLen - 6) / 6
+                        if (row < 2000) {
+                            val rowMap = sh.getOrPut(row) { HashMap() }
+                            for (k in 0 until count) {
+                                val col = firstCol + k
+                                if (col < 100) rowMap[col] = decodeRk(bb.getInt(dataStart + 4 + k * 6 + 2))
+                            }
+                        }
+                    }
+                }
+                0x0205 -> { // BOOLERR
+                    val sh = curSheet
+                    if (sh != null && recLen >= 8) {
+                        val row = bb.getShort(dataStart).toInt() and 0xFFFF
+                        val col = bb.getShort(dataStart + 2).toInt() and 0xFFFF
+                        val valByte = wb[dataStart + 6].toInt() and 0xFF
+                        val isErr = wb[dataStart + 7].toInt() != 0
+                        if (row < 2000 && col < 100 && !isErr) {
+                            sh.getOrPut(row) { HashMap() }[col] = if (valByte != 0) "TRUE" else "FALSE"
+                        }
+                    }
+                }
+            }
+            pos = dataStart + recLen
+        }
+
+        if (sheets.isEmpty()) return "<p>No readable cells found in this .xls workbook.</p>"
+        val sb = StringBuilder(4096)
+        for ((idx, rowsMap) in sheets.withIndex()) {
+            val title = sheetNames.getOrNull(idx) ?: "Sheet ${idx + 1}"
+            sb.append("<section class=\"sheet-section\"><div class=\"sheet-title\">")
+                .append(htmlEscape(title)).append("</div>")
+            if (rowsMap.isEmpty()) {
+                sb.append("<p class=\"sheet-note\">Empty worksheet.</p></section>")
+                continue
+            }
+            val maxCol = rowsMap.values.maxOfOrNull { it.keys.maxOrNull() ?: 0 }?.coerceAtMost(99) ?: 0
+            sb.append("<div class=\"tbl-wrap\"><table class=\"xlsx-table\">")
+            for (r in rowsMap.keys.sorted()) {
+                val cols = rowsMap[r] ?: continue
+                sb.append("<tr>")
+                for (c in 0..maxCol) {
+                    val txt = cols[c]
+                    sb.append("<td>").append(if (txt.isNullOrEmpty()) "&nbsp;" else htmlEscape(txt)).append("</td>")
+                }
+                sb.append("</tr>")
+            }
+            sb.append("</table></div></section>")
+        }
+        return sb.toString()
     }
 
     private fun sanitizeHtmlDocumentFallback(rawHtml: String): String {

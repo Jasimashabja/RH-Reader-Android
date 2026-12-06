@@ -185,7 +185,7 @@ internal class QuickOpenView(
     )
 
     formatsLine = TextView(context).apply {
-      text = "PDF · DOCX · PPTX · XLSX · DOC · MD · TXT"
+      text = "PDF · DOCX · PPTX · XLSX · XLS · DOC · MD · TXT"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
       typeface = Typeface.MONOSPACE
       letterSpacing = 0.04f
@@ -433,7 +433,7 @@ internal class QuickOpenView(
       } else {
         FormatAccent(0x162563EB, 0x332563EB, 0xFF1D4ED8.toInt(), 0xFF2563EB.toInt())
       }
-      "xlsx", "xlsm", "csv", "tsv" -> if (dark) {
+      "xlsx", "xlsm", "xls", "csv", "tsv" -> if (dark) {
         FormatAccent(0x2610B981, 0x4410B981, 0xFF6EE7B7.toInt(), 0xFF10B981.toInt())
       } else {
         FormatAccent(0x16059669, 0x33059669, 0xFF047857.toInt(), 0xFF059669.toInt())

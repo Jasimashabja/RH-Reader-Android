@@ -98,6 +98,7 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     currentPageOneBased: Int,
     totalPages: Int,
     zoom: Float = 1f,
+    singlePageMode: Boolean = false,
     onClickJump: (() -> Unit)?,
   ) {
     val safeTotal = totalPages.coerceAtLeast(1)
@@ -108,7 +109,8 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     } else {
       ""
     }
-    labelText.text = "$safeCur / $safeTotal$zoomLabel"
+    val modeLabel = if (singlePageMode) "  ·  Single" else ""
+    labelText.text = "$safeCur / $safeTotal$zoomLabel$modeLabel"
     setProgress(if (safeTotal <= 1) 1f else safeCur.toFloat() / safeTotal.toFloat())
     if (onClickJump != null && safeTotal > 1) {
       isClickable = true
@@ -119,9 +121,10 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     }
   }
 
-  fun updateProgress(fraction: Float) {
+  fun updateProgress(fraction: Float, singlePageMode: Boolean = false) {
     val clamped = fraction.coerceIn(0f, 1f)
-    labelText.text = "${(clamped * 100f).roundToInt()}%"
+    val modeLabel = if (singlePageMode) "  ·  Single" else ""
+    labelText.text = "${(clamped * 100f).roundToInt()}%$modeLabel"
     setProgress(clamped)
     isClickable = false
     setOnClickListener(null)

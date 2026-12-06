@@ -55,6 +55,20 @@ internal class PdfCanvasView(
   private val baseBottomPadPx = context.dpF(40f)
   private val shadowOffsetPx = context.dpF(2.5f)
   private val basePageRadiusPx = context.dpF(4f)
+  private val scrubberTouchZonePx = context.dpF(28f)
+  private var isScrubbingFastBar = false
+  private var scrubTouchY = 0f
+  private val scrubBubbleRect = RectF()
+  private val scrubBubbleBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val scrubBubbleRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = context.dpF(1f).coerceAtLeast(1f)
+  }
+  private val scrubBubbleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    textSize = context.dpF(12.5f)
+    textAlign = Paint.Align.CENTER
+    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+  }
   private val scrollbarWidthPx = context.dpF(3f)
   private val scrollbarMarginPx = context.dpF(4f)
   private val scrollbarMinHeightPx = context.dpF(30f)
@@ -251,6 +265,19 @@ internal class PdfCanvasView(
       object : GestureDetector.SimpleOnGestureListener() {
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
           if (!hadMultiTouch && !isDragging && !stoppedFlingOnDown) {
+            if (singlePageMode && zoom <= 1.05f && width > 0 && controller.pageCount > 1) {
+              val xFrac = e.x / width.toFloat()
+              when {
+                xFrac >= 0.80f && currentPage < controller.pageCount - 1 -> {
+                  stepPage(1)
+                  return true
+                }
+                xFrac <= 0.20f && currentPage > 0 -> {
+                  stepPage(-1)
+                  return true
+                }
+              }
+            }
             onSingleTap()
           }
           return true
@@ -371,7 +398,24 @@ internal class PdfCanvasView(
    * - Entering glides the tapped/current page smoothly from its continuous screen Y into vertical center.
    * - Leaving locks scrollYPos to the page's exact screen Y (gliding smoothly on edge pages 0 / last).
    */
+  fun stepPage(delta: Int): Boolean {
+    if (controller.pageCount <= 1 || delta == 0) return false
+    val target = (currentPage + delta).coerceIn(0, controller.pageCount - 1)
+    if (target == currentPage) return false
+    if (singlePageMode && width > 0 && zoom <= 1.05f) {
+      cancelFlingAndAnimations()
+      releaseAllEdges()
+      startPagerSnap(target)
+      invalidate()
+      return true
+    }
+    jumpToPage(target)
+    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    return true
+  }
+
   fun toggleSinglePageMode(focusPage: Int = currentPage) {
+    isScrubbingFastBar = false
     cancelFlingAndAnimations()
     releaseAllEdges()
 
@@ -467,14 +511,24 @@ internal class PdfCanvasView(
   private fun rebuildContinuousLayout() {
     if (width <= 0 || controller.pageCount == 0) return
     val scaledW = basePageWidthPx() * zoom
-    var y = topInsetPx + baseTopPadPx
+    var pagesTotalH = 0f
     for (i in 0 until controller.pageCount) {
       val h = scaledW / controller.getPageSize(i).aspectRatio
-      pageTops[i] = y
       pageHeights[i] = h
-      y += h + pageGapPx
+      pagesTotalH += h + if (i > 0) pageGapPx else 0f
     }
-    totalContentHeight = (y - pageGapPx) + bottomInsetPx + baseBottomPadPx
+    val safeH = (height - topInsetPx - bottomInsetPx).toFloat().coerceAtLeast(1f)
+    val startY = if (height > 0 && pagesTotalH + baseTopPadPx * 2f < safeH) {
+      topInsetPx + (safeH - pagesTotalH) * 0.5f
+    } else {
+      topInsetPx + baseTopPadPx
+    }
+    var y = startY
+    for (i in 0 until controller.pageCount) {
+      pageTops[i] = y
+      y += pageHeights[i] + pageGapPx
+    }
+    totalContentHeight = maxOf((y - pageGapPx) + bottomInsetPx + baseBottomPadPx, height.toFloat())
   }
 
   private fun onPageAspectRefined(refinedIdx: Int) {
@@ -918,6 +972,9 @@ internal class PdfCanvasView(
       }
     }
 
+    if (isScrubbingFastBar && controller.pageCount > 1) {
+      drawScrubBubble(canvas, w, h)
+    }
     if (drawEdgeEffects(canvas, w, h)) {
       needsAnim = true
     }
@@ -1074,6 +1131,44 @@ internal class PdfCanvasView(
     canvas.drawArc(spinnerRect, angle, 100f, false, spinnerArcPaint)
   }
 
+  private fun scrubToTouchY(y: Float) {
+    val maxScroll = maxScrollY()
+    if (maxScroll <= 1f || height <= 0) return
+    val trackTop = topInsetPx + context.dpF(16f)
+    val trackBottom = (height - bottomInsetPx - context.dpF(16f)).coerceAtLeast(trackTop + 1f)
+    val frac = ((y - trackTop) / (trackBottom - trackTop)).coerceIn(0f, 1f)
+    scrubTouchY = y.coerceIn(trackTop, trackBottom)
+    scrollYPos = clampScrollY(frac * maxScroll)
+    noteScrollActivity()
+    updateActiveContinuousPage()
+    triggerPrefetch()
+    invalidate()
+  }
+
+  private fun drawScrubBubble(canvas: Canvas, vpW: Int, vpH: Int) {
+    val label = "${currentPage + 1} / ${controller.pageCount}"
+    val textW = scrubBubbleTextPaint.measureText(label)
+    val padH = context.dpF(12f)
+    val bubbleW = (textW + padH * 2f).coerceAtLeast(context.dpF(64f))
+    val bubbleH = context.dpF(30f)
+    val right = vpW - context.dpF(20f)
+    val left = right - bubbleW
+    val minTop = topInsetPx + context.dpF(12f)
+    val maxTop = (vpH - bottomInsetPx - bubbleH - context.dpF(12f)).coerceAtLeast(minTop)
+    val top = (scrubTouchY - bubbleH * 0.5f).coerceIn(minTop, maxTop)
+    scrubBubbleRect.set(left, top, right, top + bubbleH)
+
+    scrubBubbleBgPaint.color = if (darkMode) 0xEB12151F.toInt() else 0xF5FFFFFF.toInt()
+    scrubBubbleRimPaint.color = if (darkMode) 0x38FFFFFF else 0x240F172A
+    scrubBubbleTextPaint.color = if (darkMode) 0xFFF3F4F6.toInt() else 0xFF0F172A.toInt()
+
+    val r = bubbleH * 0.5f
+    canvas.drawRoundRect(scrubBubbleRect, r, r, scrubBubbleBgPaint)
+    canvas.drawRoundRect(scrubBubbleRect, r, r, scrubBubbleRimPaint)
+    val textY = scrubBubbleRect.centerY() - (scrubBubbleTextPaint.descent() + scrubBubbleTextPaint.ascent()) * 0.5f
+    canvas.drawText(label, scrubBubbleRect.centerX(), textY, scrubBubbleTextPaint)
+  }
+
   private fun drawEdgeEffects(canvas: Canvas, w: Int, h: Int): Boolean {
     var active = false
     if (!topEdge.isFinished) {
@@ -1135,6 +1230,31 @@ internal class PdfCanvasView(
 
     if (velocityTracker == null) velocityTracker = VelocityTracker.obtain()
     velocityTracker?.addMovement(event)
+
+    // Right-edge fast-scrubber drag on long PDFs (8+ pages in Continuous mode at 1x).
+    if (!singlePageMode && controller.pageCount >= 8 && zoom <= 1.05f && width > 0) {
+      when (event.actionMasked) {
+        MotionEvent.ACTION_DOWN -> {
+          val canGrab = (SystemClock.uptimeMillis() - lastScrollActivityMs < 1400L) &&
+            event.x >= width - scrubberTouchZonePx
+          if (canGrab) {
+            isScrubbingFastBar = true
+            cancelFlingAndAnimations()
+            scrubToTouchY(event.y)
+            return true
+          }
+        }
+        MotionEvent.ACTION_MOVE -> if (isScrubbingFastBar) {
+          scrubToTouchY(event.y)
+          return true
+        }
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (isScrubbingFastBar) {
+          isScrubbingFastBar = false
+          invalidate()
+          return true
+        }
+      }
+    }
 
     // Initialize ACTION_DOWN BEFORE gestureDetector so onDoubleTap animations are NEVER killed!
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -1406,6 +1526,7 @@ internal class PdfCanvasView(
 
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
+    isScrubbingFastBar = false
     controller.onPageSizeRefined = null
     pageRevealMs.clear()
     mainHandler.removeCallbacks(settleRenderRunnable)
