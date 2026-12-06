@@ -7,6 +7,7 @@ import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.Charset
 
 /**
  * Pure-Kotlin reader converters for .md, .txt, .log, .csv, .rtf, and legacy binary OLE2 .doc / .ppt files.
@@ -49,55 +50,25 @@ object LegacyOfficeToHtml {
 
     /** Compiles directly from an InputStream with zero temporary disk file creation. */
     fun compileStream(title: String, ext: String, input: InputStream): CompiledHtml {
+        var detectedSlideDeck = false
         val bodyHtml = when (ext.lowercase()) {
             "md", "markdown" -> markdownToHtml(readTextBounded(input))
             "csv", "tsv" -> csvToHtml(readTextBounded(input))
             "rtf" -> rtfToHtml(readTextBounded(input))
-            "doc", "ppt", "xls" -> convertLegacyBinary(readBytesBounded(input, MAX_BINARY_BYTES), ext.lowercase())
+            "doc", "ppt", "xls" -> {
+                val (html, isDeck) = convertLegacyBinary(readBytesBounded(input, MAX_BINARY_BYTES), ext.lowercase())
+                detectedSlideDeck = isDeck
+                html
+            }
             else -> {
                 val txt = readTextBounded(input)
                 if (txt.isEmpty()) "<p>Empty document.</p>" else "<pre class=\"plain\">${htmlEscape(txt)}</pre>"
             }
         }
 
-        val css = """
-            * { box-sizing: border-box; }
-            html, body {
-              margin: 0;
-              max-width: 720px;
-              margin: 0 auto;
-              padding: 16px 18px 64px 18px;
-              font-family: -apple-system, Roboto, "Segoe UI", sans-serif;
-              font-size: 15.5px;
-              line-height: 1.6;
-              color: #181a1f;
-              background: #fafbfd;
-              overflow-wrap: break-word;
-            }
-            h1, h2, h3, h4 { color: #0f172a; margin: 14px 0 6px 0; }
-            h1 { font-size: 22px; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; }
-            h2 { font-size: 18px; }
-            h3 { font-size: 16px; }
-            p { margin: 0 0 8px 0; white-space: pre-wrap; }
-            hr { border: none; border-top: 1px solid #cbd5e1; margin: 16px 0; }
-            ul, ol { margin: 4px 0 10px 0; padding-left: 22px; }
-            li { margin: 3px 0; }
-            a { color: #1d4ed8; text-decoration: underline; }
-            pre, code { font-family: monospace; font-size: 13.5px; background: #f8fafc; }
-            pre { padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; white-space: pre-wrap; overflow-wrap: break-word; }
-            pre.plain { background: transparent; border: none; padding: 0; font-size: 14px; line-height: 1.48; }
-            blockquote { border-left: 3px solid #8F0B2F; border-radius: 0 6px 6px 0; margin: 8px 0; padding: 6px 12px; color: #475569; background: #f8fafc; }
-            .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; }
-            table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
-            th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
-            th { background: #f1f5f9; font-weight: 700; }
-            .slide-wrap { margin-bottom: 16px; }
-            .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; }
-            .legacy-slide { width: 100%; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px; background: #ffffff; box-shadow: 0 4px 14px rgba(0,0,0,0.08); overflow-y: auto; }
-            .legacy-slide h1 { font-size: 18px; color: #1e3a5f; }
-        """.trimIndent()
+        val css = "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.6; color: #181a1f; background: #ffffff; overflow-wrap: break-word; } h1, h2, h3, h4 { color: #0f172a; margin: 14px 0 6px 0; } h1 { font-size: 22px; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; } h2 { font-size: 18px; } h3 { font-size: 16px; } p { margin: 0 0 8px 0; white-space: pre-wrap; } hr { border: none; border-top: 1px solid #cbd5e1; margin: 16px 0; } ul, ol { margin: 4px 0 10px 0; padding-left: 22px; } li { margin: 3px 0; } a { color: #1d4ed8; text-decoration: underline; } pre, code { font-family: monospace; font-size: 13.5px; background: #f8fafc; } pre { padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; white-space: pre-wrap; overflow-wrap: break-word; } pre.plain { background: transparent; border: none; padding: 0; font-size: 14px; line-height: 1.48; } blockquote { border-left: 3px solid #8F0B2F; border-radius: 0 6px 6px 0; margin: 8px 0; padding: 6px 12px; color: #475569; background: #f8fafc; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; } table { border-collapse: collapse; width: 100%; font-size: 13.5px; } th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; } th { background: #f1f5f9; font-weight: 700; } .slide-wrap { margin-bottom: 16px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .legacy-slide { width: 100%; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px; background: #ffffff; box-shadow: 0 4px 14px rgba(0,0,0,0.08); overflow-y: auto; } .legacy-slide h1 { font-size: 18px; color: #1e3a5f; }"
 
-        return CompiledHtml(title = title, css = css, bodyHtml = bodyHtml, isSlideDeck = false)
+        return CompiledHtml(title = title, css = css, bodyHtml = bodyHtml, isSlideDeck = detectedSlideDeck)
     }
 
     private fun readBytesBounded(input: InputStream, maxBytes: Int): ByteArray {
@@ -325,7 +296,7 @@ object LegacyOfficeToHtml {
         enc = inlineUnderItalic.replace(enc, "<em>$1</em>")
         enc = inlineStrike.replace(enc, "<del>$1</del>")
         if (tokens.isNotEmpty()) {
-            for (i in tokens.indices) {
+            for (i in tokens.indices.reversed()) {
                 enc = enc.replace("\u0000$i\u0000", tokens[i])
             }
         }
@@ -443,10 +414,12 @@ object LegacyOfficeToHtml {
                 c == '{' -> {
                     skipStack.addLast(skip)
                     ucStack.addLast(uc)
+                    skipNext = 0
                 }
                 c == '}' -> {
                     skip = if (skipStack.isNotEmpty()) skipStack.removeLast() else false
                     uc = if (ucStack.isNotEmpty()) ucStack.removeLast() else 1
+                    skipNext = 0
                 }
                 c == '\r' || c == '\n' -> Unit
                 c == '\\' -> {
@@ -507,7 +480,7 @@ object LegacyOfficeToHtml {
                                         "rdblquote" -> sb.append('\u201D')
                                         "u" -> if (param != null) {
                                             val code = if (param < 0) param + 65536 else param
-                                            sb.append(code.toChar())
+                                            if (code in 0..0xFFFF) sb.append(code.toChar())
                                             skipNext = uc
                                         }
                                     }
@@ -524,13 +497,13 @@ object LegacyOfficeToHtml {
         return sb.toString()
     }
 
-    private fun convertLegacyBinary(bytes: ByteArray, ext: String): String {
+    private fun convertLegacyBinary(bytes: ByteArray, ext: String): Pair<String, Boolean> {
         val isOle2 = bytes.size >= 512 &&
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getLong(0) == -0x1ee54e5e1fee3030L
         if (!isOle2) {
             val probe = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart()
             if (probe.startsWith("{\\rtf", ignoreCase = true)) {
-                return rtfToHtml(String(bytes, Charsets.UTF_8))
+                return rtfToHtml(String(bytes, Charsets.UTF_8)) to false
             }
             if (probe.startsWith("<html", ignoreCase = true) ||
                 probe.startsWith("<!doctype", ignoreCase = true) ||
@@ -538,9 +511,10 @@ object LegacyOfficeToHtml {
                 probe.startsWith("<body", ignoreCase = true) ||
                 probe.startsWith("<table", ignoreCase = true)
             ) {
-                return sanitizeHtmlDocumentFallback(String(bytes, Charsets.UTF_8))
+                return sanitizeHtmlDocumentFallback(String(bytes, Charsets.UTF_8)) to false
             }
-            return if (bytes.size < 512) "<p>Unsupported or corrupted legacy file.</p>" else "<p>Unsupported binary document format.</p>"
+            val msg = if (bytes.size < 512) "<p>Unsupported or corrupted legacy file.</p>" else "<p>Unsupported binary document format.</p>"
+            return msg to false
         }
 
         val streams = readOleStreams(bytes)
@@ -550,29 +524,37 @@ object LegacyOfficeToHtml {
 
         // Auto-detect actual OLE2 stream type so misnamed or extensionless .xls/.ppt/.doc files always open!
         if (ext == "xls" || (xlsStream != null && !hasWordStream && !hasPptStream)) {
-            val wb = xlsStream ?: return "<p>No readable worksheet found in this .xls file.</p>"
-            return extractXlsHtml(wb)
+            val wb = xlsStream ?: return "<p>No readable worksheet found in this .xls file.</p>" to false
+            return extractXlsHtml(wb) to false
         }
         if (ext == "ppt" || (hasPptStream && !hasWordStream)) {
-            val ppt = streams["PowerPoint Document"] ?: return "<p>No readable slide text found.</p>"
-            val slides = extractPptSlides(ppt)
+            val ppt = streams["PowerPoint Document"] ?: return "<p>No readable slide text found.</p>" to true
+            val slides = extractPptSlides(ppt, streams["Current User"])
             val sb = StringBuilder()
             for ((i, s) in slides.withIndex()) {
                 sb.append("<div class=\"slide-wrap\"><div class=\"slide-num\">Slide ")
                     .append(i + 1).append(" / ").append(slides.size)
                     .append("</div><section class=\"slide legacy-slide\">")
-                for ((idx, p) in s.withIndex()) {
-                    val tag = if (idx == 0 && p.length <= 120) "h2" else "p"
-                    sb.append('<').append(tag).append('>').append(htmlEscape(p)).append("</").append(tag).append('>')
+                for ((idx, block) in s.withIndex()) {
+                    val lines = block.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (lines.isEmpty()) continue
+                    if (idx == 0 && lines.size == 1 && lines[0].length <= 120) {
+                        sb.append("<h2>").append(htmlEscape(lines[0])).append("</h2>")
+                    } else {
+                        for (line in lines) {
+                            sb.append("<p>").append(htmlEscape(line)).append("</p>")
+                        }
+                    }
                 }
                 sb.append("</section></div>")
             }
-            return sb.toString().ifEmpty { "<p>No readable slide text found.</p>" }
+            val html = sb.toString().ifEmpty { "<p>No readable slide text found.</p>" }
+            return html to true
         }
 
-        val wordDoc = streams["WordDocument"] ?: return "<p>Unable to read legacy .doc file.</p>"
+        val wordDoc = streams["WordDocument"] ?: return "<p>Unable to read legacy .doc file.</p>" to false
         val paras = extractDocParagraphs(wordDoc, streams)
-        return paras.joinToString("") { "<p>${htmlEscape(it)}</p>" }
+        return paras.joinToString("") { "<p>${htmlEscape(it)}</p>" } to false
     }
 
     internal fun cleanWordBinaryText(raw: String): List<String> {
@@ -662,20 +644,23 @@ object LegacyOfficeToHtml {
         val n = (lcb - 4) / 12
         val sb = StringBuilder()
         for (i in 0 until n) {
-            val cpStart = tb.getInt(plcBase + i * 4)
-            val cpEnd = tb.getInt(plcBase + (i + 1) * 4)
-            val count = cpEnd - cpStart
-            if (count <= 0 || count > 5_000_000) continue
+            val cpStart = tb.getInt(plcBase + i * 4).toLong()
+            val cpEnd = tb.getInt(plcBase + (i + 1) * 4).toLong()
+            val countLong = cpEnd - cpStart
+            if (countLong <= 0L || countLong > 5_000_000L) continue
+            val count = countLong.toInt()
             val fcRaw = tb.getInt(plcBase + (n + 1) * 4 + i * 8 + 2).toLong() and 0xFFFFFFFFL
             val compressed = (fcRaw and 0x40000000L) != 0L
             val fc = (fcRaw and 0x3FFFFFFFL).toInt()
             if (compressed) {
                 val bOff = fc / 2
-                val bLen = minOf(count, wordDoc.size - bOff)
-                if (bOff >= 0 && bLen > 0) sb.append(String(wordDoc, bOff, bLen, Charsets.ISO_8859_1))
-            } else {
+                if (bOff in 0 until wordDoc.size) {
+                    val bLen = minOf(count, wordDoc.size - bOff)
+                    if (bLen > 0) sb.append(String(wordDoc, bOff, bLen, cp1252Charset))
+                }
+            } else if (fc in 0 until wordDoc.size) {
                 val bLen = minOf(count * 2, wordDoc.size - fc) and 1.inv()
-                if (fc >= 0 && bLen >= 2) sb.append(String(wordDoc, fc, bLen, Charsets.UTF_16LE))
+                if (bLen >= 2) sb.append(String(wordDoc, fc, bLen, Charsets.UTF_16LE))
             }
         }
         return sb.toString().takeIf { it.isNotBlank() }
@@ -694,45 +679,260 @@ object LegacyOfficeToHtml {
         return sb.toString()
     }
 
-    private fun extractPptSlides(ppt: ByteArray): List<List<String>> {
-        val slides = ArrayList<List<String>>()
-        var cur = ArrayList<String>()
+    private val cp1252Charset: Charset = runCatching { Charset.forName("windows-1252") }.getOrDefault(Charsets.ISO_8859_1)
+
+    /**
+     * Spec-accurate PowerPoint 97-2003 (.ppt) slide text extractor:
+     * 1. Follows Current User -> UserEditAtom -> PersistDirectoryAtom chain so incremental edits
+     *    only yield LIVE slides in exact presentation order (no deleted ghost slides).
+     * 2. Merges SlideListWithText (instance 0 = slides) with each live SlideContainer (0x03EE),
+     *    skipping MainMaster (0x03F8), Notes (0x03F0), and Handout (0x0FC9) boilerplate.
+     * 3. Decodes TextBytesAtom (0x0FA8) using Windows-1252 and converts 0x0B/0x0D soft/hard breaks.
+     */
+    internal fun extractPptSlides(ppt: ByteArray, currentUser: ByteArray? = null): List<List<String>> {
         val bb = ByteBuffer.wrap(ppt).order(ByteOrder.LITTLE_ENDIAN)
+
+        fun cleanPptText(raw: String): String {
+            val sb = StringBuilder(raw.length)
+            for (ch in raw) {
+                when (ch.code) {
+                    0x0B, 0x0D -> sb.append('\n')
+                    0x09, 0x0A -> sb.append(ch)
+                    else -> if (ch.code >= 0x20 && ch.code != 0x7F && ch.code != 0xFFFD) sb.append(ch)
+                }
+            }
+            return sb.toString().lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        }
+
+        fun decodeTextAtom(recType: Int, dataOffset: Int, len: Int): String? {
+            if (dataOffset < 0 || len <= 0 || dataOffset + len > ppt.size) return null
+            val raw = when (recType) {
+                0x0FA0 -> if (len >= 2) String(ppt, dataOffset, len and 1.inv(), Charsets.UTF_16LE) else return null
+                0x0FA8 -> String(ppt, dataOffset, len, cp1252Charset)
+                else -> return null
+            }
+            return cleanPptText(raw).takeIf { it.isNotEmpty() }
+        }
+
+        fun extractTextsInRange(startPos: Int, endPos: Int): List<String> {
+            val out = ArrayList<String>()
+            var p = startPos
+            val limit = minOf(endPos, ppt.size)
+            while (p + 8 <= limit) {
+                val verInst = bb.getShort(p).toInt() and 0xFFFF
+                val ver = verInst and 0x0F
+                val recType = bb.getShort(p + 2).toInt() and 0xFFFF
+                val recLen = bb.getInt(p + 4).toLong() and 0xFFFFFFFFL
+                val nextEnd = p + 8L + recLen
+                if (ver == 0x0F) {
+                    // Skip nested master/notes containers if encountered
+                    if (recType == 0x03F8 || recType == 0x03F0 || recType == 0x0FC9) {
+                        if (nextEnd > limit || nextEnd <= p + 8L) break
+                        p = nextEnd.toInt()
+                    } else {
+                        p += 8
+                    }
+                    continue
+                }
+                if (nextEnd > limit) break
+                if (recType == 0x0FA0 || recType == 0x0FA8) {
+                    decodeTextAtom(recType, p + 8, recLen.toInt())?.let { out.add(it) }
+                }
+                p = nextEnd.toInt()
+            }
+            return out
+        }
+
+        // Step 1: Locate latest UserEditAtom offset (from Current User stream or last 0x0FF5 record in ppt)
+        var latestUserEditOff = -1
+        if (currentUser != null && currentUser.size >= 24) {
+            val cub = ByteBuffer.wrap(currentUser).order(ByteOrder.LITTLE_ENDIAN)
+            val recType = cub.getShort(2).toInt() and 0xFFFF
+            if (recType == 0x0FF6) {
+                val off = cub.getInt(16)
+                if (off in 0..(ppt.size - 32)) latestUserEditOff = off
+            }
+        }
+        if (latestUserEditOff < 0) {
+            var scan = 0
+            while (scan + 8 <= ppt.size) {
+                val ver = bb.getShort(scan).toInt() and 0x0F
+                val recType = bb.getShort(scan + 2).toInt() and 0xFFFF
+                val recLen = bb.getInt(scan + 4).toLong() and 0xFFFFFFFFL
+                if (recType == 0x0FF5 && scan + 8L + recLen <= ppt.size) {
+                    latestUserEditOff = scan
+                }
+                if (ver == 0x0F) {
+                    scan += 8
+                } else {
+                    if (scan + 8L + recLen > ppt.size) break
+                    scan += 8 + recLen.toInt()
+                }
+            }
+        }
+
+        // Step 2: Walk UserEditAtom chain (newest -> oldest) to build authoritative persistId -> offset map
+        if (latestUserEditOff >= 0 && latestUserEditOff + 32 <= ppt.size) {
+            val persistMap = HashMap<Int, Int>()
+            var docPersistId = -1
+            var editOff = latestUserEditOff
+            val visitedEdits = HashSet<Int>()
+            var hops = 0
+            while (editOff >= 0 && editOff + 32 <= ppt.size && visitedEdits.add(editOff) && hops < 256) {
+                hops++
+                val recType = bb.getShort(editOff + 2).toInt() and 0xFFFF
+                if (recType != 0x0FF5) break
+                val prevEditOff = bb.getInt(editOff + 16)
+                val persistDirOff = bb.getInt(editOff + 20)
+                if (docPersistId < 0) docPersistId = bb.getInt(editOff + 24)
+
+                // Parse PersistDirectoryAtom (0x1772): newer entries win via putIfAbsent
+                if (persistDirOff in 0..(ppt.size - 8)) {
+                    val pdType = bb.getShort(persistDirOff + 2).toInt() and 0xFFFF
+                    val pdLen = bb.getInt(persistDirOff + 4).toLong() and 0xFFFFFFFFL
+                    val pdEnd = minOf(persistDirOff + 8L + pdLen, ppt.size.toLong()).toInt()
+                    if (pdType == 0x1772) {
+                        var dp = persistDirOff + 8
+                        while (dp + 4 <= pdEnd) {
+                            val header = bb.getInt(dp)
+                            dp += 4
+                            val startId = header and 0x000FFFFF
+                            val count = (header ushr 20) and 0x0FFF
+                            if (count <= 0 || dp + count * 4 > pdEnd) break
+                            for (k in 0 until count) {
+                                val objOff = bb.getInt(dp)
+                                dp += 4
+                                if (objOff >= 0 && objOff + 8 <= ppt.size) {
+                                    persistMap.putIfAbsent(startId + k, objOff)
+                                }
+                            }
+                        }
+                    }
+                }
+                editOff = if (prevEditOff > 0 && prevEditOff != editOff) prevEditOff else -1
+            }
+
+            // Step 3: Parse DocumentContainer (0x03E8) -> SlideListWithText (0x0FF0, instance 0 = slides)
+            val docOff = persistMap[docPersistId]
+            if (docOff != null && docOff + 8 <= ppt.size && (bb.getShort(docOff + 2).toInt() and 0xFFFF) == 0x03E8) {
+                val docLen = bb.getInt(docOff + 4).toLong() and 0xFFFFFFFFL
+                val docEnd = minOf(docOff + 8L + docLen, ppt.size.toLong()).toInt()
+                val liveSlides = ArrayList<List<String>>()
+                var dp = docOff + 8
+                while (dp + 8 <= docEnd) {
+                    val verInst = bb.getShort(dp).toInt() and 0xFFFF
+                    val ver = verInst and 0x0F
+                    val inst = (verInst ushr 4) and 0x0FFF
+                    val recType = bb.getShort(dp + 2).toInt() and 0xFFFF
+                    val recLen = bb.getInt(dp + 4).toLong() and 0xFFFFFFFFL
+                    val recEnd = minOf(dp + 8L + recLen, docEnd.toLong()).toInt()
+
+                    if (recType == 0x0FF0 && inst == 0) {
+                        // SlideListWithText for actual presentation slides (inst 0)
+                        var sp = dp + 8
+                        var curPersistId = -1
+                        var curSltTexts = ArrayList<String>()
+
+                        fun flushLiveSlide() {
+                            if (curPersistId < 0 && curSltTexts.isEmpty()) return
+                            val merged = ArrayList<String>()
+                            val seen = HashSet<String>()
+                            for (t in curSltTexts) {
+                                if (seen.add(t)) merged.add(t)
+                            }
+                            val slideOff = persistMap[curPersistId]
+                            if (slideOff != null && slideOff + 8 <= ppt.size) {
+                                val sType = bb.getShort(slideOff + 2).toInt() and 0xFFFF
+                                val sLen = bb.getInt(slideOff + 4).toLong() and 0xFFFFFFFFL
+                                if (sType == 0x03EE) {
+                                    for (t in extractTextsInRange(slideOff + 8, minOf(slideOff + 8L + sLen, ppt.size.toLong()).toInt())) {
+                                        if (seen.add(t)) merged.add(t)
+                                    }
+                                }
+                            }
+                            if (merged.isNotEmpty()) liveSlides.add(merged)
+                            curPersistId = -1
+                            curSltTexts = ArrayList()
+                        }
+
+                        while (sp + 8 <= recEnd) {
+                            val sVer = bb.getShort(sp).toInt() and 0x0F
+                            val sType = bb.getShort(sp + 2).toInt() and 0xFFFF
+                            val sLen = bb.getInt(sp + 4).toLong() and 0xFFFFFFFFL
+                            val sEnd = minOf(sp + 8L + sLen, recEnd.toLong()).toInt()
+                            if (sVer == 0x0F) {
+                                sp += 8
+                                continue
+                            }
+                            when (sType) {
+                                0x03F3 -> { // SlidePersistAtom
+                                    flushLiveSlide()
+                                    if (sp + 12 <= sEnd) curPersistId = bb.getInt(sp + 8)
+                                }
+                                0x0FA0, 0x0FA8 -> {
+                                    decodeTextAtom(sType, sp + 8, sLen.toInt())?.let { curSltTexts.add(it) }
+                                }
+                            }
+                            if (sEnd <= sp + 8 && sLen > 0) break
+                            sp = sEnd
+                        }
+                        flushLiveSlide()
+                        dp = recEnd
+                        continue
+                    }
+
+                    if (ver == 0x0F) {
+                        dp += 8
+                    } else {
+                        if (recEnd <= dp) break
+                        dp = recEnd
+                    }
+                }
+                if (liveSlides.isNotEmpty()) return liveSlides
+            }
+        }
+
+        // Step 4: Clean container-aware fallback (strictly skips MainMaster 0x03F8, Notes 0x03F0, Handout 0x0FC9)
+        val fallbackSlides = ArrayList<List<String>>()
         var pos = 0
         while (pos + 8 <= ppt.size) {
             val ver = bb.getShort(pos).toInt() and 0x0F
             val recType = bb.getShort(pos + 2).toInt() and 0xFFFF
             val recLen = bb.getInt(pos + 4).toLong() and 0xFFFFFFFFL
+            val recEnd = minOf(pos + 8L + recLen, ppt.size.toLong()).toInt()
             if (ver == 0x0F) {
-                if (recType == 0x03EE && cur.isNotEmpty()) {
-                    slides.add(cur)
-                    cur = ArrayList()
+                when (recType) {
+                    0x03F8, 0x03F0, 0x0FC9 -> {
+                        // Skip Master / Notes / Handout containers entirely
+                        if (recEnd <= pos + 8) break
+                        pos = recEnd
+                    }
+                    0x03EE -> {
+                        val texts = extractTextsInRange(pos + 8, recEnd)
+                        if (texts.isNotEmpty()) fallbackSlides.add(texts)
+                        if (recEnd <= pos + 8) break
+                        pos = recEnd
+                    }
+                    else -> pos += 8
                 }
-                pos += 8
-                continue
+            } else {
+                if (pos + 8L + recLen > ppt.size) break
+                pos = recEnd
             }
-            if (pos + 8L + recLen > ppt.size) break
-            if (recType == 0x0FA0 && recLen >= 2) {
-                val t = String(ppt, pos + 8, recLen.toInt() and 1.inv(), Charsets.UTF_16LE).replace('\r', '\n').trim()
-                if (t.isNotEmpty()) cur.add(t)
-            } else if (recType == 0x0FA8 && recLen >= 1) {
-                val t = String(ppt, pos + 8, recLen.toInt(), Charsets.ISO_8859_1).replace('\r', '\n').trim()
-                if (t.isNotEmpty()) cur.add(t)
-            }
-            pos += 8 + recLen.toInt()
         }
-        if (cur.isNotEmpty()) slides.add(cur)
-        return slides
+        return fallbackSlides
     }
 
 
     /** Pure-Kotlin BIFF8 (.xls Excel 97-2003) Workbook stream extractor. */
-    private fun extractXlsHtml(wb: ByteArray): String {
+    internal fun extractXlsHtml(wb: ByteArray): String {
         val bb = ByteBuffer.wrap(wb).order(ByteOrder.LITTLE_ENDIAN)
         val sheetNames = ArrayList<String>()
         val sst = ArrayList<String>()
         val sheets = ArrayList<LinkedHashMap<Int, HashMap<Int, String>>>()
         var curSheet: LinkedHashMap<Int, HashMap<Int, String>>? = null
+        var pendingFormulaRow = -1
+        var pendingFormulaCol = -1
         var pos = 0
 
         fun decodeRk(rk: Int): String {
@@ -743,8 +943,13 @@ object LegacyOfficeToHtml {
                 java.lang.Double.longBitsToDouble(bits)
             }
             if (div100) v /= 100.0
+            if (!v.isFinite()) return ""
             val longV = v.toLong()
-            return if (v == longV.toDouble()) longV.toString() else String.format(java.util.Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+            return if (v == longV.toDouble() && kotlin.math.abs(v) < 1e15) {
+                longV.toString()
+            } else {
+                String.format(java.util.Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+            }
         }
 
         while (pos + 4 <= wb.size) {
@@ -800,7 +1005,7 @@ object LegacyOfficeToHtml {
                             val s = if (isUtf16) String(wb, p, byteLen, Charsets.UTF_16LE) else String(wb, p, byteLen, Charsets.ISO_8859_1)
                             sst.add(s)
                             val nextP = p.toLong() + byteLen.toLong() + skipTail
-                            if (nextP > end.toLong() || nextP <= p.toLong()) break
+                            if (nextP > end.toLong() || nextP < p.toLong()) break
                             p = nextP.toInt()
                         }
                     }
@@ -879,6 +1084,56 @@ object LegacyOfficeToHtml {
                             sh.getOrPut(row) { HashMap() }[col] = if (valByte != 0) "TRUE" else "FALSE"
                         }
                     }
+                }
+                0x0006 -> { // FORMULA (cached numeric, boolean, or string result in following 0x0207 STRING record)
+                    val sh = curSheet
+                    pendingFormulaRow = -1
+                    pendingFormulaCol = -1
+                    if (sh != null && recLen >= 14) {
+                        val row = bb.getShort(dataStart).toInt() and 0xFFFF
+                        val col = bb.getShort(dataStart + 2).toInt() and 0xFFFF
+                        if (row < 2000 && col < 100) {
+                            val b12 = wb[dataStart + 12].toInt() and 0xFF
+                            val b13 = wb[dataStart + 13].toInt() and 0xFF
+                            if (b12 == 0xFF && b13 == 0xFF) {
+                                when (wb[dataStart + 6].toInt() and 0xFF) {
+                                    0 -> {
+                                        pendingFormulaRow = row
+                                        pendingFormulaCol = col
+                                    }
+                                    1 -> {
+                                        val boolVal = (wb[dataStart + 8].toInt() and 0xFF) != 0
+                                        sh.getOrPut(row) { HashMap() }[col] = if (boolVal) "TRUE" else "FALSE"
+                                    }
+                                }
+                            } else {
+                                val v = bb.getDouble(dataStart + 6)
+                                if (v.isFinite()) {
+                                    val lv = v.toLong()
+                                    val str = if (v == lv.toDouble() && kotlin.math.abs(v) < 1e15) {
+                                        lv.toString()
+                                    } else {
+                                        String.format(java.util.Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+                                    }
+                                    sh.getOrPut(row) { HashMap() }[col] = str
+                                }
+                            }
+                        }
+                    }
+                }
+                0x0207 -> { // STRING (cached string value immediately following a 0x0006 FORMULA record)
+                    val sh = curSheet
+                    if (sh != null && pendingFormulaRow >= 0 && pendingFormulaCol >= 0 && recLen >= 3) {
+                        val cch = bb.getShort(dataStart).toInt() and 0xFFFF
+                        val isUtf16 = (wb[dataStart + 2].toInt() and 0x01) != 0
+                        val byteLen = if (isUtf16) cch * 2 else cch
+                        if (dataStart + 3 + byteLen <= dataStart + recLen) {
+                            val s = if (isUtf16) String(wb, dataStart + 3, byteLen, Charsets.UTF_16LE) else String(wb, dataStart + 3, byteLen, cp1252Charset)
+                            if (s.isNotEmpty()) sh.getOrPut(pendingFormulaRow) { HashMap() }[pendingFormulaCol] = s
+                        }
+                    }
+                    pendingFormulaRow = -1
+                    pendingFormulaCol = -1
                 }
             }
             pos = dataStart + recLen

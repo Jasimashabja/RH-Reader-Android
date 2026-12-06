@@ -1,0 +1,291 @@
+package com.rhreader.app
+
+import com.rhreader.app.converter.LegacyOfficeToHtml
+import com.rhreader.app.converter.PptxToHtml
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class PptxAndPptTest {
+  @get:Rule
+  val tempFolder = TemporaryFolder()
+
+  private fun writeZip(file: File, entries: Map<String, String>) {
+    ZipOutputStream(file.outputStream()).use { zos ->
+      for ((path, content) in entries) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+    }
+  }
+
+  @Test
+  fun pptxHandlesAutofitMasterTxStylesClrMapNestedGroupsMathAndScripts() {
+    val pptx = tempFolder.newFile("optics.pptx")
+    writeZip(
+      pptx,
+      mapOf(
+        "ppt/presentation.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+            <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+            <p:sldSz cx="12192000" cy="6858000"/>
+          </p:presentation>
+        """.trimIndent(),
+        "ppt/_rels/presentation.xml.rels" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>
+        """.trimIndent(),
+        "ppt/slideMasters/slideMaster1.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld>
+              <p:spTree>
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+                  <p:spPr><a:xfrm><a:off x="457200" y="274320"/><a:ext cx="11277600" cy="1143000"/></a:xfrm></p:spPr>
+                </p:sp>
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="3" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
+                  <p:spPr><a:xfrm><a:off x="457200" y="1600200"/><a:ext cx="11277600" cy="4572000"/></a:xfrm></p:spPr>
+                </p:sp>
+              </p:spTree>
+            </p:cSld>
+            <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2"/>
+            <p:txStyles>
+              <p:titleStyle><a:lvl1pPr><a:defRPr sz="3200" b="1"/></a:lvl1pPr></p:titleStyle>
+              <p:bodyStyle><a:lvl1pPr><a:defRPr sz="2000"/></a:lvl1pPr></p:bodyStyle>
+            </p:txStyles>
+          </p:sldMaster>
+        """.trimIndent(),
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>
+        """.trimIndent(),
+        "ppt/slideLayouts/slideLayout1.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>
+        """.trimIndent(),
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+          </Relationships>
+        """.trimIndent(),
+        "ppt/slides/slide1.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                 xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
+            <p:cSld>
+              <p:spTree>
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+                  <p:spPr/>
+                  <p:txBody>
+                    <a:bodyPr anchor="ctr"><a:normAutofit fontScale="75000"/></a:bodyPr>
+                    <a:p><a:r><a:t>Optical Fibre</a:t></a:r></a:p>
+                  </p:txBody>
+                </p:sp>
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr>
+                  <p:spPr/>
+                  <p:txBody>
+                    <a:bodyPr/>
+                    <a:p>
+                      <a:r><a:t>Frequency 10</a:t></a:r>
+                      <a:r><a:rPr baseline="30000"/><a:t>14</a:t></a:r>
+                      <a:r><a:t> Hz</a:t></a:r>
+                    </a:p>
+                    <a:p>
+                      <m:oMath><m:r><m:t>NA=sqrt(n1-n2)</m:t></m:r></m:oMath>
+                    </a:p>
+                  </p:txBody>
+                </p:sp>
+                <p:grpSp>
+                  <p:grpSpPr>
+                    <a:xfrm>
+                      <a:off x="914400" y="914400"/><a:ext cx="4572000" cy="2286000"/>
+                      <a:chOff x="0" y="0"/><a:chExt cx="4572000" cy="2286000"/>
+                    </a:xfrm>
+                  </p:grpSpPr>
+                  <p:grpSp>
+                    <p:grpSpPr>
+                      <a:xfrm>
+                        <a:off x="914400" y="0"/><a:ext cx="1828800" cy="914400"/>
+                        <a:chOff x="0" y="0"/><a:chExt cx="1828800" cy="914400"/>
+                      </a:xfrm>
+                    </p:grpSpPr>
+                    <p:sp>
+                      <p:nvSpPr><p:cNvPr id="9" name="Nested"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                      <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/></a:xfrm></p:spPr>
+                      <p:txBody><a:bodyPr/><a:p><a:r><a:t>GroupedLabel</a:t></a:r></a:p></p:txBody>
+                    </p:sp>
+                  </p:grpSp>
+                </p:grpSp>
+              </p:spTree>
+            </p:cSld>
+          </p:sld>
+        """.trimIndent(),
+        "ppt/slides/_rels/slide1.xml.rels" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+          </Relationships>
+        """.trimIndent(),
+      ),
+    )
+
+    val compiled = PptxToHtml.compile(pptx)
+    assertTrue(compiled.isSlideDeck)
+    val html = compiled.render(darkMode = false, singlePageMode = true)
+    assertTrue(html.contains("Optical Fibre"))
+    // 32pt * 0.75 normAutofit = 24pt on 960pt wide slide = 2.5cqw!
+    assertTrue(html.contains("2.5cqw"))
+    assertTrue(html.contains("class=\"t-dark sp-sup\""))
+    assertTrue(html.contains("NA=sqrt(n1-n2)"))
+    assertTrue(html.contains("GroupedLabel"))
+    // Nested group x = 1in + 1in = 2in out of 13.333in = 15% (NOT 22.5% from double transform!)
+    assertTrue(html.contains("left:15%;"))
+    assertTrue(html.contains("-webkit-text-size-adjust: none"))
+    assertTrue(html.contains("aspect-ratio: var(--ar"))
+  }
+
+  private fun pptRecord(verInst: Int, recType: Int, payload: ByteArray): ByteArray {
+    val bb = ByteBuffer.allocate(8 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+    bb.putShort(verInst.toShort())
+    bb.putShort(recType.toShort())
+    bb.putInt(payload.size)
+    bb.put(payload)
+    return bb.array()
+  }
+
+  @Test
+  fun legacyPptSkipsMasterBoilerplateDecodesCp1252AndExtractsLiveSlidesOnly() {
+    // Build a synthetic PowerPoint Document stream containing:
+    // 1. MainMaster (0x03F8) with boilerplate "Click to edit Master title style" -> MUST BE SKIPPED!
+    // 2. Notes (0x03F0) with "Speaker secret" -> MUST BE SKIPPED!
+    // 3. Slide 1 (0x03EE) with UTF-16LE title + CP1252 bullet & smart quote (0x92 = right single quote)
+    val masterAtom = pptRecord(0x0000, 0x0FA8, "Click to edit Master title style".toByteArray(Charsets.ISO_8859_1))
+    val masterContainer = pptRecord(0x000F, 0x03F8, masterAtom)
+
+    val notesAtom = pptRecord(0x0000, 0x0FA8, "Speaker secret".toByteArray(Charsets.ISO_8859_1))
+    val notesContainer = pptRecord(0x000F, 0x03F0, notesAtom)
+
+    val titleAtom = pptRecord(0x0000, 0x0FA0, "Fibre Optics".toByteArray(Charsets.UTF_16LE))
+    // CP1252: 0x95 = bullet, 0x92 = right single quotation mark
+    val bodyBytes = byteArrayOf(0x95.toByte(), ' '.code.toByte(), 'I'.code.toByte(), 't'.code.toByte(), 0x92.toByte(), 's'.code.toByte(), ' '.code.toByte(), 'f'.code.toByte(), 'a'.code.toByte(), 's'.code.toByte(), 't'.code.toByte())
+    val bodyAtom = pptRecord(0x0000, 0x0FA8, bodyBytes)
+    val slidePayload = ByteArrayOutputStream().apply {
+      write(titleAtom)
+      write(bodyAtom)
+    }.toByteArray()
+    val slideContainer = pptRecord(0x000F, 0x03EE, slidePayload)
+
+    val pptStream = ByteArrayOutputStream().apply {
+      write(masterContainer)
+      write(notesContainer)
+      write(slideContainer)
+    }.toByteArray()
+
+    val slides = LegacyOfficeToHtml.extractPptSlides(pptStream)
+    assertEquals(1, slides.size)
+    assertEquals("Fibre Optics", slides[0][0])
+    assertTrue(slides[0][1].contains("\u2022"))
+    assertTrue(slides[0][1].contains("It\u2019s fast"))
+    assertFalse(slides.flatten().any { it.contains("Click to edit Master") })
+    assertFalse(slides.flatten().any { it.contains("Speaker secret") })
+  }
+
+  @Test
+  fun pptxHandlesMergedTableCellsAndPictureFilledShapes() {
+    val pptx = tempFolder.newFile("table_picfill.pptx")
+    val tinyPng = byteArrayOf(
+      0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x02, 0x00, 0x00, 0x00, 0x90.toByte(), 0x77, 0x53, 0xDE.toByte(),
+    )
+    ZipOutputStream(pptx.outputStream()).use { zos ->
+      val textEntries = mapOf(
+        "ppt/presentation.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="12192000" cy="6858000"/>
+          </p:presentation>
+        """.trimIndent(),
+        "ppt/_rels/presentation.xml.rels" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>
+        """.trimIndent(),
+        "ppt/slides/_rels/slide1.xml.rels" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/banner.png"/>
+          </Relationships>
+        """.trimIndent(),
+        "ppt/slides/slide1.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                 xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:cSld>
+              <p:spTree>
+                <p:sp>
+                  <p:nvSpPr><p:cNvPr id="2" name="Banner"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                  <p:spPr>
+                    <a:xfrm><a:off x="0" y="0"/><a:ext cx="4572000" cy="2286000"/></a:xfrm>
+                    <a:blipFill><a:blip r:embed="rIdImg"/></a:blipFill>
+                  </p:spPr>
+                </p:sp>
+                <p:graphicFrame>
+                  <p:xfrm><a:off x="457200" y="2743200"/><a:ext cx="9144000" cy="2743200"/></p:xfrm>
+                  <a:graphic><a:graphicData><a:tbl>
+                    <a:tr h="457200">
+                      <a:tc gridSpan="2"><a:txBody><a:bodyPr/><a:p><a:r><a:t>MergedHeader</a:t></a:r></a:p></a:txBody></a:tc>
+                      <a:tc hMerge="1"><a:txBody><a:bodyPr/><a:p><a:r><a:t>SKIP_ME</a:t></a:r></a:p></a:txBody></a:tc>
+                    </a:tr>
+                  </a:tbl></a:graphicData></a:graphic>
+                </p:graphicFrame>
+              </p:spTree>
+            </p:cSld>
+          </p:sld>
+        """.trimIndent(),
+      )
+      for ((path, content) in textEntries) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      zos.putNextEntry(ZipEntry("ppt/media/banner.png"))
+      zos.write(tinyPng)
+      zos.closeEntry()
+    }
+
+    val html = PptxToHtml.convertToHtml(pptx, darkMode = false)
+    assertTrue(html.contains("data:image/png;base64,"))
+    assertTrue(html.contains("colspan=\"2\""))
+    assertTrue(html.contains("MergedHeader"))
+    assertFalse(html.contains("SKIP_ME"))
+  }
+}

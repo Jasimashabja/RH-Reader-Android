@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
     <img src="https://img.shields.io/badge/Stack-Kotlin%20%2B%20C11%20NEON-8F0B2F?style=flat-square" alt="Kotlin + C11 NEON" />
     <img src="https://img.shields.io/badge/Runtime%20Deps-Zero-0F172A?style=flat-square" alt="Zero Dependencies" />
-    <img src="https://img.shields.io/badge/Version-6.4-6B0825?style=flat-square" alt="Version 6.4" />
+    <img src="https://img.shields.io/badge/Version-7.4-6B0825?style=flat-square" alt="Version 7.4" />
     <img src="https://img.shields.io/badge/License-MIT-F3DEC8?style=flat-square" alt="MIT License" />
   </p>
 </div>
@@ -29,8 +29,8 @@
 
 - **C11 + ARM NEON Image-Preserving Dark Mode:** Processes locked `ARGB_8888` bitmaps in-place via `AndroidBitmap_lockPixels`. Preserves true photo colors, colored certificates/posters, and already-dark slides while applying hue-preserving HSL lightness inversion to text and vector diagrams. Built with 16 KB ELF page alignment (Android 15/16 ready) and an automatic pure-Kotlin fallback.
 - **120 Hz GPU `PdfCanvasView`:** `O(log N)` binary-search page culling, elastic focal-point pinch-to-zoom (`1.0x–4.5x`), simultaneous 2-finger pinch+pan, double-tap Single-Page Focus Mode with zero jump/resize, edge-zone tap turning, right-edge fast scrubber with live page bubble, and Android 12+ stretch `EdgeEffect`.
-- **Liquid-Glass Burgundy & Cream HUD:** Opens in crisp White Mode by default with a top-right frosted-glass Light/Dark toggle that auto-hides after 5 seconds (and reappears on demand when tapping the page pill).
-- **Smart On-Demand Jump Card & Library Controls:** Tap the page pill for numeric jump, touch-scrubbing, 1-tap `Single Page / Scroll View` switching, and automatic `Back to p. X` return hopping. On Home, long-press any file to **Pin** it, filter by format, and set a custom **Save History Limit** (`5 / 10 / 20 / 50 / All`).
+- **Liquid-Glass Burgundy & Cream HUD:** Always opens files in crisp White Mode with a top-right 3-mode Liquid Glass switcher (**White | Paper | Dark** — including an instant GPU archival ivory Paper Mode with subtle cotton-rag fiber texture) that auto-hides after 5 seconds (and reappears on demand when tapping the page pill).
+- **Smart On-Demand Jump Card & Library Controls:** Tap the page pill for a frosted bottom dock with **per-document PDF page bookmarks** (with scrubber track markers), **instant 90° page rotation**, **native Find-in-Document** & **A-/A+ text scaling** for Office/Markdown/Text, **1-tap Share**, `Scroll | Single` switching, and `↩ p. X` return hopping. On Home, long-press any file to **Pin** it, filter by format, and set a custom **Save History Limit** (`5 / 10 / 20 / 50 / All`).
 
 ---
 

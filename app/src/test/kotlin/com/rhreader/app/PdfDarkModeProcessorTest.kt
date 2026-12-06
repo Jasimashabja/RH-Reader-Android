@@ -1,5 +1,6 @@
 package com.rhreader.app
 
+import com.rhreader.app.ReadingMode
 import com.rhreader.app.converter.OoxmlHelper
 import com.rhreader.app.pdf.NativeDarkMode
 import com.rhreader.app.pdf.PdfDarkModeProcessor
@@ -129,5 +130,30 @@ class PdfDarkModeProcessorTest {
   @Test
   fun nativeDarkModeDegradesSafelyOnJvmWithoutUnsatisfiedLinkError() {
     assertFalse(NativeDarkMode.isAvailable)
+  }
+
+  @Test
+  fun paperModeCssGeneratesArchivalIvoryPaperForDocsAndSlidesWithoutInversion() {
+    val docHtml = OoxmlHelper.wrapHtmlDocument(
+      title = "Notes",
+      css = "",
+      bodyHtml = "<p>Physics notes</p><img src=\"data:image/png;base64,AA==\"/>",
+      readingMode = ReadingMode.PAPER,
+      isSlideDeck = false,
+    )
+    assertTrue(docHtml.contains("#f5ede0"))
+    assertTrue(docHtml.contains("#241c16"))
+    assertFalse(docHtml.contains("filter: invert("))
+
+    val slideHtml = OoxmlHelper.wrapHtmlDocument(
+      title = "Slides",
+      css = "",
+      bodyHtml = "<section class=\"slide slide-light\"><p>Slide 1</p></section>",
+      readingMode = ReadingMode.PAPER,
+      isSlideDeck = true,
+    )
+    assertTrue(slideHtml.contains("#e5dbcb"))
+    assertTrue(slideHtml.contains(".slide.slide-light { background: #f5ede0"))
+    assertFalse(slideHtml.contains("filter: invert("))
   }
 }

@@ -134,82 +134,7 @@ object XlsxToHtml {
                 }
             }
 
-            val css = """
-                * { box-sizing: border-box; }
-                html, body {
-                  margin: 0;
-                  padding: 12px 12px 64px 12px;
-                  color: #181a1f;
-                  background: #ffffff;
-                  font-family: -apple-system, Roboto, "Segoe UI", sans-serif;
-                  font-size: 13.5px;
-                  line-height: 1.4;
-                }
-                .sheet-tabs {
-                  position: sticky;
-                  top: 0;
-                  z-index: 5;
-                  display: flex;
-                  flex-wrap: wrap;
-                  gap: 6px;
-                  padding: 8px 0;
-                  margin: 0 0 12px 0;
-                  background: rgba(255,255,255,0.88);
-                  backdrop-filter: blur(10px);
-                }
-                .sheet-tab {
-                  display: inline-block;
-                  padding: 5px 10px;
-                  border-radius: 8px;
-                  background: #f1f5f9;
-                  border: 1px solid #cbd5e1;
-                  color: #0f172a;
-                  font-size: 12px;
-                  font-weight: 600;
-                  text-decoration: none;
-                }
-                .sheet-section { margin-bottom: 20px; }
-                .sheet-title {
-                  font-size: 13px;
-                  font-weight: 700;
-                  color: #334155;
-                  margin: 0 0 6px 2px;
-                  letter-spacing: 0.2px;
-                }
-                .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-                table.xlsx-table {
-                  border-collapse: collapse;
-                  min-width: 100%;
-                  font-size: 13px;
-                }
-                table.xlsx-table th, table.xlsx-table td {
-                  border: 1px solid #cbd5e1;
-                  padding: 5px 8px;
-                  vertical-align: top;
-                  text-align: left;
-                  white-space: pre-wrap;
-                  max-width: 280px;
-                  overflow-wrap: break-word;
-                }
-                table.xlsx-table td.num, table.xlsx-table th.num {
-                  text-align: right;
-                  white-space: nowrap;
-                  font-variant-numeric: tabular-nums;
-                }
-                table.xlsx-table tr:nth-child(even) td { background: rgba(15,23,42,0.025); }
-                table.xlsx-table tr:first-child td {
-                  position: sticky;
-                  top: 0;
-                  z-index: 2;
-                  background: #f7efea;
-                  font-weight: 600;
-                }
-                .sheet-note {
-                  font-size: 12px;
-                  color: #64748b;
-                  margin: 6px 2px 0 2px;
-                }
-            """.trimIndent()
+            val css = "* { box-sizing: border-box; } html, body { margin: 0; padding: 12px 12px 64px 12px; color: #181a1f; background: #ffffff; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 13.5px; line-height: 1.4; } .sheet-tabs { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 0; margin: 0 0 12px 0; background: rgba(255,255,255,0.88); backdrop-filter: blur(10px); } .sheet-tab { display: inline-block; padding: 5px 10px; border-radius: 8px; background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; font-size: 12px; font-weight: 600; text-decoration: none; } .sheet-section { margin-bottom: 20px; } .sheet-title { font-size: 13px; font-weight: 700; color: #334155; margin: 0 0 6px 2px; letter-spacing: 0.2px; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; } table.xlsx-table { border-collapse: collapse; min-width: 100%; font-size: 13px; } table.xlsx-table th, table.xlsx-table td { border: 1px solid #cbd5e1; padding: 5px 8px; vertical-align: top; text-align: left; white-space: pre-wrap; max-width: 280px; overflow-wrap: break-word; } table.xlsx-table td.num, table.xlsx-table th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; } table.xlsx-table tr:nth-child(even) td { background: rgba(15,23,42,0.025); } table.xlsx-table tr:first-child td { position: sticky; top: 0; z-index: 2; background: #f1f5f9; font-weight: 600; } .sheet-note { font-size: 12px; color: #64748b; margin: 6px 2px 0 2px; }"
 
             return CompiledHtml(
                 title = file.nameWithoutExtension,
@@ -493,15 +418,17 @@ object XlsxToHtml {
         val coveredCells = HashSet<Long>(merges.size * 2)
         val rowsWithMerges = BooleanArray(maxRow + 1)
         for (m in merges) {
+            val r0 = m.r0.coerceAtLeast(startRow)
             val r1 = m.r1.coerceAtMost(maxRow)
+            val c0 = m.c0.coerceAtLeast(0)
             val c1 = m.c1.coerceAtMost(clampedMaxCol)
-            if (r1 < m.r0 || c1 < m.c0) continue
-            val clipped = MergeRange(m.r0, m.c0, r1, c1)
-            mergeOrigins[cellKey(m.r0, m.c0)] = clipped
-            for (r in m.r0..r1) {
+            if (r1 < r0 || c1 < c0) continue
+            val clipped = MergeRange(r0, c0, r1, c1)
+            mergeOrigins[cellKey(r0, c0)] = clipped
+            for (r in r0..r1) {
                 rowsWithMerges[r] = true
-                for (c in m.c0..c1) {
-                    if (r != m.r0 || c != m.c0) coveredCells.add(cellKey(r, c))
+                for (c in c0..c1) {
+                    if (r != r0 || c != c0) coveredCells.add(cellKey(r, c))
                 }
             }
         }
@@ -528,7 +455,10 @@ object XlsxToHtml {
                 if (xf != null && (xf.bold || xf.fillHex != null)) {
                     out.append(" style=\"")
                     if (xf.bold) out.append("font-weight:700;")
-                    if (xf.fillHex != null) out.append("background:#").append(xf.fillHex).append(';')
+                    if (xf.fillHex != null) {
+                        out.append("background:#").append(xf.fillHex).append(';')
+                        if (OoxmlHelper.isDarkHexColor(xf.fillHex)) out.append("color:#f8fafc;")
+                    }
                     out.append('"')
                 }
                 out.append('>')
@@ -612,7 +542,7 @@ object XlsxToHtml {
             else -> {
                 val v = rawValue?.trim() ?: return null
                 if (v.isEmpty()) return null
-                val num = v.toDoubleOrNull()
+                val num = v.toDoubleOrNull()?.takeIf { it.isFinite() }
                 if (num == null || !num.isFinite()) {
                     CellData(v, isNumeric = false, xf = xf)
                 } else {
@@ -660,7 +590,8 @@ object XlsxToHtml {
         return String.format(Locale.US, "%s %02d:%02d", dateStr, mins / 60, mins % 60)
     }
 
-    private fun formatExcelTime(serial: Double): String {
+    internal fun formatExcelTime(serial: Double): String {
+        if (!serial.isFinite()) return ""
         val frac = (serial - floor(serial)).coerceIn(0.0, 0.999999)
         val totalMinutes = (frac * 24.0 * 60.0).roundToInt() % (24 * 60)
         val hh = totalMinutes / 60

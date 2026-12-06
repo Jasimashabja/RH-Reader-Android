@@ -35,6 +35,9 @@ class XlsxToHtmlTest {
     assertEquals("2025-01-01", XlsxToHtml.formatExcelDate(45658.0, use1904 = false, includeTime = false))
     assertEquals("2025-01-01 12:00", XlsxToHtml.formatExcelDate(45658.5, use1904 = false, includeTime = true))
     assertEquals("2025-01-02 00:00", XlsxToHtml.formatExcelDate(45658.99999, use1904 = false, includeTime = true))
+    assertEquals("", XlsxToHtml.formatExcelTime(Double.NaN))
+    assertEquals("", XlsxToHtml.formatExcelTime(Double.POSITIVE_INFINITY))
+    assertEquals("12:00", XlsxToHtml.formatExcelTime(0.5))
   }
 
   @Test
@@ -132,5 +135,58 @@ class XlsxToHtmlTest {
     assertTrue(darkHtml.contains(">42<"))
     assertTrue(darkHtml.contains("--dc:#"))
     assertTrue(darkHtml.contains(".sheet-tab"))
+  }
+
+  @Test
+  fun darkFilledCellGetsLightTextAndMergeStartingAboveFirstDataRowClipsCleanly() {
+    val xlsx = tempFolder.newFile("edge.xlsx")
+    writeZip(
+      xlsx,
+      mapOf(
+        "xl/workbook.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="S1" sheetId="1" r:id="rId1"/></sheets>
+          </workbook>
+        """.trimIndent(),
+        "xl/_rels/workbook.xml.rels" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+          </Relationships>
+        """.trimIndent(),
+        "xl/styles.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <fonts count="1"><font/></fonts>
+            <fills count="2">
+              <fill><patternFill patternType="none"/></fill>
+              <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A8A"/></patternFill></fill>
+            </fills>
+            <cellXfs count="2">
+              <xf numFmtId="0" fontId="0" fillId="0"/>
+              <xf numFmtId="0" fontId="0" fillId="1"/>
+            </cellXfs>
+          </styleSheet>
+        """.trimIndent(),
+        "xl/worksheets/sheet1.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetData>
+              <row r="4"><c r="A4" s="1" t="inlineStr"><is><t>DarkHeader</t></is></c></row>
+              <row r="5"><c r="B5" t="inlineStr"><is><t>Val</t></is></c></row>
+            </sheetData>
+            <mergeCells count="1"><mergeCell ref="A1:A5"/></mergeCells>
+          </worksheet>
+        """.trimIndent(),
+      ),
+    )
+
+    val html = XlsxToHtml.convertToHtml(xlsx, darkMode = false)
+    assertTrue(html.contains("DarkHeader"))
+    assertTrue(html.contains("background:#1E3A8A;color:#f8fafc;"))
+    assertTrue(html.contains("rowspan=\"2\""))
   }
 }

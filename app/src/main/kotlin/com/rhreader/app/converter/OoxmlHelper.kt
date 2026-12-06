@@ -1,6 +1,7 @@
 package com.rhreader.app.converter
 
 import android.graphics.Bitmap
+import com.rhreader.app.ReadingMode
 import android.graphics.BitmapFactory
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
@@ -22,7 +23,10 @@ data class CompiledHtml(
     val isSlideDeck: Boolean = false,
 ) {
     fun render(darkMode: Boolean, singlePageMode: Boolean = false): String =
-        OoxmlHelper.wrapHtmlDocument(title, css, bodyHtml, darkMode, isSlideDeck, singlePageMode)
+        render(if (darkMode) ReadingMode.DARK else ReadingMode.WHITE, singlePageMode)
+
+    fun render(readingMode: ReadingMode, singlePageMode: Boolean = false): String =
+        OoxmlHelper.wrapHtmlDocument(title, css, bodyHtml, readingMode, isSlideDeck, singlePageMode)
 }
 
 internal data class OoxmlRel(val target: String, val type: String)
@@ -102,14 +106,16 @@ internal object OoxmlHelper {
     }
 
     fun resolveZipPath(basePart: String, target: String): String {
-        if (target.startsWith("/")) return target.trimStart('/')
-        val slash = basePart.lastIndexOf('/')
-        val dir = if (slash > 0) basePart.substring(0, slash) else ""
+        val normTarget = target.replace('\\', '/')
         val stack = ArrayDeque<String>()
-        for (seg in dir.split('/')) {
-            if (seg.isNotEmpty()) stack.addLast(seg)
+        if (!normTarget.startsWith("/")) {
+            val slash = basePart.lastIndexOf('/')
+            val dir = if (slash > 0) basePart.substring(0, slash) else ""
+            for (seg in dir.split('/')) {
+                if (seg.isNotEmpty()) stack.addLast(seg)
+            }
         }
-        for (seg in target.replace('\\', '/').split('/')) {
+        for (seg in normTarget.split('/')) {
             when (seg) {
                 "", "." -> Unit
                 ".." -> if (stack.isNotEmpty()) stack.removeLast()
@@ -376,79 +382,36 @@ internal object OoxmlHelper {
         darkMode: Boolean,
         isSlideDeck: Boolean = false,
         singlePageMode: Boolean = false,
+    ): String = wrapHtmlDocument(
+        title = title,
+        css = css,
+        bodyHtml = bodyHtml,
+        readingMode = if (darkMode) ReadingMode.DARK else ReadingMode.WHITE,
+        isSlideDeck = isSlideDeck,
+        singlePageMode = singlePageMode,
+    )
+
+    fun wrapHtmlDocument(
+        title: String,
+        css: String,
+        bodyHtml: String,
+        readingMode: ReadingMode,
+        isSlideDeck: Boolean = false,
+        singlePageMode: Boolean = false,
     ): String {
         val themeCss = when {
-            !darkMode -> ":root { color-scheme: light; }"
-            isSlideDeck -> """
-                :root { color-scheme: dark; }
-                html, body { background: #0c0e14 !important; color: #e2e8f0 !important; }
-                .slide-num { color: #cbd5e1 !important; background: rgba(255,255,255,0.08) !important; }
-                .slide.slide-light { background: #141720 !important; box-shadow: 0 4px 16px rgba(0,0,0,0.5); }
-                .slide.slide-light .sp-light-fill { background: #1e2331 !important; }
-                .slide.slide-light .sp:not(.sp-accent-fill) .sp-p.t-dark { color: #e2e8f0 !important; }
-                .slide.slide-light .sp:not(.sp-accent-fill) .t-dark, .slide.slide-light .ppt-table .t-dark { color: #eef2f6 !important; }
-                .slide.slide-light .sp:not(.sp-accent-fill) .c-accent, .slide.slide-light .ppt-table .c-accent { color: var(--dc) !important; }
-                .slide.slide-light .ppt-table td { border-color: #334155 !important; }
-                .slide.slide-light .ppt-table tr:first-child td { background: #1e293b !important; }
-                .slide.slide-light img, .slide.slide-dark img { filter: none !important; }
-                .slide.slide-dark { box-shadow: 0 4px 16px rgba(0,0,0,0.55); }
-                .slide.legacy-slide { background: #141720 !important; border-color: #334155 !important; color: #e2e8f0 !important; }
-                .slide.legacy-slide h1, .slide.legacy-slide h2, .slide.legacy-slide p { color: #e2e8f0 !important; }
-            """.trimIndent()
-            else -> """
-                :root { color-scheme: dark; }
-                html, body { background: #101218 !important; color: #e2e8f0 !important; }
-                p, li, div, td { color: #e2e8f0 !important; }
-                span:not(.c-accent) { color: #e2e8f0 !important; }
-                span.c-accent { color: var(--dc) !important; }
-                p[style*="background"], td[style*="background"] { background: #181c26 !important; }
-                span[style*="background"] { color: #0f172a !important; }
-                h1, h2, h3, h4, h5, h6, h1 span:not(.c-accent), h2 span:not(.c-accent), h3 span:not(.c-accent), h4 span:not(.c-accent), p.doc-title, p.doc-title span:not(.c-accent) { color: #f1f5f9 !important; }
-                p.doc-subtitle, blockquote { color: #cbd5e1 !important; }
-                blockquote, pre, code, th { background: #1a1f2b !important; border-color: #334155 !important; color: #e2e8f0 !important; }
-                td { border-color: #334155 !important; }
-                a, a span { color: #60a5fa !important; }
-                img { filter: none !important; }
-                .sheet-tabs { background: rgba(16,18,24,0.88) !important; }
-                .sheet-tab { background: #1a1f2b !important; border-color: #334155 !important; color: #f1f5f9 !important; }
-                table.xlsx-table tr:nth-child(even) td { background: rgba(255,255,255,0.025); }
-                .sheet-title { color: #f1f5f9 !important; }
-                .sheet-note { color: #94a3b8 !important; }
-                table.xlsx-table tr:first-child td { background: #1a1f2b !important; }
-                .legacy-slide { background: #151923 !important; border-color: #334155 !important; }
-                .page-break, hr { border-color: #334155 !important; }
-            """.trimIndent()
+            readingMode == ReadingMode.WHITE -> if (isSlideDeck) {
+                ":root { color-scheme: light; } html, body { background: #ecedf0 !important; } html, body, .slide, .sp, .sp-p { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; }"
+            } else {
+                ":root { color-scheme: light; }"
+            }
+            readingMode == ReadingMode.PAPER && isSlideDeck -> ":root { color-scheme: light; } html, body, .slide, .sp, .sp-p { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; } html, body { background: #e5dbcb !important; color: #241c16 !important; } .slide-num { color: #5c4b3e !important; background: rgba(62,42,20,0.08) !important; } .slide.slide-light { background: #f5ede0 !important; box-shadow: 0 4px 16px rgba(62,42,20,0.15) !important; } .slide.slide-light .sp-light-fill { background: #ebe0ce !important; } .slide.slide-light .sp:not(.sp-accent-fill) .sp-p.t-dark, .slide.slide-light .sp:not(.sp-accent-fill) .t-dark, .slide.slide-light .ppt-table .t-dark { color: #241c16 !important; } .slide.slide-light .ppt-table td { border-color: #d5c6ae !important; } .slide.slide-light .ppt-table tr:first-child td:not(.tc-dark):not(.tc-accent), .slide.slide-light .ppt-table td.tc-light { background: #ebe0ce !important; } .slide.slide-light img, .slide.slide-dark img { filter: sepia(0.06) brightness(0.97) contrast(0.98) !important; } .slide.slide-dark { box-shadow: 0 4px 16px rgba(45,30,15,0.32) !important; } .slide.legacy-slide { background: #f5ede0 !important; border-color: #d8cab3 !important; color: #241c16 !important; box-shadow: 0 4px 16px rgba(62,42,20,0.13) !important; } .slide.legacy-slide h1, .slide.legacy-slide h2, .slide.legacy-slide p { color: #241c16 !important; }"
+            readingMode == ReadingMode.PAPER -> ":root { color-scheme: light; } html, body { background: #f5ede0 !important; color: #241c16 !important; } p, li, div, td { color: #241c16 !important; } span:not(.c-accent) { color: #241c16 !important; } h1, h2, h3, h4, h5, h6, h1 span:not(.c-accent), h2 span:not(.c-accent), h3 span:not(.c-accent), h4 span:not(.c-accent), p.doc-title, p.doc-title span:not(.c-accent) { color: #1a130e !important; border-color: #d8cab3 !important; } p.doc-subtitle, blockquote { color: #5c4b3e !important; } blockquote, pre, code, th { background: #ebe0ce !important; border-color: #d5c6ae !important; color: #241c16 !important; } blockquote, p.doc-quote { border-left-color: #7d1e2e !important; background: #ede3d1 !important; color: #4c3d32 !important; } td { border-color: #d5c6ae !important; } a, a span { color: #7d1e2e !important; } img { filter: sepia(0.06) brightness(0.97) contrast(0.98) !important; } .sheet-tabs { background: rgba(245,237,224,0.92) !important; } .sheet-tab { background: #ebe0ce !important; border-color: #d5c6ae !important; color: #241c16 !important; } table.xlsx-table tr:nth-child(even) td { background: rgba(62,42,20,0.035); } .sheet-title { color: #1a130e !important; } .sheet-note { color: #6b5848 !important; } table.xlsx-table tr:first-child td { background: #ebe0ce !important; } .page-break, hr { border-color: #d5c6ae !important; }"
+            isSlideDeck -> ":root { color-scheme: dark; } html, body, .slide, .sp, .sp-p { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; } html, body { background: #0c0e14 !important; color: #e2e8f0 !important; } .slide-num { color: #cbd5e1 !important; background: rgba(255,255,255,0.08) !important; } .slide.slide-light { background: #141720 !important; box-shadow: 0 4px 16px rgba(0,0,0,0.5); } .slide.slide-light .sp-light-fill { background: #1e2331 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .sp-p.t-dark { color: #e2e8f0 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .t-dark, .slide.slide-light .ppt-table .t-dark { color: #eef2f6 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .c-accent, .slide.slide-light .ppt-table .c-accent { color: var(--dc) !important; } .slide.slide-light .ppt-table td { border-color: #334155 !important; } .slide.slide-light .ppt-table tr:first-child td:not(.tc-dark):not(.tc-accent), .slide.slide-light .ppt-table td.tc-light { background: #1e293b !important; } .slide.slide-light img, .slide.slide-dark img { filter: none !important; } .slide.slide-dark { box-shadow: 0 4px 16px rgba(0,0,0,0.55); } .slide.legacy-slide { background: #141720 !important; border-color: #334155 !important; color: #e2e8f0 !important; } .slide.legacy-slide h1, .slide.legacy-slide h2, .slide.legacy-slide p { color: #e2e8f0 !important; }"
+            else -> ":root { color-scheme: dark; } html, body { background: #101218 !important; color: #e2e8f0 !important; } p, li, div, td { color: #e2e8f0 !important; } span:not(.c-accent) { color: #e2e8f0 !important; } span.c-accent { color: var(--dc) !important; } p[style*=\"background\"], td[style*=\"background\"] { background: #181c26 !important; } span[style*=\"background\"] { color: #0f172a !important; } h1, h2, h3, h4, h5, h6, h1 span:not(.c-accent), h2 span:not(.c-accent), h3 span:not(.c-accent), h4 span:not(.c-accent), p.doc-title, p.doc-title span:not(.c-accent) { color: #f1f5f9 !important; } p.doc-subtitle, blockquote { color: #cbd5e1 !important; } blockquote, pre, code, th { background: #1a1f2b !important; border-color: #334155 !important; color: #e2e8f0 !important; } td { border-color: #334155 !important; } a, a span { color: #60a5fa !important; } img { filter: none !important; } .sheet-tabs { background: rgba(16,18,24,0.88) !important; } .sheet-tab { background: #1a1f2b !important; border-color: #334155 !important; color: #f1f5f9 !important; } table.xlsx-table tr:nth-child(even) td { background: rgba(255,255,255,0.025); } .sheet-title { color: #f1f5f9 !important; } .sheet-note { color: #94a3b8 !important; } table.xlsx-table tr:first-child td { background: #1a1f2b !important; } .legacy-slide { background: #151923 !important; border-color: #334155 !important; } .page-break, hr { border-color: #334155 !important; }"
         }
         val deckModeCss = if (isSlideDeck && singlePageMode) {
-            """
-                html, body {
-                  height: 100vh !important;
-                  margin: 0 !important;
-                  padding: 0 !important;
-                  overflow-x: auto !important;
-                  overflow-y: hidden !important;
-                  display: flex !important;
-                  flex-direction: row !important;
-                  align-items: center !important;
-                  scroll-snap-type: x mandatory !important;
-                  -webkit-overflow-scrolling: touch !important;
-                }
-                .slide-wrap {
-                  flex: 0 0 100vw !important;
-                  width: 100vw !important;
-                  height: 100vh !important;
-                  margin: 0 !important;
-                  padding: 12px 10px !important;
-                  display: flex !important;
-                  flex-direction: column !important;
-                  justify-content: center !important;
-                  align-items: center !important;
-                  scroll-snap-align: center !important;
-                  scroll-snap-stop: always !important;
-                }
-                .slide-num { align-self: flex-start; margin-left: 4px; }
-                .slide { width: min(100%, calc(82vh * var(--ar, 1.7778))) !important; max-height: 86vh !important; }
-            """.trimIndent()
+            "html, body { max-width: none !important; width: auto !important; height: 100vh !important; margin: 0 !important; padding: 0 !important; overflow-x: auto !important; overflow-y: hidden !important; display: flex !important; flex-direction: row !important; align-items: center !important; scroll-snap-type: x mandatory !important; -webkit-overflow-scrolling: touch !important; } .slide-wrap { flex: 0 0 100vw !important; width: 100vw !important; height: 100vh !important; margin: 0 !important; padding: 12px 10px !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; scroll-snap-align: center !important; scroll-snap-stop: always !important; } .slide-num { align-self: flex-start; margin-left: 4px; } .slide:not(.legacy-slide) { width: min(100%, calc(82vh * var(--ar, 1.7778))) !important; height: auto !important; padding-top: 0 !important; aspect-ratio: var(--ar, 1.7778) !important; max-height: 86vh !important; } .slide.legacy-slide { width: 100% !important; max-width: 720px !important; max-height: 84vh !important; overflow-y: auto !important; }"
         } else {
             ""
         }

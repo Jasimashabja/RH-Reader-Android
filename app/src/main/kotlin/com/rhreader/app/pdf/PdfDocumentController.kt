@@ -98,10 +98,7 @@ class PdfDocumentController private constructor(
   @Volatile
   var onPageSizeRefined: ((pageIndex: Int, size: PdfPageSize) -> Unit)? = null
 
-  private val cacheBytes =
-    minOf(Runtime.getRuntime().maxMemory() / 5L, 96L * 1024L * 1024L)
-      .coerceAtLeast(24L * 1024L * 1024L)
-      .toInt()
+  private val cacheBytes = computeCacheBytes()
 
   private val bitmapCache =
     object : LruCache<PageCacheKey, Bitmap>(cacheBytes) {
@@ -121,11 +118,14 @@ class PdfDocumentController private constructor(
   init {
     if (preRenderedBitmap != null && preRenderedPageIndex in 0 until pageCount) {
       val bucket = bucketWidth(preRenderedWidthPx)
-      val modeKey = PageIndexMode(preRenderedPageIndex, preRenderedDarkMode)
-      synchronized(indexLock) {
-        cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }.add(bucket)
+      val key = PageCacheKey(preRenderedPageIndex, bucket, preRenderedDarkMode)
+      bitmapCache.put(key, preRenderedBitmap)
+      if (bitmapCache.get(key) === preRenderedBitmap) {
+        val modeKey = PageIndexMode(preRenderedPageIndex, preRenderedDarkMode)
+        synchronized(indexLock) {
+          cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }.add(bucket)
+        }
       }
-      bitmapCache.put(PageCacheKey(preRenderedPageIndex, bucket, preRenderedDarkMode), preRenderedBitmap)
     }
   }
 
@@ -367,6 +367,11 @@ class PdfDocumentController private constructor(
     private const val MAX_RENDER_WIDTH_PX = 2304 // Exact multiple of 128px bucket step
     private const val MAX_RENDER_HEIGHT_PX = 3600
 
+    private fun computeCacheBytes(): Int =
+      minOf(Runtime.getRuntime().maxMemory() / 5L, 96L * 1024L * 1024L)
+        .coerceAtLeast(24L * 1024L * 1024L)
+        .toInt()
+
     internal fun bucketWidth(rawWidth: Int): Int {
       val clamped = rawWidth.coerceIn(240, MAX_RENDER_WIDTH_PX)
       return ((clamped + 127) / 128) * 128
@@ -528,7 +533,8 @@ class PdfDocumentController private constructor(
             )
             bucketW = bucketWidth(targetW)
             firstBitmap = runCatching {
-              val bmp = rasterizeRawBitmap(page, defaultSize.aspectRatio, bucketW)
+              val preMaxPixels = (computeCacheBytes().toLong() / 8L).coerceAtLeast(1_500_000L)
+              val bmp = rasterizeRawBitmap(page, defaultSize.aspectRatio, bucketW, preMaxPixels)
               if (darkMode) PdfDarkModeProcessor.applyInPlace(bmp)
               bmp.setHasAlpha(false)
               bmp

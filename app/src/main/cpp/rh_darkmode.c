@@ -599,7 +599,11 @@ Java_com_rhreader_app_pdf_NativeDarkMode_applySmartDarkMode(
     }
 
     void *pixels = NULL;
-    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS || pixels == NULL) {
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return JNI_FALSE;
+    }
+    if (pixels == NULL) {
+        AndroidBitmap_unlockPixels(env, bitmap);
         return JNI_FALSE;
     }
 

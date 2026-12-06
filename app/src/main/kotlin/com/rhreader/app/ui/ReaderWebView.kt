@@ -11,6 +11,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.rhreader.app.ReadingMode
 import kotlin.math.roundToInt
 
 /**
@@ -36,6 +37,9 @@ internal class ReaderWebView(
   private var suppressNextUpAfterDoubleTap = false
   private var loadGeneration = 0
   private var destroyed = false
+  private var currentTextZoomPct = 100
+  private var activeFindQuery: String? = null
+  private var activeFindCallback: ((Int, Int) -> Unit)? = null
 
   private val tapDetector =
     GestureDetector(
@@ -61,6 +65,7 @@ internal class ReaderWebView(
       allowFileAccess = false
       allowContentAccess = false
       domStorageEnabled = false
+      @Suppress("DEPRECATION")
       databaseEnabled = false
       loadsImagesAutomatically = true
       mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -71,6 +76,11 @@ internal class ReaderWebView(
       loadWithOverviewMode = true
       cacheMode = WebSettings.LOAD_NO_CACHE
       defaultTextEncodingName = "utf-8"
+      // Disable Android's hidden 8px font floor & accessibility textZoom inflation so proportional
+      // PPTX/PPT slide text scales accurately on phones without overflowing shape boxes.
+      minimumFontSize = 1
+      minimumLogicalFontSize = 1
+      textZoom = 100
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         isAlgorithmicDarkeningAllowed = false
       } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -173,6 +183,15 @@ internal class ReaderWebView(
             isRestoringScroll = false
             if (isAttachedToWindow) notifyRestoredPosition()
           }
+          val pendingFind = activeFindQuery
+          val pendingCb = activeFindCallback
+          if (!pendingFind.isNullOrEmpty() && pendingCb != null && loadGeneration == finishedGen) {
+            postDelayed({
+              if (!destroyed && loadGeneration == finishedGen && activeFindQuery == pendingFind) {
+                findText(pendingFind, pendingCb)
+              }
+            }, 60L)
+          }
         }
       }
 
@@ -197,14 +216,19 @@ internal class ReaderWebView(
 
   fun loadDocumentHtml(
     html: String,
-    darkMode: Boolean,
+    readingMode: ReadingMode,
     initialScrollY: Int,
     horizontalMode: Boolean = false,
   ) {
     if (destroyed) return
     val prevHorizontal = isHorizontalDeck
     loadGeneration++
-    setBackgroundColor(if (darkMode) Color.parseColor("#101218") else Color.parseColor("#FFFFFF"))
+    val bgHex = when (readingMode) {
+      ReadingMode.WHITE -> "#FFFFFF"
+      ReadingMode.PAPER -> "#F5EDE0"
+      ReadingMode.DARK -> "#101218"
+    }
+    setBackgroundColor(Color.parseColor(bgHex))
     if (hasLoadedOnce) {
       val fraction = if (!isRestoringScroll) {
         val currentPos = if (prevHorizontal) scrollX else scrollY
@@ -248,11 +272,57 @@ internal class ReaderWebView(
     return super.onTouchEvent(event)
   }
 
+  fun findText(query: String, onMatches: (activeOneBased: Int, totalMatches: Int) -> Unit) {
+    if (destroyed) return
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) {
+      clearFindMatches()
+      onMatches(0, 0)
+      return
+    }
+    activeFindQuery = trimmed
+    activeFindCallback = onMatches
+    setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
+      if (destroyed) return@setFindListener
+      if (isDoneCounting || numberOfMatches > 0) {
+        val active = if (numberOfMatches > 0) (activeMatchOrdinal + 1).coerceIn(1, numberOfMatches) else 0
+        onMatches(active, numberOfMatches)
+      }
+    }
+    findAllAsync(trimmed)
+  }
+
+  fun findNextMatch(forward: Boolean) {
+    if (!destroyed) findNext(forward)
+  }
+
+  fun clearFindMatches() {
+    activeFindQuery = null
+    activeFindCallback = null
+    if (destroyed) return
+    activeFindQuery = null
+    activeFindCallback = null
+    setFindListener(null)
+    clearMatches()
+  }
+
+  fun setDocumentTextZoom(percent: Int) {
+    if (destroyed) return
+    val clamped = percent.coerceIn(80, 150)
+    if (currentTextZoomPct == clamped) return
+    currentTextZoomPct = clamped
+    settings.textZoom = clamped
+  }
+
+  fun getDocumentTextZoom(): Int = currentTextZoomPct
+
   fun destroySafely() {
     if (destroyed) return
     destroyed = true
     loadGeneration++
     removeCallbacks(null)
+    setFindListener(null)
+    clearMatches()
     setOnScrollChangeListener(null)
     stopLoading()
     loadUrl("about:blank")

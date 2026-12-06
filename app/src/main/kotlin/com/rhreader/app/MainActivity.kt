@@ -47,6 +47,7 @@ class MainActivity : Activity() {
   private var resolvingOverlay: FrameLayout? = null
 
   private var appDarkMode = false
+  private var readerSystemBarsDark = false
   private var maxSavedFiles = 0
   private var activeDoc: ActiveDocument? = null
   private var resolvingIncoming = false
@@ -117,13 +118,13 @@ class MainActivity : Activity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
-      applySystemBarContrast(appDarkMode)
+      applySystemBarContrast(if (readerView != null) readerSystemBarsDark else appDarkMode)
     }
   }
 
   override fun onResume() {
     super.onResume()
-    applySystemBarContrast(appDarkMode)
+    applySystemBarContrast(if (readerView != null) readerSystemBarsDark else appDarkMode)
     quickOpenView?.refreshRelativeTimes()
   }
 
@@ -156,7 +157,7 @@ class MainActivity : Activity() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    applySystemBarContrast(appDarkMode)
+    applySystemBarContrast(if (readerView != null) readerSystemBarsDark else appDarkMode)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -201,13 +202,16 @@ class MainActivity : Activity() {
       closeReaderAndShowHome()
       return true
     }
+    if (quickOpenView?.dismissSearchIfOpen() == true) {
+      return true
+    }
     return false
   }
 
   private fun syncPredictiveBackRegistration() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     val cb = backInvokedCallback ?: return
-    val shouldIntercept = activeDoc != null || resolvingIncoming
+    val shouldIntercept = activeDoc != null || resolvingIncoming || (quickOpenView?.isSearchOpen() == true)
     if (shouldIntercept && !backCallbackRegistered) {
       onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
       backCallbackRegistered = true
@@ -239,6 +243,7 @@ class MainActivity : Activity() {
       window.isNavigationBarContrastEnforced = false
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      @Suppress("DEPRECATION")
       window.setDecorFitsSystemWindows(false)
     }
     applySystemBarContrast(dark)
@@ -300,7 +305,7 @@ class MainActivity : Activity() {
   private fun showResolvingSpinner() {
     if (resolvingOverlay != null) return
     val overlay = FrameLayout(this).apply {
-      setBackgroundColor(if (appDarkMode) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
+      setBackgroundColor(0xFFECEDF0.toInt())
       val spinner = SpinnerView(this@MainActivity, strokeDp = 2.5f)
       addView(spinner, FrameLayout.LayoutParams(dp(28f), dp(28f), Gravity.CENTER))
     }
@@ -315,6 +320,8 @@ class MainActivity : Activity() {
 
   private fun showHomeScreen() {
     launchedFromExternalApp = false
+    readerSystemBarsDark = false
+    applySystemBarContrast(appDarkMode)
     removeResolvingSpinner()
     readerView?.let {
       it.release()
@@ -359,6 +366,10 @@ class MainActivity : Activity() {
         onDeleteRecent = { item ->
           database.deleteStateAsync(item.uriKey) { refreshHomeRecents() }
         },
+        onRestoreRecent = { item ->
+          database.enqueueUpsert(item, maxSavedFiles)
+          refreshHomeRecents()
+        },
         onClearAllRecent = {
           database.clearAllAsync { refreshHomeRecents() }
         },
@@ -376,8 +387,8 @@ class MainActivity : Activity() {
           appDarkMode = nextDark
           applySystemBarContrast(nextDark)
           quickOpenView?.applyTheme(nextDark)
-          readerView?.applyTheme(nextDark)
         },
+        onSearchStateChanged = { syncPredictiveBackRegistration() },
       ).also { v ->
         v.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
         quickOpenView = v
@@ -409,19 +420,22 @@ class MainActivity : Activity() {
     activeDoc = doc
     syncPredictiveBackRegistration()
 
+    // Always open every file in crisp pure White Mode.
+    readerSystemBarsDark = false
+    applySystemBarContrast(false)
+
     val viewer = ReaderView(
       context = this,
       uri = doc.uri,
       uriKey = doc.uriKey,
       displayName = doc.displayName,
       extension = doc.extension,
-      initialDarkMode = appDarkMode,
+      initialMode = ReadingMode.WHITE,
       maxSavedFiles = maxSavedFiles,
       database = database,
-      onThemeChanged = { nextDark ->
-        appDarkMode = nextDark
-        applySystemBarContrast(nextDark)
-        quickOpenView?.applyTheme(nextDark)
+      onSystemBarDarkChanged = { barsDark ->
+        readerSystemBarsDark = barsDark
+        applySystemBarContrast(barsDark)
       },
       onRemoveFromRecents = {
         val keyToRemove = doc.uriKey
@@ -464,6 +478,7 @@ class MainActivity : Activity() {
       showHomeScreen()
       return
     }
+    active.flushPendingSave()
     readerView = null
     closingReaderView = active
     showHomeScreen()

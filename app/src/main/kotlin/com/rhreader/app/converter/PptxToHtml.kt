@@ -1,10 +1,10 @@
 package com.rhreader.app.converter
 
 import com.rhreader.app.converter.OoxmlHelper.attrAnyNs
+import com.rhreader.app.converter.OoxmlHelper.brightenAccentForDark
 import com.rhreader.app.converter.OoxmlHelper.fmt
 import com.rhreader.app.converter.OoxmlHelper.htmlEscape
 import com.rhreader.app.converter.OoxmlHelper.isDarkHexColor
-import com.rhreader.app.converter.OoxmlHelper.brightenAccentForDark
 import com.rhreader.app.converter.OoxmlHelper.isSaturatedAccentHex
 import com.rhreader.app.converter.OoxmlHelper.relIdAttr
 import com.rhreader.app.converter.OoxmlHelper.safeNextText
@@ -13,17 +13,71 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.util.zip.ZipFile
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin OOXML .pptx slide deck -> responsive HTML slide cards converter.
+ * Pure-Kotlin OOXML .pptx slide deck -> pixel-proportional HTML slide cards converter.
+ * Supports:
+ * - Full OOXML text style cascade (presentation defaultTextStyle -> slideMaster txStyles & clrMap
+ *   -> slideLayout placeholder lstStyle -> shape lstStyle -> pPr defRPr -> rPr)
+ * - PowerPoint auto-fit (<a:normAutofit fontScale="..." lnSpcReduction="..."/>) & bodyPr insets
+ * - Safe vertical centering (never clips top of text), cqw + vw proportional font scaling
+ * - Superscript/subscript (baseline), bullets/numbering/indentation, tables with cell fills,
+ *   equations (<m:oMath>/<m:t>), <p:style> theme fillRef/fontRef, and properly composed nested groups.
  */
 object PptxToHtml {
     private const val EMU_PER_INCH = 914400.0
 
+    private fun finiteDouble(raw: String?): Double? = raw?.toDoubleOrNull()?.takeIf { it.isFinite() }
+
+    private data class LevelStyle(
+        val fontSizePt: Double? = null,
+        val bold: Boolean? = null,
+        val italic: Boolean? = null,
+        val colorHex: String? = null,
+        val align: String? = null,
+        val marLIn: Double? = null,
+        val indentIn: Double? = null,
+        val buChar: String? = null,
+        val buNone: Boolean? = null,
+        val buAutoNum: Boolean? = null,
+    ) {
+        fun mergeOver(base: LevelStyle?): LevelStyle {
+            if (base == null) return this
+            val effBuNone = buNone ?: if (buChar != null || buAutoNum == true) false else base.buNone
+            return LevelStyle(
+                fontSizePt = fontSizePt ?: base.fontSizePt,
+                bold = bold ?: base.bold,
+                italic = italic ?: base.italic,
+                colorHex = colorHex ?: base.colorHex,
+                align = align ?: base.align,
+                marLIn = marLIn ?: base.marLIn,
+                indentIn = indentIn ?: base.indentIn,
+                buChar = if (buNone == true) null else (buChar ?: base.buChar),
+                buNone = effBuNone,
+                buAutoNum = if (buNone == true) false else (buAutoNum ?: base.buAutoNum),
+            )
+        }
+    }
+
+    private data class TxStyles(
+        val title: Map<Int, LevelStyle> = emptyMap(),
+        val body: Map<Int, LevelStyle> = emptyMap(),
+        val other: Map<Int, LevelStyle> = emptyMap(),
+    )
+
+    private data class PlaceholderInfo(
+        val box: Box? = null,
+        val listStyles: Map<Int, LevelStyle> = emptyMap(),
+        val anchor: String? = null,
+    )
+
     private data class LayoutInfo(
-        val placeholders: Map<String, Box> = emptyMap(),
+        val placeholders: Map<String, PlaceholderInfo> = emptyMap(),
         val bgHex: String? = null,
         val bgImgUri: String? = null,
+        val txStyles: TxStyles = TxStyles(),
+        val clrMap: Map<String, String> = emptyMap(),
     )
 
     private data class Box(
@@ -71,6 +125,17 @@ object PptxToHtml {
         }
     }
 
+    private data class BodyProps(
+        val anchor: String? = null,
+        val lInsIn: Double? = null,
+        val rInsIn: Double? = null,
+        val tInsIn: Double? = null,
+        val bInsIn: Double? = null,
+        val fontScale: Double = 1.0,
+        val lnSpcReduction: Double = 0.0,
+        val noWrap: Boolean = false,
+    )
+
     fun convertToHtml(file: File, darkMode: Boolean): String = compile(file).render(darkMode)
 
     fun compile(file: File): CompiledHtml {
@@ -79,9 +144,11 @@ object PptxToHtml {
                 ?: throw IllegalArgumentException("Invalid .pptx file: missing ppt/presentation.xml")
             val presRels = OoxmlHelper.loadRels(zip, "ppt/_rels/presentation.xml.rels")
 
+            val baseThemeColors = loadThemeColors(zip, presRels)
             var slideWIn = 13.333
             var slideHIn = 7.5
             val slideRelIds = ArrayList<String>()
+            var presDefaultStyles: Map<Int, LevelStyle> = emptyMap()
 
             zip.getInputStream(presEntry).use { stream ->
                 val p = OoxmlHelper.newParser(stream)
@@ -90,19 +157,19 @@ object PptxToHtml {
                     if (ev == XmlPullParser.START_TAG) {
                         when (p.name) {
                             "sldSz" -> {
-                                slideWIn = ((attrAnyNs(p, "cx")?.toDoubleOrNull() ?: 12192000.0) / EMU_PER_INCH)
+                                slideWIn = ((finiteDouble(attrAnyNs(p, "cx")) ?: 12192000.0) / EMU_PER_INCH)
                                     .coerceAtLeast(1.0)
-                                slideHIn = ((attrAnyNs(p, "cy")?.toDoubleOrNull() ?: 6858000.0) / EMU_PER_INCH)
+                                slideHIn = ((finiteDouble(attrAnyNs(p, "cy")) ?: 6858000.0) / EMU_PER_INCH)
                                     .coerceAtLeast(1.0)
                             }
                             "sldId" -> relIdAttr(p, "id")?.let { slideRelIds.add(it) }
+                            "defaultTextStyle" -> presDefaultStyles = parseListStyle(p, baseThemeColors)
                         }
                     }
                     ev = p.next()
                 }
             }
 
-            val themeColors = loadThemeColors(zip, presRels)
             val mediaCache = HashMap<String, String>()
             val layoutCache = HashMap<String, LayoutInfo>()
             val masterInfoCache = HashMap<String, LayoutInfo>()
@@ -117,7 +184,16 @@ object PptxToHtml {
                 val slideEntry = OoxmlHelper.findZipEntry(zip, slidePath) ?: continue
                 slideNum++
                 val slideRels = OoxmlHelper.loadPartRels(zip, slidePath)
-                val layoutInfo = loadLayoutInfo(zip, slidePath, slideRels, themeColors, mediaCache, layoutCache, masterInfoCache)
+                val layoutInfo = loadLayoutInfo(
+                    zip = zip,
+                    slidePath = slidePath,
+                    slideRels = slideRels,
+                    baseTheme = baseThemeColors,
+                    mediaCache = mediaCache,
+                    cache = layoutCache,
+                    masterInfoCache = masterInfoCache,
+                )
+                val slideTheme = applyColorMap(baseThemeColors, layoutInfo.clrMap)
                 val innerSb = StringBuilder(4096)
                 var bgHex: String? = layoutInfo.bgHex
                 var bgImgUri: String? = layoutInfo.bgImgUri
@@ -131,9 +207,9 @@ object PptxToHtml {
                         slideWIn = slideWIn,
                         slideHIn = slideHIn,
                         zip = zip,
-                        theme = themeColors,
-                        layoutBoxes = layoutInfo.placeholders,
-                        inheritedBgHex = layoutInfo.bgHex,
+                        theme = slideTheme,
+                        layoutInfo = layoutInfo,
+                        presDefaultStyles = presDefaultStyles,
                         mediaCache = mediaCache,
                         sb = innerSb,
                     )
@@ -143,8 +219,10 @@ object PptxToHtml {
 
                 val isDarkSlide = bgImgUri != null || isDarkHexColor(bgHex)
                 val slideClass = if (isDarkSlide) "slide slide-dark" else "slide slide-light"
-                bodySb.append("<div class=\"slide-wrap\"><div class=\"slide-num\">Slide ").append(slideNum).append("</div>")
-                bodySb.append("<section class=\"").append(slideClass).append("\" style=\"--ar:").append(fmt(aspectRatio)).append(";padding-top:").append(fmt(aspectPct)).append("%;")
+                bodySb.append("<div class=\"slide-wrap\"><div class=\"slide-num\">Slide ").append(slideNum)
+                    .append(" / ").append(slideRelIds.size.coerceAtLeast(slideNum)).append("</div>")
+                bodySb.append("<section class=\"").append(slideClass).append("\" style=\"--ar:").append(fmt(aspectRatio))
+                    .append(";padding-top:").append(fmt(aspectPct)).append("%;")
                 if (!bgHex.isNullOrEmpty()) {
                     bodySb.append("background:#").append(bgHex).append(';')
                 }
@@ -161,41 +239,7 @@ object PptxToHtml {
                 bodySb.append("<p style=\"padding:16px;\">No readable slides found in this presentation.</p>")
             }
 
-            val css = """
-                * { box-sizing: border-box; }
-                html, body {
-                  margin: 0;
-                  padding: 10px 10px 64px 10px;
-                  background: #e2e8f0;
-                  font-family: -apple-system, Roboto, "Segoe UI", sans-serif;
-                }
-                .slide-wrap { margin-bottom: 14px; }
-                .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; }
-                .slide {
-                  position: relative;
-                  width: 100%;
-                  container-type: inline-size;
-                  background: #ffffff;
-                  border-radius: 10px;
-                  box-shadow: 0 4px 16px rgba(0,0,0,0.14);
-                  overflow: hidden;
-                }
-                .slide-inner {
-                  position: absolute;
-                  inset: 0;
-                }
-                .sp {
-                  position: absolute;
-                  display: flex;
-                  flex-direction: column;
-                  justify-content: flex-start;
-                  overflow: hidden;
-                  padding: 0.45cqw 0.7cqw;
-                }
-                .sp-p { margin: 0 0 0.35cqw 0; line-height: 1.18; white-space: pre-wrap; overflow-wrap: break-word; }
-                .ppt-table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; font-size: 1.45cqw; }
-                .ppt-table td { border: 1px solid #cbd5e1; padding: 3px 4px; vertical-align: middle; overflow-wrap: break-word; }
-            """.trimIndent()
+            val css = "* { box-sizing: border-box; } html, body { margin: 0; padding: 10px 10px 64px 10px; background: #e2e8f0; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; -webkit-text-size-adjust: none; text-size-adjust: none; } .slide-wrap { margin-bottom: 14px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .slide { position: relative; width: 100%; container-type: inline-size; background: #ffffff; border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,0.14); overflow: hidden; } .slide-inner { position: absolute; inset: 0; } .sp { position: absolute; display: flex; flex-direction: column; overflow: hidden; } .sp-content { width: 100%; } .sp-ctr > .sp-content { margin-top: auto; margin-bottom: auto; } .sp-bot > .sp-content { margin-top: auto; } .sp-p { margin: 0 0 0.25cqw 0; line-height: 1.16; white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word; } .sp-p:last-child { margin-bottom: 0; } .sp-blank { min-height: 0.7em; line-height: 0.7; } .sp-sup { vertical-align: super; line-height: 0; } .sp-sub { vertical-align: sub; line-height: 0; } .ppt-table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; } .ppt-table td { border: 1px solid #cbd5e1; padding: 0.35cqw 0.55cqw; vertical-align: middle; overflow-wrap: break-word; } .ppt-table td.tc-dark, .ppt-table td.tc-dark .sp-p, .ppt-table td.tc-dark .t-dark { color: #f8fafc !important; }"
 
             return CompiledHtml(title = file.nameWithoutExtension, css = css, bodyHtml = bodySb.toString(), isSlideDeck = true)
         }
@@ -209,27 +253,32 @@ object PptxToHtml {
         slideHIn: Double,
         zip: ZipFile,
         theme: Map<String, String>,
-        layoutBoxes: Map<String, Box>,
-        inheritedBgHex: String?,
+        layoutInfo: LayoutInfo,
+        presDefaultStyles: Map<Int, LevelStyle>,
         mediaCache: MutableMap<String, String>,
         sb: StringBuilder,
     ): Pair<String?, String?> {
-        var slideBg: String? = inheritedBgHex
+        var slideBg: String? = layoutInfo.bgHex
         var slideBgImg: String? = null
+        var effTheme = theme
         var ev = p.eventType
         while (ev != XmlPullParser.END_DOCUMENT) {
             if (ev == XmlPullParser.START_TAG) {
                 when (p.name) {
                     "Fallback" -> skipElement(p)
+                    "overrideClrMapping" -> {
+                        val ovr = readClrMapAttrs(p)
+                        if (ovr.isNotEmpty()) effTheme = applyColorMap(theme, ovr)
+                    }
                     "bg" -> {
-                        val (col, img) = parseBackground(p, slidePath, slideRels, zip, theme, mediaCache)
+                        val (col, img) = parseBackground(p, slidePath, slideRels, zip, effTheme, mediaCache)
                         if (col != null) slideBg = col
                         if (img != null) slideBgImg = img
                     }
-                    "sp" -> parseShape(p, slideWIn, slideHIn, theme, layoutBoxes, null, slideBg, sb)
-                    "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, layoutBoxes, mediaCache, null, sb)
-                    "graphicFrame" -> parseTableFrame(p, slideWIn, slideHIn, theme, null, sb)
-                    "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutBoxes, mediaCache, null, slideBg, sb)
+                    "sp" -> parseShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, effTheme, layoutInfo, presDefaultStyles, mediaCache, null, slideBg, sb)
+                    "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, layoutInfo.placeholders, mediaCache, null, sb)
+                    "graphicFrame" -> parseTableFrame(p, slideWIn, slideHIn, effTheme, layoutInfo.txStyles.other, presDefaultStyles, null, sb)
+                    "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, effTheme, layoutInfo, presDefaultStyles, mediaCache, null, slideBg, sb)
                 }
             }
             ev = p.next()
@@ -241,7 +290,7 @@ object PptxToHtml {
         zip: ZipFile,
         slidePath: String,
         slideRels: Map<String, OoxmlRel>,
-        theme: Map<String, String>,
+        baseTheme: Map<String, String>,
         mediaCache: MutableMap<String, String>,
         cache: MutableMap<String, LayoutInfo>,
         masterInfoCache: MutableMap<String, LayoutInfo>,
@@ -252,63 +301,60 @@ object PptxToHtml {
         cache[layoutPath]?.let { return it }
         val entry = OoxmlHelper.findZipEntry(zip, layoutPath) ?: return LayoutInfo().also { cache[layoutPath] = it }
         val layoutRels = OoxmlHelper.loadPartRels(zip, layoutPath)
-        val map = HashMap<String, Box>()
+        val masterInfo = loadMasterInfo(zip, layoutPath, layoutRels, baseTheme, mediaCache, masterInfoCache)
+        val effTheme = applyColorMap(baseTheme, masterInfo.clrMap)
+
+        val map = HashMap<String, PlaceholderInfo>()
         var bgHex: String? = null
         var bgImg: String? = null
+        var layoutClrMap: Map<String, String> = masterInfo.clrMap
         zip.getInputStream(entry).use { stream ->
             val p = OoxmlHelper.newParser(stream)
             var ev = p.eventType
             while (ev != XmlPullParser.END_DOCUMENT) {
                 if (ev == XmlPullParser.START_TAG) {
                     when (p.name) {
+                        "overrideClrMapping" -> {
+                            val ovr = readClrMapAttrs(p)
+                            if (ovr.isNotEmpty()) layoutClrMap = layoutClrMap + ovr
+                        }
                         "bg" -> {
-                            val (col, img) = parseBackground(p, layoutPath, layoutRels, zip, theme, mediaCache)
+                            val (col, img) = parseBackground(p, layoutPath, layoutRels, zip, effTheme, mediaCache)
                             if (col != null) bgHex = col
                             if (img != null) bgImg = img
                         }
-                        "sp" -> {
-                            val spDepth = p.depth
-                            var phType: String? = null
-                            var phIdx: String? = null
-                            var box: Box? = null
-                            while (true) {
-                                val sev = p.next()
-                                if (sev == XmlPullParser.END_DOCUMENT || (sev == XmlPullParser.END_TAG && p.depth == spDepth)) break
-                                if (sev != XmlPullParser.START_TAG) continue
-                                when (p.name) {
-                                    "ph" -> {
-                                        phType = attrAnyNs(p, "type") ?: phType
-                                        phIdx = attrAnyNs(p, "idx") ?: phIdx
-                                    }
-                                    "xfrm" -> if (box == null) box = readBox(p)
-                                }
-                            }
-                            if (box != null) {
-                                if (!phIdx.isNullOrEmpty()) map["idx:$phIdx"] = box
-                                if (!phType.isNullOrEmpty()) map.putIfAbsent("type:$phType", box)
-                            }
-                        }
+                        "sp" -> parsePlaceholderTemplate(p, effTheme, map)
                     }
                 }
                 ev = p.next()
             }
         }
-        val masterInfo = loadMasterInfo(zip, layoutPath, layoutRels, theme, mediaCache, masterInfoCache)
-        for ((k, v) in masterInfo.placeholders) {
-            map.putIfAbsent(k, v)
+
+        // Merge master placeholder info underneath layout placeholder info
+        for ((k, masterPh) in masterInfo.placeholders) {
+            val existing = map[k]
+            if (existing == null) {
+                map[k] = masterPh
+            } else {
+                map[k] = PlaceholderInfo(
+                    box = existing.box ?: masterPh.box,
+                    listStyles = mergeLevelMaps(masterPh.listStyles, existing.listStyles),
+                    anchor = existing.anchor ?: masterPh.anchor,
+                )
+            }
         }
         if (bgHex == null && bgImg == null) {
             bgHex = masterInfo.bgHex
             bgImg = masterInfo.bgImgUri
         }
-        return LayoutInfo(map, bgHex, bgImg).also { cache[layoutPath] = it }
+        return LayoutInfo(map, bgHex, bgImg, masterInfo.txStyles, layoutClrMap).also { cache[layoutPath] = it }
     }
 
     private fun loadMasterInfo(
         zip: ZipFile,
         layoutPath: String,
         layoutRels: Map<String, OoxmlRel>,
-        theme: Map<String, String>,
+        baseTheme: Map<String, String>,
         mediaCache: MutableMap<String, String>,
         cache: MutableMap<String, LayoutInfo>,
     ): LayoutInfo {
@@ -318,9 +364,28 @@ object PptxToHtml {
         cache[masterPath]?.let { return it }
         val entry = OoxmlHelper.findZipEntry(zip, masterPath) ?: return LayoutInfo().also { cache[masterPath] = it }
         val masterRels = OoxmlHelper.loadPartRels(zip, masterPath)
-        val map = HashMap<String, Box>()
+        val map = HashMap<String, PlaceholderInfo>()
         var bgHex: String? = null
         var bgImg: String? = null
+        var clrMap: Map<String, String> = emptyMap()
+        var titleStyle: Map<Int, LevelStyle> = emptyMap()
+        var bodyStyle: Map<Int, LevelStyle> = emptyMap()
+        var otherStyle: Map<Int, LevelStyle> = emptyMap()
+
+        // First quick pass for clrMap so master colors resolve accurately
+        zip.getInputStream(entry).use { stream ->
+            val p = OoxmlHelper.newParser(stream)
+            var ev = p.eventType
+            while (ev != XmlPullParser.END_DOCUMENT) {
+                if (ev == XmlPullParser.START_TAG && p.name == "clrMap") {
+                    clrMap = readClrMapAttrs(p)
+                    break
+                }
+                ev = p.next()
+            }
+        }
+        val effTheme = applyColorMap(baseTheme, clrMap)
+
         zip.getInputStream(entry).use { stream ->
             val p = OoxmlHelper.newParser(stream)
             var ev = p.eventType
@@ -328,38 +393,145 @@ object PptxToHtml {
                 if (ev == XmlPullParser.START_TAG) {
                     when (p.name) {
                         "bg" -> {
-                            val (col, img) = parseBackground(p, masterPath, masterRels, zip, theme, mediaCache)
+                            val (col, img) = parseBackground(p, masterPath, masterRels, zip, effTheme, mediaCache)
                             if (col != null) bgHex = col
                             if (img != null) bgImg = img
                         }
-                        "sp" -> {
-                            val spDepth = p.depth
-                            var phType: String? = null
-                            var phIdx: String? = null
-                            var box: Box? = null
-                            while (true) {
-                                val sev = p.next()
-                                if (sev == XmlPullParser.END_DOCUMENT || (sev == XmlPullParser.END_TAG && p.depth == spDepth)) break
-                                if (sev != XmlPullParser.START_TAG) continue
-                                when (p.name) {
-                                    "ph" -> {
-                                        phType = attrAnyNs(p, "type") ?: phType
-                                        phIdx = attrAnyNs(p, "idx") ?: phIdx
-                                    }
-                                    "xfrm" -> if (box == null) box = readBox(p)
-                                }
-                            }
-                            if (box != null) {
-                                if (!phIdx.isNullOrEmpty()) map["idx:$phIdx"] = box
-                                if (!phType.isNullOrEmpty()) map.putIfAbsent("type:$phType", box)
-                            }
-                        }
+                        "sp" -> parsePlaceholderTemplate(p, effTheme, map)
+                        "titleStyle" -> titleStyle = parseListStyle(p, effTheme)
+                        "bodyStyle" -> bodyStyle = parseListStyle(p, effTheme)
+                        "otherStyle" -> otherStyle = parseListStyle(p, effTheme)
                     }
                 }
                 ev = p.next()
             }
         }
-        return LayoutInfo(map, bgHex, bgImg).also { cache[masterPath] = it }
+        return LayoutInfo(
+            placeholders = map,
+            bgHex = bgHex,
+            bgImgUri = bgImg,
+            txStyles = TxStyles(titleStyle, bodyStyle, otherStyle),
+            clrMap = clrMap,
+        ).also { cache[masterPath] = it }
+    }
+
+    private fun parsePlaceholderTemplate(
+        p: XmlPullParser,
+        theme: Map<String, String>,
+        out: MutableMap<String, PlaceholderInfo>,
+    ) {
+        val spDepth = p.depth
+        var hasPh = false
+        var phType: String? = null
+        var phIdx: String? = null
+        var box: Box? = null
+        var lstStyles: Map<Int, LevelStyle> = emptyMap()
+        var anchor: String? = null
+        while (true) {
+            val sev = p.next()
+            if (sev == XmlPullParser.END_DOCUMENT || (sev == XmlPullParser.END_TAG && p.depth == spDepth)) break
+            if (sev != XmlPullParser.START_TAG) continue
+            when (p.name) {
+                "ph" -> {
+                    hasPh = true
+                    phType = attrAnyNs(p, "type") ?: phType
+                    phIdx = attrAnyNs(p, "idx") ?: phIdx
+                }
+                "xfrm" -> if (box == null) box = readBox(p)
+                "bodyPr" -> anchor = attrAnyNs(p, "anchor") ?: anchor
+                "lstStyle" -> lstStyles = parseListStyle(p, theme)
+            }
+        }
+        if (!hasPh) return
+        val effectiveType = phType ?: "body"
+        val info = PlaceholderInfo(box, lstStyles, anchor)
+        if (!phIdx.isNullOrEmpty()) out["idx:$phIdx"] = info
+        out.putIfAbsent("type:$effectiveType", info)
+        if (effectiveType == "obj") out.putIfAbsent("type:body", info)
+        if (effectiveType == "body") out.putIfAbsent("type:obj", info)
+    }
+
+    private fun parseListStyle(p: XmlPullParser, theme: Map<String, String>): Map<Int, LevelStyle> {
+        val lsDepth = p.depth
+        val map = HashMap<Int, LevelStyle>()
+        while (true) {
+            val ev = p.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == lsDepth)) break
+            if (ev != XmlPullParser.START_TAG) continue
+            val name = p.name
+            val lvl = when {
+                name == "defPPr" -> -1
+                name.startsWith("lvl") && name.endsWith("pPr") && name.length == 7 -> {
+                    (name[3] - '1').takeIf { it in 0..8 }
+                }
+                else -> null
+            }
+            if (lvl != null) {
+                map[lvl] = parseParagraphPropsAsLevelStyle(p, theme)
+            }
+        }
+        return map
+    }
+
+    private fun parseParagraphPropsAsLevelStyle(p: XmlPullParser, theme: Map<String, String>): LevelStyle {
+        val prDepth = p.depth
+        val align = OoxmlHelper.mapAlignment(attrAnyNs(p, "algn"))
+        val marLIn = finiteDouble(attrAnyNs(p, "marL"))?.let { it / EMU_PER_INCH }
+        val indentIn = finiteDouble(attrAnyNs(p, "indent"))?.let { it / EMU_PER_INCH }
+        var fontSizePt: Double? = null
+        var bold: Boolean? = null
+        var italic: Boolean? = null
+        var colorHex: String? = null
+        var buChar: String? = null
+        var buNone: Boolean? = null
+        var buAutoNum: Boolean? = null
+
+        while (true) {
+            val ev = p.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == prDepth)) break
+            if (ev != XmlPullParser.START_TAG) continue
+            when (p.name) {
+                "buNone" -> buNone = true
+                "buChar" -> {
+                    buNone = false
+                    buChar = attrAnyNs(p, "char")
+                }
+                "buAutoNum" -> {
+                    buNone = false
+                    buAutoNum = true
+                }
+                "defRPr" -> {
+                    finiteDouble(attrAnyNs(p, "sz"))?.let { fontSizePt = it / 100.0 }
+                    when (attrAnyNs(p, "b")) {
+                        "1", "true" -> bold = true
+                        "0", "false" -> bold = false
+                    }
+                    when (attrAnyNs(p, "i")) {
+                        "1", "true" -> italic = true
+                        "0", "false" -> italic = false
+                    }
+                    val rprDepth = p.depth
+                    while (true) {
+                        val cev = p.next()
+                        if (cev == XmlPullParser.END_DOCUMENT || (cev == XmlPullParser.END_TAG && p.depth == rprDepth)) break
+                        if (cev == XmlPullParser.START_TAG && p.depth == rprDepth + 1 && p.name == "solidFill") {
+                            colorHex = readColorFromContainer(p, theme) ?: colorHex
+                        }
+                    }
+                }
+            }
+        }
+        return LevelStyle(fontSizePt, bold, italic, colorHex, align, marLIn, indentIn, buChar, buNone, buAutoNum)
+    }
+
+    private fun mergeLevelMaps(base: Map<Int, LevelStyle>, over: Map<Int, LevelStyle>): Map<Int, LevelStyle> {
+        if (base.isEmpty()) return over
+        if (over.isEmpty()) return base
+        val out = HashMap(base)
+        for ((k, v) in over) {
+            out[k] = v.mergeOver(out[k])
+        }
+        return out
     }
 
     private fun parseBackground(
@@ -379,6 +551,7 @@ object PptxToHtml {
             if (ev != XmlPullParser.START_TAG) continue
             when (p.name) {
                 "solidFill", "bgRef" -> col = readColorFromContainer(p, theme) ?: col
+                "gradFill" -> if (col == null) col = readColorFromContainer(p, theme)
                 "blip" -> {
                     val rId = relIdAttr(p, "embed") ?: attrAnyNs(p, "embed")
                     val rel = if (!rId.isNullOrEmpty()) slideRels[rId] else null
@@ -400,14 +573,15 @@ object PptxToHtml {
         slideHIn: Double,
         zip: ZipFile,
         theme: Map<String, String>,
-        layoutBoxes: Map<String, Box>,
+        layoutInfo: LayoutInfo,
+        presDefaultStyles: Map<Int, LevelStyle>,
         mediaCache: MutableMap<String, String>,
         parentTransform: GroupTransform?,
         slideBg: String?,
         sb: StringBuilder,
     ) {
         val gDepth = p.depth
-        var localTransform: GroupTransform? = null
+        var composedTransform: GroupTransform? = parentTransform
         while (true) {
             val ev = p.next()
             if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == gDepth)) break
@@ -420,52 +594,47 @@ object PptxToHtml {
                         if (gev == XmlPullParser.END_DOCUMENT || (gev == XmlPullParser.END_TAG && p.depth == prDepth)) break
                         if (gev == XmlPullParser.START_TAG && p.name == "xfrm") {
                             val raw = readGroupTransform(p)
-                            localTransform = if (raw != null && parentTransform != null) {
-                                val mapped = parentTransform.map(Box(raw.xIn, raw.yIn, raw.wIn, raw.hIn))
-                                raw.copy(xIn = mapped.xIn, yIn = mapped.yIn, wIn = mapped.wIn, hIn = mapped.hIn)
-                            } else {
-                                raw
+                            if (raw != null) {
+                                composedTransform = if (parentTransform != null) parentTransform.compose(raw) else raw
                             }
                         }
                     }
                 }
                 "Fallback" -> skipElement(p)
-                "sp" -> {
-                    val eff = if (parentTransform != null && localTransform != null) parentTransform.compose(localTransform) else (localTransform ?: parentTransform)
-                    parseShape(p, slideWIn, slideHIn, theme, layoutBoxes, eff, slideBg, sb)
-                }
-                "pic" -> {
-                    val eff = if (parentTransform != null && localTransform != null) parentTransform.compose(localTransform) else (localTransform ?: parentTransform)
-                    parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, layoutBoxes, mediaCache, eff, sb)
-                }
-                "graphicFrame" -> {
-                    val eff = if (parentTransform != null && localTransform != null) parentTransform.compose(localTransform) else (localTransform ?: parentTransform)
-                    parseTableFrame(p, slideWIn, slideHIn, theme, eff, sb)
-                }
-                "grpSp" -> {
-                    val eff = if (parentTransform != null && localTransform != null) parentTransform.compose(localTransform) else (localTransform ?: parentTransform)
-                    parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutBoxes, mediaCache, eff, slideBg, sb)
-                }
+                "sp" -> parseShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutInfo, presDefaultStyles, mediaCache, composedTransform, slideBg, sb)
+                "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, layoutInfo.placeholders, mediaCache, composedTransform, sb)
+                "graphicFrame" -> parseTableFrame(p, slideWIn, slideHIn, theme, layoutInfo.txStyles.other, presDefaultStyles, composedTransform, sb)
+                "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutInfo, presDefaultStyles, mediaCache, composedTransform, slideBg, sb)
             }
         }
     }
 
     private fun parseShape(
         p: XmlPullParser,
+        slidePath: String,
+        slideRels: Map<String, OoxmlRel>,
         slideWIn: Double,
         slideHIn: Double,
+        zip: ZipFile,
         theme: Map<String, String>,
-        layoutBoxes: Map<String, Box>,
+        layoutInfo: LayoutInfo,
+        presDefaultStyles: Map<Int, LevelStyle>,
+        mediaCache: MutableMap<String, String>,
         groupTransform: GroupTransform?,
         slideBg: String?,
         sb: StringBuilder,
     ) {
         val spDepth = p.depth
+        var hasPh = false
         var phType: String? = null
         var phIdx: String? = null
         var box: Box? = null
         var fillCol: String? = null
-        var vAnchor: String? = null
+        var fillImgUri: String? = null
+        var noFill = false
+        var styleFillCol: String? = null
+        var styleFontCol: String? = null
+        var bodyProps = BodyProps()
         val paragraphsHtml = StringBuilder()
 
         while (true) {
@@ -474,6 +643,7 @@ object PptxToHtml {
             if (ev != XmlPullParser.START_TAG) continue
             when (p.name) {
                 "ph" -> {
+                    hasPh = true
                     phType = attrAnyNs(p, "type") ?: phType
                     phIdx = attrAnyNs(p, "idx") ?: phIdx
                 }
@@ -485,26 +655,90 @@ object PptxToHtml {
                         if (sev != XmlPullParser.START_TAG) continue
                         when (p.name) {
                             "xfrm" -> box = readBox(p)
+                            "noFill" -> if (p.depth == prDepth + 1) noFill = true
                             "solidFill" -> if (p.depth == prDepth + 1) fillCol = readColorFromContainer(p, theme)
+                            "gradFill" -> if (p.depth == prDepth + 1 && fillCol == null) fillCol = readColorFromContainer(p, theme)
+                            "blipFill" -> if (p.depth == prDepth + 1) {
+                                val bfDepth = p.depth
+                                while (true) {
+                                    val bev = p.next()
+                                    if (bev == XmlPullParser.END_DOCUMENT || (bev == XmlPullParser.END_TAG && p.depth == bfDepth)) break
+                                    if (bev == XmlPullParser.START_TAG && p.name == "blip") {
+                                        val rId = relIdAttr(p, "embed") ?: attrAnyNs(p, "embed")
+                                        val rel = if (!rId.isNullOrEmpty()) slideRels[rId] else null
+                                        if (rel != null) {
+                                            val zp = OoxmlHelper.resolveZipPath(slidePath, rel.target)
+                                            fillImgUri = OoxmlHelper.getMediaDataUri(zip, zp, mediaCache) ?: fillImgUri
+                                        }
+                                    }
+                                }
+                            }
+                            else -> skipElement(p)
+                        }
+                    }
+                }
+                "style" -> {
+                    val stDepth = p.depth
+                    while (true) {
+                        val sev = p.next()
+                        if (sev == XmlPullParser.END_DOCUMENT || (sev == XmlPullParser.END_TAG && p.depth == stDepth)) break
+                        if (sev != XmlPullParser.START_TAG) continue
+                        when (p.name) {
+                            "fillRef" -> {
+                                val idx = attrAnyNs(p, "idx")?.toIntOrNull() ?: 0
+                                val c = readColorFromContainer(p, theme)
+                                if (idx > 0 && c != null) styleFillCol = c
+                            }
+                            "fontRef" -> {
+                                styleFontCol = readColorFromContainer(p, theme) ?: styleFontCol
+                            }
                             else -> skipElement(p)
                         }
                     }
                 }
                 "txBody" -> {
-                    val defaultTextHex = if (isDarkHexColor(fillCol ?: slideBg)) "f8fafc" else "0f172a"
-                    val anchor = parseTxBody(p, phType, slideWIn, theme, defaultTextHex, paragraphsHtml)
-                    if (anchor != null) vAnchor = anchor
+                    val effPhType = if (hasPh) (phType ?: "body") else null
+                    val inheritedPh = phIdx?.let { layoutInfo.placeholders["idx:$it"] }
+                        ?: effPhType?.let { layoutInfo.placeholders["type:$it"] }
+                    val masterLevelMap = when (effPhType) {
+                        "title", "ctrTitle" -> layoutInfo.txStyles.title
+                        "body", "obj", "subTitle" -> layoutInfo.txStyles.body
+                        else -> layoutInfo.txStyles.other
+                    }
+                    val inheritedStyles = mergeLevelMaps(
+                        mergeLevelMaps(presDefaultStyles, masterLevelMap),
+                        inheritedPh?.listStyles ?: emptyMap(),
+                    )
+                    val effectiveFill = if (noFill) null else (fillCol ?: styleFillCol)
+                    val bgForContrast = effectiveFill ?: slideBg
+                    val defaultTextHex = styleFontCol
+                        ?: if (isDarkHexColor(bgForContrast)) "f8fafc" else (theme["tx1"] ?: "0f172a")
+                    bodyProps = parseTxBody(
+                        p = p,
+                        phType = effPhType,
+                        slideWIn = slideWIn,
+                        theme = theme,
+                        inheritedStyles = inheritedStyles,
+                        defaultTextHex = defaultTextHex,
+                        out = paragraphsHtml,
+                    )
                 }
             }
         }
 
-        if (paragraphsHtml.isEmpty() && fillCol.isNullOrEmpty()) return
-        val inheritedBox = phIdx?.let { layoutBoxes["idx:$it"] } ?: phType?.let { layoutBoxes["type:$it"] }
-        val rawBox = box ?: inheritedBox ?: when (phType) {
-            "title", "ctrTitle" -> Box(0.5, 0.35, slideWIn - 1.0, slideHIn * 0.18)
+        val effectiveFill = if (noFill) null else (fillCol ?: styleFillCol)
+        val effectiveImg = if (noFill) null else fillImgUri
+        if (paragraphsHtml.isEmpty() && effectiveFill.isNullOrEmpty() && effectiveImg.isNullOrEmpty()) return
+
+        val effPhType = if (hasPh) (phType ?: "body") else null
+        val inheritedPh = phIdx?.let { layoutInfo.placeholders["idx:$it"] }
+            ?: effPhType?.let { layoutInfo.placeholders["type:$it"] }
+        if (box == null && inheritedPh?.box == null && !hasPh && paragraphsHtml.isEmpty()) return
+        val rawBox = box ?: inheritedPh?.box ?: when (effPhType) {
+            "title", "ctrTitle" -> Box(0.5, 0.35, slideWIn - 1.0, slideHIn * 0.16)
             "subTitle" -> Box(0.8, slideHIn * 0.32, slideWIn - 1.6, slideHIn * 0.18)
-            "ftr", "dt", "sldNum" -> Box(0.5, slideHIn - 0.55, slideWIn - 1.0, 0.4)
-            else -> Box(0.5, slideHIn * 0.24, slideWIn - 1.0, slideHIn * 0.65)
+            "ftr", "dt", "sldNum" -> Box(0.5, slideHIn - 0.52, slideWIn - 1.0, 0.42)
+            else -> Box(0.5, slideHIn * 0.22, slideWIn - 1.0, slideHIn * 0.66)
         }
         val b = groupTransform?.map(rawBox) ?: rawBox
         val leftPct = (b.xIn / slideWIn) * 100.0
@@ -512,22 +746,69 @@ object PptxToHtml {
         val wPct = (b.wIn / slideWIn).coerceAtLeast(0.02) * 100.0
         val hPct = (b.hIn / slideHIn).coerceAtLeast(0.02) * 100.0
 
+        val effAnchor = bodyProps.anchor ?: inheritedPh?.anchor
+            ?: if (effPhType == "title" || effPhType == "ctrTitle") "ctr" else "t"
+        val anchorClass = when (effAnchor) {
+            "ctr" -> " sp-ctr"
+            "b" -> " sp-bot"
+            else -> ""
+        }
         val spClass = when {
-            fillCol.isNullOrEmpty() -> "sp"
-            isDarkHexColor(fillCol) -> "sp sp-dark-fill"
-            isSaturatedAccentHex(fillCol) -> "sp sp-accent-fill"
-            else -> "sp sp-light-fill"
+            effectiveFill.isNullOrEmpty() -> "sp$anchorClass"
+            isDarkHexColor(effectiveFill) -> "sp sp-dark-fill$anchorClass"
+            isSaturatedAccentHex(effectiveFill) -> "sp sp-accent-fill$anchorClass"
+            else -> "sp sp-light-fill$anchorClass"
         }
-        sb.append("<div class=\"").append(spClass).append("\" style=\"left:").append(fmt(leftPct)).append("%;top:").append(fmt(topPct))
-            .append("%;width:").append(fmt(wPct)).append("%;height:").append(fmt(hPct)).append("%;")
-        val effAnchor = vAnchor ?: if (phType == "title" || phType == "ctrTitle") "ctr" else "t"
-        when (effAnchor) {
-            "ctr" -> sb.append("justify-content:center;")
-            "b" -> sb.append("justify-content:flex-end;")
-        }
-        if (!fillCol.isNullOrEmpty()) sb.append("background:#").append(fillCol).append(";border-radius:4px;")
+
+        // Convert bodyPr insets (PowerPoint defaults: 0.1in H, 0.05in V) to cqw proportional to slide width
+        val padT = (((bodyProps.tInsIn ?: 0.04) / slideWIn) * 100.0).coerceIn(0.0, 3.0)
+        val padR = (((bodyProps.rInsIn ?: 0.08) / slideWIn) * 100.0).coerceIn(0.0, 4.0)
+        val padB = (((bodyProps.bInsIn ?: 0.04) / slideWIn) * 100.0).coerceIn(0.0, 3.0)
+        val padL = (((bodyProps.lInsIn ?: 0.08) / slideWIn) * 100.0).coerceIn(0.0, 4.0)
+
+        sb.append("<div class=\"").append(spClass).append("\" style=\"left:").append(fmt(leftPct))
+            .append("%;top:").append(fmt(topPct)).append("%;width:").append(fmt(wPct))
+            .append("%;height:").append(fmt(hPct)).append("%;padding:")
+            .append(fmt(padT)).append("cqw ").append(fmt(padR)).append("cqw ")
+            .append(fmt(padB)).append("cqw ").append(fmt(padL)).append("cqw;")
+        if (!effectiveFill.isNullOrEmpty()) sb.append("background:#").append(effectiveFill).append(";border-radius:4px;")
+        else if (!effectiveImg.isNullOrEmpty()) sb.append("border-radius:4px;")
         if (abs(b.rotDeg) > 0.5) sb.append("transform:rotate(").append(fmt(b.rotDeg)).append("deg);")
-        sb.append("\">").append(paragraphsHtml).append("</div>")
+        sb.append("\">")
+        if (!effectiveImg.isNullOrEmpty()) {
+            sb.append("<img loading=\"lazy\" decoding=\"async\" src=\"").append(effectiveImg)
+                .append("\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;\"/>")
+        }
+        if (paragraphsHtml.isNotEmpty()) {
+            sb.append("<div class=\"sp-content\" style=\"position:relative;z-index:1;\">").append(paragraphsHtml).append("</div>")
+        }
+        sb.append("</div>")
+    }
+
+    private fun parseBodyPr(p: XmlPullParser): BodyProps {
+        val bpDepth = p.depth
+        val anchor = attrAnyNs(p, "anchor")
+        val lIns = finiteDouble(attrAnyNs(p, "lIns"))?.let { it / EMU_PER_INCH }
+        val rIns = finiteDouble(attrAnyNs(p, "rIns"))?.let { it / EMU_PER_INCH }
+        val tIns = finiteDouble(attrAnyNs(p, "tIns"))?.let { it / EMU_PER_INCH }
+        val bIns = finiteDouble(attrAnyNs(p, "bIns"))?.let { it / EMU_PER_INCH }
+        val noWrap = attrAnyNs(p, "wrap") == "none"
+        var fontScale = 1.0
+        var lnSpcReduction = 0.0
+        while (true) {
+            val ev = p.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == bpDepth)) break
+            if (ev != XmlPullParser.START_TAG) continue
+            if (p.name == "normAutofit") {
+                finiteDouble(attrAnyNs(p, "fontScale"))?.let { fs ->
+                    fontScale = (fs / 100000.0).coerceIn(0.35, 1.0)
+                }
+                finiteDouble(attrAnyNs(p, "lnSpcReduction"))?.let { lr ->
+                    lnSpcReduction = (lr / 100000.0).coerceIn(0.0, 0.5)
+                }
+            }
+        }
+        return BodyProps(anchor, lIns, rIns, tIns, bIns, fontScale, lnSpcReduction, noWrap)
     }
 
     private fun parseTxBody(
@@ -535,73 +816,127 @@ object PptxToHtml {
         phType: String?,
         slideWIn: Double,
         theme: Map<String, String>,
+        inheritedStyles: Map<Int, LevelStyle>,
         defaultTextHex: String,
         out: StringBuilder,
-    ): String? {
+    ): BodyProps {
         val tbDepth = p.depth
-        val defaultPt = when (phType) {
-            "ctrTitle" -> 36.0
+        var bodyProps = BodyProps()
+        var effectiveStyles = inheritedStyles
+        val fallbackPtBase = when (phType) {
+            "ctrTitle" -> 38.0
             "title" -> 28.0
             "subTitle" -> 20.0
             "ftr", "dt", "sldNum" -> 11.0
             else -> 18.0
         }
-        val defaultCqw = ((defaultPt / (slideWIn * 72.0)) * 100.0).coerceIn(1.1, 8.5)
-        var bodyAnchor: String? = null
         var autoNumIdx = 0
+        var paraCount = 0
+
         while (true) {
             val ev = p.next()
             if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == tbDepth)) break
             if (ev != XmlPullParser.START_TAG) continue
-            if (p.name == "bodyPr") {
-                bodyAnchor = attrAnyNs(p, "anchor") ?: bodyAnchor
-                continue
+            when (p.name) {
+                "bodyPr" -> {
+                    bodyProps = parseBodyPr(p)
+                    continue
+                }
+                "lstStyle" -> {
+                    val shapeStyles = parseListStyle(p, theme)
+                    effectiveStyles = mergeLevelMaps(effectiveStyles, shapeStyles)
+                    continue
+                }
             }
             if (p.name != "p") continue
 
             val pDepth = p.depth
-            var align = if (phType == "ctrTitle" || phType == "subTitle") "center" else "left"
-            var noBullet = phType == "title" || phType == "ctrTitle" || phType == "subTitle"
-            var buChar: String? = null
-            var hasAutoNum = false
+            var lvl = 0
+            var explicitAlign: String? = null
+            var explicitMarLIn: Double? = null
+            var explicitNoBullet: Boolean? = null
+            var explicitBuChar: String? = null
+            var explicitAutoNum = false
+            var pDefSz: Double? = null
+            var pDefBold: Boolean? = null
+            var pDefItalic: Boolean? = null
+            var pDefCol: String? = null
+            var spcBefPt: Double? = null
+            var spcAftPt: Double? = null
+            var lnSpcFactor: Double? = null
             val runs = StringBuilder()
+
+            // Helper to resolve inherited level style lazily once lvl is known
+            fun resolveLevel(): LevelStyle {
+                val defLvl = effectiveStyles[-1]
+                val curLvl = effectiveStyles[lvl] ?: effectiveStyles[0]
+                return (curLvl ?: LevelStyle()).mergeOver(defLvl)
+            }
 
             while (true) {
                 val pev = p.next()
                 if (pev == XmlPullParser.END_DOCUMENT || (pev == XmlPullParser.END_TAG && p.depth == pDepth)) break
                 if (pev != XmlPullParser.START_TAG) continue
                 when (p.name) {
+                    "Fallback" -> skipElement(p)
                     "pPr" -> {
-                        align = OoxmlHelper.mapAlignment(attrAnyNs(p, "algn")) ?: align
+                        lvl = (attrAnyNs(p, "lvl")?.toIntOrNull() ?: 0).coerceIn(0, 8)
+                        explicitAlign = OoxmlHelper.mapAlignment(attrAnyNs(p, "algn")) ?: explicitAlign
+                        finiteDouble(attrAnyNs(p, "marL"))?.let { explicitMarLIn = it / EMU_PER_INCH }
                         val prDepth = p.depth
                         while (true) {
                             val bev = p.next()
                             if (bev == XmlPullParser.END_DOCUMENT || (bev == XmlPullParser.END_TAG && p.depth == prDepth)) break
                             if (bev != XmlPullParser.START_TAG) continue
                             when (p.name) {
-                                "buNone" -> noBullet = true
+                                "buNone" -> explicitNoBullet = true
                                 "buChar" -> {
-                                    noBullet = false
-                                    buChar = attrAnyNs(p, "char")
+                                    explicitNoBullet = false
+                                    explicitBuChar = attrAnyNs(p, "char")
                                 }
                                 "buAutoNum" -> {
-                                    noBullet = false
-                                    hasAutoNum = true
+                                    explicitNoBullet = false
+                                    explicitAutoNum = true
                                     attrAnyNs(p, "startAt")?.toIntOrNull()?.let { start ->
                                         if (autoNumIdx == 0) autoNumIdx = start - 1
+                                    }
+                                }
+                                "spcBef" -> spcBefPt = readSpacingPts(p)
+                                "spcAft" -> spcAftPt = readSpacingPts(p)
+                                "lnSpc" -> lnSpcFactor = readLineSpacingFactor(p)
+                                "defRPr" -> {
+                                    finiteDouble(attrAnyNs(p, "sz"))?.let { pDefSz = it / 100.0 }
+                                    when (attrAnyNs(p, "b")) {
+                                        "1", "true" -> pDefBold = true
+                                        "0", "false" -> pDefBold = false
+                                    }
+                                    when (attrAnyNs(p, "i")) {
+                                        "1", "true" -> pDefItalic = true
+                                        "0", "false" -> pDefItalic = false
+                                    }
+                                    val rprDepth = p.depth
+                                    while (true) {
+                                        val cev = p.next()
+                                        if (cev == XmlPullParser.END_DOCUMENT || (cev == XmlPullParser.END_TAG && p.depth == rprDepth)) break
+                                        if (cev == XmlPullParser.START_TAG && p.depth == rprDepth + 1 && p.name == "solidFill") {
+                                            pDefCol = readColorFromContainer(p, theme) ?: pDefCol
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                     "r", "fld" -> {
+                        val lvlStyle = resolveLevel()
+                        val lvlFallbackPt = (fallbackPtBase - lvl * 2.0).coerceAtLeast(10.0)
                         val rDepth = p.depth
-                        var sz = defaultPt
-                        var bold = phType == "title" || phType == "ctrTitle"
-                        var italic = false
+                        var sz = pDefSz ?: lvlStyle.fontSizePt ?: lvlFallbackPt
+                        var bold = pDefBold ?: lvlStyle.bold ?: (phType == "title" || phType == "ctrTitle")
+                        var italic = pDefItalic ?: lvlStyle.italic ?: false
                         var underline = false
                         var strike = false
-                        var col: String? = null
+                        var baseline = 0
+                        var col: String? = pDefCol ?: lvlStyle.colorHex
                         var txt = ""
                         while (true) {
                             val rev = p.next()
@@ -609,7 +944,7 @@ object PptxToHtml {
                             if (rev != XmlPullParser.START_TAG) continue
                             when (p.name) {
                                 "rPr" -> {
-                                    attrAnyNs(p, "sz")?.toDoubleOrNull()?.let { rawSz ->
+                                    finiteDouble(attrAnyNs(p, "sz"))?.let { rawSz ->
                                         sz = rawSz / 100.0
                                     }
                                     when (attrAnyNs(p, "b")) {
@@ -626,6 +961,9 @@ object PptxToHtml {
                                     attrAnyNs(p, "strike")?.let { sVal ->
                                         strike = sVal != "noStrike"
                                     }
+                                    attrAnyNs(p, "baseline")?.toIntOrNull()?.let { bVal ->
+                                        baseline = bVal
+                                    }
                                     val rprDepth = p.depth
                                     while (true) {
                                         val cev = p.next()
@@ -641,15 +979,26 @@ object PptxToHtml {
                         if (txt.isNotEmpty()) {
                             val effCol = col ?: defaultTextHex
                             val isAccent = isSaturatedAccentHex(effCol)
-                            val runClass = when {
-                                isAccent -> " class=\"c-accent\""
-                                isDarkHexColor(effCol) -> " class=\"t-dark\""
+                            val baseClass = when {
+                                isAccent -> "c-accent"
+                                isDarkHexColor(effCol) -> "t-dark"
                                 else -> ""
                             }
+                            val scriptClass = when {
+                                baseline >= 10000 -> "sp-sup"
+                                baseline <= -10000 -> "sp-sub"
+                                else -> ""
+                            }
+                            val cls = listOf(baseClass, scriptClass).filter { it.isNotEmpty() }.joinToString(" ")
                             val darkVar = if (isAccent) "--dc:#${brightenAccentForDark(effCol)};" else ""
-                            val cqw = ((sz.coerceAtLeast(8.0) / (slideWIn * 72.0)) * 100.0).coerceIn(1.15, 11.0)
-                            runs.append("<span").append(runClass).append(" style=\"font-size:").append(fmt(cqw)).append("cqw;line-height:1.18;color:#")
-                                .append(effCol).append(';').append(darkVar)
+                            val scriptMul = if (scriptClass.isNotEmpty()) 0.68 else 1.0
+                            val scaledPt = (sz * bodyProps.fontScale * scriptMul).coerceIn(4.0, 144.0)
+                            val cqw = ((scaledPt / (slideWIn * 72.0)) * 100.0).coerceIn(0.35, 18.0)
+                            val cqwStr = fmt(cqw)
+                            runs.append("<span")
+                            if (cls.isNotEmpty()) runs.append(" class=\"").append(cls).append('"')
+                            runs.append(" style=\"font-size:").append(cqwStr).append("vw;font-size:").append(cqwStr)
+                                .append("cqw;color:#").append(effCol).append(';').append(darkVar)
                             if (bold) runs.append("font-weight:700;")
                             if (italic) runs.append("font-style:italic;")
                             if (underline && strike) runs.append("text-decoration:underline line-through;")
@@ -658,27 +1007,114 @@ object PptxToHtml {
                             runs.append("\">").append(htmlEscape(txt)).append("</span>")
                         }
                     }
+                    "oMath", "oMathPara", "m" -> {
+                        val mathTxt = collectMathText(p)
+                        if (mathTxt.isNotEmpty()) {
+                            val lvlStyle = resolveLevel()
+                            val sz = (pDefSz ?: lvlStyle.fontSizePt ?: fallbackPtBase) * bodyProps.fontScale
+                            val cqw = fmt(((sz.coerceIn(6.0, 96.0) / (slideWIn * 72.0)) * 100.0).coerceIn(0.55, 14.0))
+                            val effCol = pDefCol ?: lvlStyle.colorHex ?: defaultTextHex
+                            val mClass = if (isDarkHexColor(effCol)) " class=\"t-dark\"" else ""
+                            runs.append("<span").append(mClass)
+                                .append(" style=\"font-style:italic;font-family:serif;font-size:").append(cqw)
+                                .append("vw;font-size:").append(cqw).append("cqw;color:#").append(effCol).append(";\">")
+                                .append(htmlEscape(mathTxt)).append("</span>")
+                        }
+                    }
                     "br" -> runs.append("<br/>")
                     "tab" -> runs.append("&emsp;")
                 }
             }
+
+            val lvlStyle = resolveLevel()
+            val hasAutoNum = explicitAutoNum || (explicitNoBullet != true && lvlStyle.buAutoNum == true)
             if (!hasAutoNum) autoNumIdx = 0
+
+            val pScaledPt = ((pDefSz ?: lvlStyle.fontSizePt ?: (fallbackPtBase - lvl * 2.0).coerceAtLeast(10.0)) * bodyProps.fontScale)
+                .coerceIn(5.0, 144.0)
+            val pCqwStr = fmt(((pScaledPt / (slideWIn * 72.0)) * 100.0).coerceIn(0.45, 18.0))
+            val pColor = pDefCol ?: lvlStyle.colorHex ?: defaultTextHex
+            val pClass = if (isDarkHexColor(pColor)) "sp-p t-dark" else "sp-p"
+
             if (runs.isNotEmpty()) {
-                val safeBu = buChar
+                val align = explicitAlign ?: lvlStyle.align ?: if (phType == "ctrTitle" || phType == "subTitle") "center" else "left"
+                val defaultNoBullet = phType == null || phType == "title" || phType == "ctrTitle" || phType == "subTitle" || phType == "ftr" || phType == "dt" || phType == "sldNum"
+                val noBullet = explicitNoBullet ?: lvlStyle.buNone ?: defaultNoBullet
+                val safeBu = explicitBuChar ?: lvlStyle.buChar
                 val prefix = when {
                     noBullet -> ""
                     hasAutoNum -> "${++autoNumIdx}. "
                     !safeBu.isNullOrEmpty() -> "${htmlEscape(safeBu)} "
+                    phType == "body" || phType == "obj" -> "• "
                     else -> ""
                 }
-                val pClass = if (isDarkHexColor(defaultTextHex)) "sp-p t-dark" else "sp-p"
+                val effMarLIn = explicitMarLIn ?: lvlStyle.marLIn ?: (if (lvl > 0) lvl * 0.28 else 0.0)
+                val padLeftCqw = ((effMarLIn / slideWIn) * 100.0).coerceIn(0.0, 28.0)
+                val baseLineH = ((lnSpcFactor ?: 1.16) - bodyProps.lnSpcReduction).coerceIn(0.95, 2.2)
+
                 out.append("<div class=\"").append(pClass).append("\" style=\"text-align:").append(align)
-                    .append(";color:#").append(defaultTextHex)
-                    .append(";font-size:").append(fmt(defaultCqw)).append("cqw;\">")
-                    .append(prefix).append(runs).append("</div>")
+                    .append(";color:#").append(pColor)
+                    .append(";font-size:").append(pCqwStr).append("vw;font-size:").append(pCqwStr).append("cqw;")
+                    .append("line-height:").append(fmt(baseLineH)).append(';')
+                if (padLeftCqw > 0.15) out.append("padding-left:").append(fmt(padLeftCqw)).append("cqw;")
+                if (spcBefPt != null && paraCount > 0) {
+                    val mt = ((spcBefPt / (slideWIn * 72.0)) * 100.0).coerceIn(0.0, 5.0)
+                    out.append("margin-top:").append(fmt(mt)).append("cqw;")
+                }
+                if (spcAftPt != null) {
+                    val mb = ((spcAftPt / (slideWIn * 72.0)) * 100.0).coerceIn(0.0, 5.0)
+                    out.append("margin-bottom:").append(fmt(mb)).append("cqw;")
+                }
+                if (bodyProps.noWrap) out.append("white-space:nowrap;")
+                out.append("\">").append(prefix).append(runs).append("</div>")
+                paraCount++
+            } else if (paraCount > 0) {
+                // Preserve intentional blank paragraph spacing inside multi-paragraph boxes
+                out.append("<div class=\"sp-p sp-blank\" style=\"font-size:").append(pCqwStr)
+                    .append("vw;font-size:").append(pCqwStr).append("cqw;\">&nbsp;</div>")
+                paraCount++
             }
         }
-        return bodyAnchor
+        return bodyProps
+    }
+
+    private fun readSpacingPts(p: XmlPullParser): Double? {
+        val depth = p.depth
+        var pts: Double? = null
+        while (true) {
+            val ev = p.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == depth)) break
+            if (ev == XmlPullParser.START_TAG && p.name == "spcPts") {
+                finiteDouble(attrAnyNs(p, "val"))?.let { pts = it / 100.0 }
+            }
+        }
+        return pts
+    }
+
+    private fun readLineSpacingFactor(p: XmlPullParser): Double? {
+        val depth = p.depth
+        var factor: Double? = null
+        while (true) {
+            val ev = p.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == depth)) break
+            if (ev == XmlPullParser.START_TAG && p.name == "spcPct") {
+                finiteDouble(attrAnyNs(p, "val"))?.let { factor = (it / 100000.0) * 1.15 }
+            }
+        }
+        return factor
+    }
+
+    private fun collectMathText(p: XmlPullParser): String {
+        val depth = p.depth
+        val sb = StringBuilder()
+        while (true) {
+            val ev = p.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == depth)) break
+            if (ev == XmlPullParser.START_TAG && p.name == "t") {
+                sb.append(safeNextText(p))
+            }
+        }
+        return sb.toString().trim()
     }
 
     private fun parsePic(
@@ -688,7 +1124,7 @@ object PptxToHtml {
         slideWIn: Double,
         slideHIn: Double,
         zip: ZipFile,
-        layoutBoxes: Map<String, Box>,
+        placeholders: Map<String, PlaceholderInfo>,
         mediaCache: MutableMap<String, String>,
         groupTransform: GroupTransform?,
         sb: StringBuilder,
@@ -711,7 +1147,7 @@ object PptxToHtml {
                 "xfrm" -> box = readBox(p)
             }
         }
-        val inheritedBox = phIdx?.let { layoutBoxes["idx:$it"] } ?: phType?.let { layoutBoxes["type:$it"] }
+        val inheritedBox = phIdx?.let { placeholders["idx:$it"]?.box } ?: phType?.let { placeholders["type:$it"]?.box }
         val rawBox = box ?: inheritedBox ?: return
         val b = groupTransform?.map(rawBox) ?: rawBox
         val rel = rels[rId] ?: return
@@ -723,22 +1159,28 @@ object PptxToHtml {
         val hPct = (b.hIn / slideHIn).coerceAtLeast(0.01) * 100.0
         sb.append("<img loading=\"lazy\" decoding=\"async\" src=\"").append(uri).append("\" style=\"position:absolute;left:")
             .append(fmt(leftPct)).append("%;top:").append(fmt(topPct)).append("%;width:")
-            .append(fmt(wPct)).append("%;height:").append(fmt(hPct)).append("%;object-fit:").append(if (box != null) "fill;" else "contain;")
+            .append(fmt(wPct)).append("%;height:").append(fmt(hPct)).append("%;object-fit:")
+            .append(if (box != null) "fill;" else "contain;")
         if (abs(b.rotDeg) > 0.5) sb.append("transform:rotate(").append(fmt(b.rotDeg)).append("deg);")
         sb.append("\"/>")
     }
+
+    private data class TableCell(val html: String, val fillHex: String?, val colSpan: Int = 1, val rowSpan: Int = 1, val skip: Boolean = false)
 
     private fun parseTableFrame(
         p: XmlPullParser,
         slideWIn: Double,
         slideHIn: Double,
         theme: Map<String, String>,
+        otherStyles: Map<Int, LevelStyle>,
+        presDefaultStyles: Map<Int, LevelStyle>,
         groupTransform: GroupTransform?,
         sb: StringBuilder,
     ) {
         val gfDepth = p.depth
         var box: Box? = null
-        val rows = ArrayList<List<String>>()
+        val rows = ArrayList<List<TableCell>>()
+        val tableStyles = mergeLevelMaps(presDefaultStyles, otherStyles)
         while (true) {
             val ev = p.next()
             if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == gfDepth)) break
@@ -747,21 +1189,46 @@ object PptxToHtml {
                 "xfrm" -> if (box == null) box = readBox(p)
                 "tr" -> {
                     val trDepth = p.depth
-                    val cells = ArrayList<String>()
+                    val cells = ArrayList<TableCell>()
                     while (true) {
                         val tev = p.next()
                         if (tev == XmlPullParser.END_DOCUMENT || (tev == XmlPullParser.END_TAG && p.depth == trDepth)) break
                         if (tev == XmlPullParser.START_TAG && p.name == "tc") {
+                            val gridSpan = (attrAnyNs(p, "gridSpan")?.toIntOrNull() ?: 1).coerceIn(1, 50)
+                            val rowSpan = (attrAnyNs(p, "rowSpan")?.toIntOrNull() ?: 1).coerceIn(1, 50)
+                            val hMerge = attrAnyNs(p, "hMerge")
+                            val vMerge = attrAnyNs(p, "vMerge")
+                            val isMergedCont = hMerge == "1" || hMerge.equals("true", ignoreCase = true) ||
+                                vMerge == "1" || vMerge.equals("true", ignoreCase = true)
                             val cellBuf = StringBuilder()
+                            var cellFill: String? = null
                             val tcDepth = p.depth
                             while (true) {
                                 val cev = p.next()
                                 if (cev == XmlPullParser.END_DOCUMENT || (cev == XmlPullParser.END_TAG && p.depth == tcDepth)) break
-                                if (cev == XmlPullParser.START_TAG && p.name == "txBody") {
-                                    parseTxBody(p, null, slideWIn, theme, "0f172a", cellBuf)
+                                if (cev != XmlPullParser.START_TAG) continue
+                                when (p.name) {
+                                    "txBody" -> {
+                                        if (!isMergedCont) {
+                                            val defCol = if (isDarkHexColor(cellFill)) "f8fafc" else (theme["tx1"] ?: "0f172a")
+                                            parseTxBody(p, null, slideWIn, theme, tableStyles, defCol, cellBuf)
+                                        } else {
+                                            skipElement(p)
+                                        }
+                                    }
+                                    "tcPr" -> {
+                                        val prDepth = p.depth
+                                        while (true) {
+                                            val pev = p.next()
+                                            if (pev == XmlPullParser.END_DOCUMENT || (pev == XmlPullParser.END_TAG && p.depth == prDepth)) break
+                                            if (pev == XmlPullParser.START_TAG && p.depth == prDepth + 1 && p.name == "solidFill") {
+                                                cellFill = readColorFromContainer(p, theme) ?: cellFill
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            cells.add(cellBuf.toString())
+                            cells.add(TableCell(cellBuf.toString(), cellFill, gridSpan, rowSpan, isMergedCont))
                         }
                     }
                     rows.add(cells)
@@ -780,8 +1247,28 @@ object PptxToHtml {
             .append(fmt(hPct)).append("%;overflow:hidden;\"><table class=\"ppt-table\">")
         for ((idx, row) in rows.withIndex()) {
             sb.append("<tr>")
-            val bg = if (idx == 0) " style=\"background:#e2e8f0;font-weight:700;\"" else ""
-            for (c in row) sb.append("<td").append(bg).append('>').append(c).append("</td>")
+            for (c in row) {
+                if (c.skip) continue
+                val tdClass = when {
+                    c.fillHex.isNullOrEmpty() -> if (idx == 0) "tc-light" else ""
+                    isDarkHexColor(c.fillHex) -> "tc-dark"
+                    isSaturatedAccentHex(c.fillHex) -> "tc-accent"
+                    else -> "tc-light"
+                }
+                sb.append("<td")
+                if (c.colSpan > 1) sb.append(" colspan=\"").append(c.colSpan).append('"')
+                if (c.rowSpan > 1) sb.append(" rowspan=\"").append(c.rowSpan).append('"')
+                if (tdClass.isNotEmpty()) sb.append(" class=\"").append(tdClass).append('"')
+                if (!c.fillHex.isNullOrEmpty()) {
+                    sb.append(" style=\"background:#").append(c.fillHex).append(';')
+                    if (isDarkHexColor(c.fillHex)) sb.append("color:#f8fafc;")
+                    if (idx == 0) sb.append("font-weight:700;")
+                    sb.append('"')
+                } else if (idx == 0) {
+                    sb.append(" style=\"background:#e2e8f0;font-weight:700;\"")
+                }
+                sb.append('>').append(c.html).append("</td>")
+            }
             sb.append("</tr>")
         }
         sb.append("</table></div>")
@@ -793,19 +1280,19 @@ object PptxToHtml {
         var y = 0.0
         var w = 0.0
         var h = 0.0
-        val rot = (attrAnyNs(p, "rot")?.toDoubleOrNull() ?: 0.0) / 60000.0
+        val rot = (finiteDouble(attrAnyNs(p, "rot")) ?: 0.0) / 60000.0
         while (true) {
             val ev = p.next()
             if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == xDepth)) break
             if (ev != XmlPullParser.START_TAG) continue
             when (p.name) {
                 "off" -> {
-                    x = (attrAnyNs(p, "x")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
-                    y = (attrAnyNs(p, "y")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
+                    x = (finiteDouble(attrAnyNs(p, "x")) ?: 0.0) / EMU_PER_INCH
+                    y = (finiteDouble(attrAnyNs(p, "y")) ?: 0.0) / EMU_PER_INCH
                 }
                 "ext" -> {
-                    w = (attrAnyNs(p, "cx")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
-                    h = (attrAnyNs(p, "cy")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
+                    w = (finiteDouble(attrAnyNs(p, "cx")) ?: 0.0) / EMU_PER_INCH
+                    h = (finiteDouble(attrAnyNs(p, "cy")) ?: 0.0) / EMU_PER_INCH
                 }
             }
         }
@@ -822,31 +1309,50 @@ object PptxToHtml {
             if (ev != XmlPullParser.START_TAG) continue
             when (p.name) {
                 "off" -> {
-                    x = (attrAnyNs(p, "x")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
-                    y = (attrAnyNs(p, "y")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
+                    x = (finiteDouble(attrAnyNs(p, "x")) ?: 0.0) / EMU_PER_INCH
+                    y = (finiteDouble(attrAnyNs(p, "y")) ?: 0.0) / EMU_PER_INCH
                 }
                 "ext" -> {
-                    w = (attrAnyNs(p, "cx")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
-                    h = (attrAnyNs(p, "cy")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
+                    w = (finiteDouble(attrAnyNs(p, "cx")) ?: 0.0) / EMU_PER_INCH
+                    h = (finiteDouble(attrAnyNs(p, "cy")) ?: 0.0) / EMU_PER_INCH
                 }
                 "chOff" -> {
-                    cx = (attrAnyNs(p, "x")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
-                    cy = (attrAnyNs(p, "y")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
+                    cx = (finiteDouble(attrAnyNs(p, "x")) ?: 0.0) / EMU_PER_INCH
+                    cy = (finiteDouble(attrAnyNs(p, "y")) ?: 0.0) / EMU_PER_INCH
                 }
                 "chExt" -> {
-                    cw = (attrAnyNs(p, "cx")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
-                    ch = (attrAnyNs(p, "cy")?.toDoubleOrNull() ?: 0.0) / EMU_PER_INCH
+                    cw = (finiteDouble(attrAnyNs(p, "cx")) ?: 0.0) / EMU_PER_INCH
+                    ch = (finiteDouble(attrAnyNs(p, "cy")) ?: 0.0) / EMU_PER_INCH
                 }
             }
         }
         return if (w > 0.01 && h > 0.01) GroupTransform(x, y, w, h, cx, cy, cw, ch) else null
     }
 
+    private fun readClrMapAttrs(p: XmlPullParser): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (k in listOf("bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink")) {
+            attrAnyNs(p, k)?.let { out[k] = it }
+        }
+        return out
+    }
+
+    private fun applyColorMap(baseTheme: Map<String, String>, clrMap: Map<String, String>): Map<String, String> {
+        if (clrMap.isEmpty()) return baseTheme
+        val mapped = HashMap(baseTheme)
+        for ((logical, target) in clrMap) {
+            baseTheme[target]?.let { mapped[logical] = it }
+        }
+        return mapped
+    }
+
     private fun loadThemeColors(zip: ZipFile, presRels: Map<String, OoxmlRel>): Map<String, String> {
         val colors = HashMap<String, String>().apply {
             put("dk1", "000000"); put("lt1", "FFFFFF"); put("dk2", "1F2937"); put("lt2", "F1F5F9")
             put("accent1", "2563EB"); put("accent2", "EA580C"); put("accent3", "64748B")
-            put("tx1", "000000"); put("bg1", "FFFFFF")
+            put("accent4", "D97706"); put("accent5", "0284C7"); put("accent6", "16A34A")
+            put("hlink", "1D4ED8"); put("folHlink", "7C3AED")
+            put("tx1", "000000"); put("bg1", "FFFFFF"); put("tx2", "1F2937"); put("bg2", "F1F5F9")
         }
         val rel = presRels.values.firstOrNull { it.type.contains("theme", ignoreCase = true) } ?: return colors
         val path = OoxmlHelper.resolveZipPath("ppt/presentation.xml", rel.target)
@@ -873,22 +1379,67 @@ object PptxToHtml {
         }
         colors["tx1"] = colors["dk1"] ?: "000000"
         colors["bg1"] = colors["lt1"] ?: "FFFFFF"
+        colors["tx2"] = colors["dk2"] ?: "1F2937"
+        colors["bg2"] = colors["lt2"] ?: "F1F5F9"
         return colors
     }
 
     private fun readColorFromContainer(p: XmlPullParser, theme: Map<String, String>): String? {
         val depth = p.depth
         var hex: String? = null
+        var tint: Double? = null
+        var shade: Double? = null
+        var lumMod: Double? = null
+        var lumOff: Double? = null
         while (true) {
             val ev = p.next()
             if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == depth)) break
             if (ev != XmlPullParser.START_TAG) continue
             when (p.name) {
-                "srgbClr" -> hex = attrAnyNs(p, "val")
-                "sysClr" -> hex = attrAnyNs(p, "lastClr")
-                "schemeClr" -> hex = theme[attrAnyNs(p, "val")]
+                "srgbClr" -> if (hex == null) hex = attrAnyNs(p, "val")
+                "sysClr" -> if (hex == null) hex = attrAnyNs(p, "lastClr")
+                "schemeClr" -> if (hex == null) hex = theme[attrAnyNs(p, "val")]
+                "tint" -> finiteDouble(attrAnyNs(p, "val"))?.let { tint = it / 100000.0 }
+                "shade" -> finiteDouble(attrAnyNs(p, "val"))?.let { shade = it / 100000.0 }
+                "lumMod" -> finiteDouble(attrAnyNs(p, "val"))?.let { lumMod = it / 100000.0 }
+                "lumOff" -> finiteDouble(attrAnyNs(p, "val"))?.let { lumOff = it / 100000.0 }
             }
         }
-        return OoxmlHelper.normalizeHex(hex)
+        val norm = OoxmlHelper.normalizeHex(hex) ?: return null
+        if (tint == null && shade == null && lumMod == null && lumOff == null) return norm
+        return applyColorTransforms(norm, tint, shade, lumMod, lumOff)
+    }
+
+    private fun applyColorTransforms(
+        hex: String,
+        tint: Double?,
+        shade: Double?,
+        lumMod: Double?,
+        lumOff: Double?,
+    ): String {
+        var r = hex.substring(0, 2).toInt(16) / 255.0
+        var g = hex.substring(2, 4).toInt(16) / 255.0
+        var b = hex.substring(4, 6).toInt(16) / 255.0
+        if (shade != null) {
+            val s = shade.coerceIn(0.0, 1.0)
+            r *= s; g *= s; b *= s
+        }
+        if (tint != null) {
+            val t = tint.coerceIn(0.0, 1.0)
+            r = r * t + (1.0 - t)
+            g = g * t + (1.0 - t)
+            b = b * t + (1.0 - t)
+        }
+        if (lumMod != null || lumOff != null) {
+            val m = (lumMod ?: 1.0).coerceIn(0.0, 2.0)
+            val o = (lumOff ?: 0.0).coerceIn(-1.0, 1.0)
+            r = (r * m + o).coerceIn(0.0, 1.0)
+            g = (g * m + o).coerceIn(0.0, 1.0)
+            b = (b * m + o).coerceIn(0.0, 1.0)
+        }
+        val ri = (r * 255.0).roundToInt().coerceIn(0, 255)
+        val gi = (g * 255.0).roundToInt().coerceIn(0, 255)
+        val bi = (b * 255.0).roundToInt().coerceIn(0, 255)
+        return String.format(java.util.Locale.ROOT, "%02X%02X%02X", ri, gi, bi)
     }
 }

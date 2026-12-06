@@ -1,6 +1,7 @@
 package com.rhreader.app
 
 import com.rhreader.app.converter.OoxmlHelper
+import com.rhreader.app.data.ReaderDatabase
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -25,6 +26,8 @@ class OoxmlHelperTest {
     assertEquals("ppt/media/image1.png", OoxmlHelper.resolveZipPath("ppt/slides/slide1.xml", "../media/image1.png"))
     assertEquals("word/media/pic.jpg", OoxmlHelper.resolveZipPath("word/document.xml", "media/pic.jpg"))
     assertEquals("ppt/slides/slide2.xml", OoxmlHelper.resolveZipPath("ppt/presentation.xml", "/ppt/slides/slide2.xml"))
+    assertEquals("ppt/media/image2.png", OoxmlHelper.resolveZipPath("ppt/slides/slide1.xml", "/ppt/slides/../media/image2.png"))
+    assertEquals("word/media/pic2.jpg", OoxmlHelper.resolveZipPath("word/document.xml", "\\word\\media\\pic2.jpg"))
   }
 
   @Test
@@ -44,5 +47,14 @@ class OoxmlHelperTest {
     assertEquals("1D4ED8", OoxmlHelper.normalizeHex("#1D4ED8"))
     assertNull(OoxmlHelper.normalizeHex("theme1"))
     assertNull(OoxmlHelper.normalizeHex("auto"))
+  }
+
+  @Test
+  fun bookmarkCsvSerializationDeduplicatesSortsAndIgnoresInvalidValues() {
+    val csv = ReaderDatabase.serializeBookmarks(listOf(42, 5, -1, 5, 18, 0))
+    assertEquals("0,5,18,42", csv)
+    assertEquals(listOf(0, 5, 18, 42), ReaderDatabase.parseBookmarks("42, 5, bad, -3, 0, 18, 5"))
+    assertEquals(emptyList<Int>(), ReaderDatabase.parseBookmarks(""))
+    assertEquals(emptyList<Int>(), ReaderDatabase.parseBookmarks(null))
   }
 }

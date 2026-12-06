@@ -25,10 +25,12 @@ data class SavedDocumentState(
     /** null = automatically follow default mode; true/false = manual override. */
     val themeOverride: Boolean? = null,
     val pinned: Boolean = false,
+    /** Sorted distinct 0-based bookmarked page indices for this document. */
+    val bookmarks: List<Int> = emptyList(),
 )
 
 /**
- * Process-wide singleton persisting reading position, zoom, pins, and recents in WAL-enabled SQLite.
+ * Process-wide singleton persisting reading position, zoom, pins, bookmarks, and recents in WAL-enabled SQLite.
  * All async operations execute strictly FIFO on a single background thread so exiting a document
  * always commits before Home queries recents.
  */
@@ -64,7 +66,8 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
                 single_page INTEGER NOT NULL DEFAULT 0,
                 last_opened_ms INTEGER NOT NULL DEFAULT 0,
                 theme_override INTEGER NOT NULL DEFAULT -1,
-                pinned INTEGER NOT NULL DEFAULT 0
+                pinned INTEGER NOT NULL DEFAULT 0,
+                bookmarks_csv TEXT NOT NULL DEFAULT ''
             )
             """.trimIndent(),
         )
@@ -88,6 +91,11 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS idx_document_last_opened ON document_state(pinned DESC, last_opened_ms DESC)",
                 )
+            }
+        }
+        if (oldVersion < 4) {
+            runCatching {
+                db.execSQL("ALTER TABLE document_state ADD COLUMN bookmarks_csv TEXT NOT NULL DEFAULT ''")
             }
         }
     }
@@ -176,7 +184,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         readableDatabase.rawQuery(
             """
             SELECT uri_key, display_name, extension, page_index, total_pages,
-                   scroll_y, zoom, dark_mode, single_page, last_opened_ms, theme_override, pinned
+                   scroll_y, zoom, dark_mode, single_page, last_opened_ms, theme_override, pinned, bookmarks_csv
             FROM document_state WHERE uri_key = ? LIMIT 1
             """.trimIndent(),
             arrayOf(uriKey),
@@ -192,7 +200,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             false -> 0
             true -> 1
         }
-        val cv = ContentValues(12).apply {
+        val cv = ContentValues(13).apply {
             put("uri_key", state.uriKey)
             put("display_name", state.displayName)
             put("extension", state.extension)
@@ -205,6 +213,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             put("last_opened_ms", state.lastOpenedMs)
             put("theme_override", overrideInt)
             put("pinned", if (state.pinned) 1 else 0)
+            put("bookmarks_csv", serializeBookmarks(state.bookmarks))
         }
         writableDatabase.insertWithOnConflict(
             "document_state",
@@ -219,7 +228,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         readableDatabase.rawQuery(
             """
             SELECT uri_key, display_name, extension, page_index, total_pages,
-                   scroll_y, zoom, dark_mode, single_page, last_opened_ms, theme_override, pinned
+                   scroll_y, zoom, dark_mode, single_page, last_opened_ms, theme_override, pinned, bookmarks_csv
             FROM document_state
             ORDER BY pinned DESC, last_opened_ms DESC
             LIMIT ?
@@ -260,12 +269,13 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             lastOpenedMs = c.getLong(9),
             themeOverride = themeOverride,
             pinned = c.getInt(11) != 0,
+            bookmarks = parseBookmarks(c.getString(12)),
         )
     }
 
     companion object {
         private const val DB_NAME = "rh_reader.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         @Volatile
         private var instance: ReaderDatabase? = null
@@ -274,5 +284,23 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             instance ?: synchronized(this) {
                 instance ?: ReaderDatabase(context.applicationContext).also { instance = it }
             }
+
+        internal fun serializeBookmarks(pages: List<Int>): String =
+            pages.asSequence()
+                .filter { it >= 0 }
+                .distinct()
+                .sorted()
+                .take(64)
+                .joinToString(",")
+
+        internal fun parseBookmarks(csv: String?): List<Int> {
+            if (csv.isNullOrBlank()) return emptyList()
+            val out = ArrayList<Int>()
+            for (part in csv.split(',')) {
+                val n = part.trim().toIntOrNull()
+                if (n != null && n >= 0) out.add(n)
+            }
+            return out.distinct().sorted()
+        }
     }
 }

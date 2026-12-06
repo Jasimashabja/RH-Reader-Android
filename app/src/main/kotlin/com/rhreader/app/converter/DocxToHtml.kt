@@ -87,40 +87,7 @@ object DocxToHtml {
             }
             closeListsDownTo(0)
 
-            val css = """
-                * { box-sizing: border-box; }
-                html, body {
-                  margin: 0;
-                  max-width: 720px;
-                  margin: 0 auto;
-                  padding: 16px 18px 64px 18px;
-                  color: #181a1f;
-                  background: #fafbfd;
-                  font-family: -apple-system, Roboto, "Segoe UI", sans-serif;
-                  font-size: 15.5px;
-                  line-height: 1.5;
-                  overflow-wrap: break-word;
-                  word-wrap: break-word;
-                }
-                p { margin: 0 0 8px 0; }
-                h1, h2, h3, h4, h5, h6 { color: #0f172a; line-height: 1.26; margin: 16px 0 6px 0; }
-                h1 { font-size: 23px; font-weight: 700; color: #1e3a5f; }
-                h2 { font-size: 19px; font-weight: 700; color: #1e3a5f; }
-                h3 { font-size: 16.5px; font-weight: 700; color: #2b4c7e; }
-                h4 { font-size: 15.5px; font-weight: 600; color: #334155; }
-                p.doc-title { font-size: 26px; font-weight: 700; color: #0f172a; margin-bottom: 4px; line-height: 1.2; }
-                p.doc-subtitle { font-size: 16px; color: #475569; margin-bottom: 14px; }
-                p.doc-quote { border-left: 3px solid #8F0B2F; padding: 6px 12px; margin: 8px 0; color: #475569; background: #f8fafc; font-style: italic; }
-                ul, ol { margin: 4px 0 8px 0; padding-left: 22px; }
-                li { margin: 3px 0; }
-                .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 12px 0; }
-                table { border-collapse: collapse; width: 100%; font-size: 14px; }
-                td, th { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; }
-                th { font-weight: 700; background: #f1f5f9; }
-                img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 3px; }
-                a { color: #1d4ed8; text-decoration: underline; }
-                .page-break { border-top: 1px dashed #cbd5e1; margin: 18px 0; height: 0; }
-            """.trimIndent()
+            val css = "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; color: #181a1f; background: #ffffff; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.5; overflow-wrap: break-word; word-wrap: break-word; } p { margin: 0 0 8px 0; } h1, h2, h3, h4, h5, h6 { color: #0f172a; line-height: 1.26; margin: 16px 0 6px 0; } h1 { font-size: 23px; font-weight: 700; color: #1e3a5f; } h2 { font-size: 19px; font-weight: 700; color: #1e3a5f; } h3 { font-size: 16.5px; font-weight: 700; color: #2b4c7e; } h4 { font-size: 15.5px; font-weight: 600; color: #334155; } p.doc-title { font-size: 26px; font-weight: 700; color: #0f172a; margin-bottom: 4px; line-height: 1.2; } p.doc-subtitle { font-size: 16px; color: #475569; margin-bottom: 14px; } .doc-math { font-style: italic; font-family: Georgia, serif; } p.doc-quote { border-left: 3px solid #8F0B2F; padding: 6px 12px; margin: 8px 0; color: #475569; background: #f8fafc; font-style: italic; } ul, ol { margin: 4px 0 8px 0; padding-left: 22px; } li { margin: 3px 0; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 12px 0; } table { border-collapse: collapse; width: 100%; font-size: 14px; } td, th { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; } th { font-weight: 700; background: #f1f5f9; } td.tc-dark, th.tc-dark, td.tc-dark p, th.tc-dark p { color: #f8fafc; } img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 3px; } a { color: #1d4ed8; text-decoration: underline; } .page-break { border-top: 1px dashed #cbd5e1; margin: 18px 0; height: 0; }"
 
             return CompiledHtml(title = file.nameWithoutExtension, css = css, bodyHtml = bodySb.toString(), isSlideDeck = false)
         }
@@ -207,8 +174,8 @@ object DocxToHtml {
                             "pageBreakBefore" -> pageBreakBefore = isToggleOn(p)
                             "jc" -> align = OoxmlHelper.mapAlignment(attrAnyNs(p, "val"))
                             "spacing" -> {
-                                spaceBefore = attrAnyNs(p, "before")?.toDoubleOrNull()?.div(20.0)
-                                spaceAfter = attrAnyNs(p, "after")?.toDoubleOrNull()?.div(20.0)
+                                spaceBefore = attrAnyNs(p, "before")?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(20.0)
+                                spaceAfter = attrAnyNs(p, "after")?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(20.0)
                                 val lineVal = attrAnyNs(p, "line")?.toIntOrNull()
                                 val rule = attrAnyNs(p, "lineRule")
                                 if (lineVal != null && (rule.isNullOrEmpty() || rule == "auto")) {
@@ -216,9 +183,9 @@ object DocxToHtml {
                                 }
                             }
                             "ind" -> {
-                                marginLeftPt = (attrAnyNs(p, "left") ?: attrAnyNs(p, "start"))?.toDoubleOrNull()?.div(20.0)
-                                textIndentPt = attrAnyNs(p, "firstLine")?.toDoubleOrNull()?.div(20.0)
-                                    ?: attrAnyNs(p, "hanging")?.toDoubleOrNull()?.div(20.0)?.let { -it }
+                                marginLeftPt = (attrAnyNs(p, "left") ?: attrAnyNs(p, "start"))?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(20.0)
+                                textIndentPt = attrAnyNs(p, "firstLine")?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(20.0)
+                                    ?: attrAnyNs(p, "hanging")?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(20.0)?.let { -it }
                             }
                             "shd" -> {
                                 val shdVal = attrAnyNs(p, "val")
@@ -301,7 +268,13 @@ object DocxToHtml {
                         }
                     }
                 }
-                "del" -> skipElement(p)
+                "oMath", "oMathPara" -> {
+                    val mathTxt = collectMathText(p)
+                    if (mathTxt.isNotEmpty()) {
+                        inner.append("<span class=\"doc-math\">").append(htmlEscape(mathTxt)).append("</span>")
+                    }
+                }
+                "del", "Fallback" -> skipElement(p)
                 else -> skipElement(p)
             }
         }
@@ -451,13 +424,13 @@ object DocxToHtml {
                             "i" -> italic = isToggleOn(p)
                             "u" -> {
                                 val uVal = attrAnyNs(p, "val")
-                                underline = uVal != null && uVal != "none"
+                                underline = uVal != "none"
                             }
                             "strike", "dstrike" -> strike = isToggleOn(p)
                             "vertAlign" -> vert = attrAnyNs(p, "val")
                             "color" -> color = normalizeHex(attrAnyNs(p, "val")) ?: color
                             "highlight" -> highlight = attrAnyNs(p, "val")
-                            "sz" -> szPt = attrAnyNs(p, "val")?.toDoubleOrNull()?.div(2.0) ?: szPt
+                            "sz" -> szPt = attrAnyNs(p, "val")?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(2.0) ?: szPt
                             else -> skipElement(p)
                         }
                     }
@@ -469,7 +442,7 @@ object DocxToHtml {
                 "softHyphen" -> Unit
                 "sym" -> {
                     val code = attrAnyNs(p, "char")?.toIntOrNull(16)
-                    if (code != null && code >= 32) {
+                    if (code != null && code in 32..0xFFFF) {
                         val mapped = if (code in 0xF000..0xF0FF) '•' else code.toChar()
                         textBuf.append(htmlEscape(mapped.toString()))
                     }
@@ -687,7 +660,13 @@ object DocxToHtml {
         val tag = if (isHeader) "th" else "td"
         rowSb.append('<').append(tag)
         if (colspan > 1) rowSb.append(" colspan=\"").append(colspan).append('"')
-        if (!fillHex.isNullOrEmpty()) rowSb.append(" style=\"background:#").append(fillHex).append(";\"")
+        if (!fillHex.isNullOrEmpty()) {
+            val darkFill = OoxmlHelper.isDarkHexColor(fillHex)
+            if (darkFill) rowSb.append(" class=\"tc-dark\"")
+            rowSb.append(" style=\"background:#").append(fillHex).append(';')
+            if (darkFill) rowSb.append("color:#f8fafc;")
+            rowSb.append('"')
+        }
         rowSb.append('>').append(if (cellBody.isEmpty()) "&nbsp;" else cellBody).append("</").append(tag).append('>')
     }
 
@@ -722,12 +701,12 @@ object DocxToHtml {
                             "basedOn" -> basedOn = attrAnyNs(p, "val")
                             "jc" -> align = OoxmlHelper.mapAlignment(attrAnyNs(p, "val"))
                             "spacing" -> {
-                                spBefore = attrAnyNs(p, "before")?.toDoubleOrNull()?.div(20.0)
-                                spAfter = attrAnyNs(p, "after")?.toDoubleOrNull()?.div(20.0)
+                                spBefore = attrAnyNs(p, "before")?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(20.0)
+                                spAfter = attrAnyNs(p, "after")?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(20.0)
                             }
                             "outlineLvl" -> outline = attrAnyNs(p, "val")?.toIntOrNull()
                             "rFonts" -> font = attrAnyNs(p, "ascii") ?: font
-                            "sz" -> sz = attrAnyNs(p, "val")?.toDoubleOrNull()?.div(2.0)
+                            "sz" -> sz = attrAnyNs(p, "val")?.toDoubleOrNull()?.takeIf { it.isFinite() }?.div(2.0)
                             "b" -> bold = isToggleOn(p)
                             "i" -> italic = isToggleOn(p)
                             "color" -> color = normalizeHex(attrAnyNs(p, "val")) ?: color
@@ -869,6 +848,19 @@ object DocxToHtml {
     private fun isToggleOn(p: XmlPullParser): Boolean {
         val v = attrAnyNs(p, "val") ?: return true
         return v != "0" && !v.equals("false", ignoreCase = true)
+    }
+
+    private fun collectMathText(p: XmlPullParser): String {
+        val depth = p.depth
+        val sb = StringBuilder()
+        while (true) {
+            val ev = p.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == depth)) break
+            if (ev == XmlPullParser.START_TAG && p.name == "t") {
+                sb.append(safeNextText(p))
+            }
+        }
+        return sb.toString().trim()
     }
 
     private fun normalizeHex(raw: String?): String? = OoxmlHelper.normalizeHex(raw)

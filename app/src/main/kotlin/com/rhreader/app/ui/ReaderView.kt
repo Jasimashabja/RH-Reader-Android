@@ -1,9 +1,13 @@
 package com.rhreader.app.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
 import android.content.Context
-import android.graphics.Color
+import android.content.Intent
+import android.graphics.RenderEffect
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.Build
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +18,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.rhreader.app.ReadingMode
 import com.rhreader.app.converter.CompiledHtml
 import com.rhreader.app.converter.DocxToHtml
 import com.rhreader.app.converter.LegacyOfficeToHtml
@@ -40,6 +45,7 @@ private data class PersistedReadingKey(
   val zoom: Float,
   val darkMode: Boolean,
   val singlePageMode: Boolean,
+  val bookmarks: List<Int>,
 )
 
 /**
@@ -55,10 +61,10 @@ internal class ReaderView(
   private val uriKey: String,
   private val displayName: String,
   private val extension: String,
-  initialDarkMode: Boolean,
+  initialMode: ReadingMode,
   private val maxSavedFiles: Int,
   private val database: ReaderDatabase,
-  private val onThemeChanged: (Boolean) -> Unit,
+  private val onSystemBarDarkChanged: (Boolean) -> Unit,
   private val onRemoveFromRecents: () -> Unit,
   private val onBack: () -> Unit,
 ) : FrameLayout(context) {
@@ -70,7 +76,8 @@ internal class ReaderView(
   private val htmlRenderGen = AtomicInteger(0)
   private val activeFutures = CopyOnWriteArrayList<Future<*>>()
 
-  private var darkMode = initialDarkMode
+  private var readingMode = initialMode
+  private val darkMode: Boolean get() = readingMode == ReadingMode.DARK
   private var stateLoaded = false
   private var hasError = false
 
@@ -96,14 +103,14 @@ internal class ReaderView(
 
   private val hudPill: PageHudPillView
   private val jumpOverlay: JumpToPageOverlayView
-  private val themeTogglePill: LinearLayout
-  private val themeToggleLabel: TextView
+  private val modeSwitcherPill: ReadingModePillView
 
   private var lastPersistedKey: PersistedReadingKey? = null
   private var lastHudPulseMs = 0L
   private var hudShown = false
   private var themeToggleShown = false
   private var lastJumpOriginPage: Int? = null
+  private var bookmarks: List<Int> = emptyList()
 
   private val hideHudRunnable = Runnable {
     if (jumpOverlay.visibility != VISIBLE) {
@@ -125,7 +132,7 @@ internal class ReaderView(
   }
 
   init {
-    setBackgroundColor(if (darkMode) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
+    setBackgroundColor(canvasBgFor(readingMode))
 
     // Loading state view
     val loading = LinearLayout(context).apply {
@@ -137,7 +144,7 @@ internal class ReaderView(
       val label = TextView(context).apply {
         text = displayName
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setTextColor(if (darkMode) 0xFFD1D5DB.toInt() else 0xFF374151.toInt())
+        setTextColor(if (darkMode) 0xFFD6C2CA.toInt() else 0xFF5A404A.toInt())
         maxLines = 2
         gravity = Gravity.CENTER
       }
@@ -156,7 +163,7 @@ internal class ReaderView(
 
     // Minimal auto-fading HUD pill (ZERO buttons)
     hudPill = PageHudPillView(context).apply {
-      applyTheme(darkMode)
+      applyReadingMode(readingMode)
     }
     addView(
       hudPill,
@@ -169,10 +176,12 @@ internal class ReaderView(
     jumpOverlay = JumpToPageOverlayView(
       context = context,
       onDismiss = {
+        setContentBlur(false)
         setThemeToggleVisible(false)
         scheduleHudFade()
       },
       onJumpToPage = { pageOneBased ->
+        setContentBlur(false)
         setThemeToggleVisible(false)
         val targetIdx = (pageOneBased - 1).coerceIn(0, (totalPages - 1).coerceAtLeast(0))
         if (targetIdx != currentPage) {
@@ -182,55 +191,70 @@ internal class ReaderView(
         pulseHud(force = true)
       },
       onToggleSinglePageMode = {
-        pdfCanvasView?.toggleSinglePageMode(focusPage = currentPage)
+        if (isPdf) {
+          pdfCanvasView?.toggleSinglePageMode(focusPage = currentPage)
+        } else {
+          toggleHtmlSlideSinglePageMode()
+        }
+      },
+      onToggleBookmark = { pageZeroBased ->
+        toggleBookmark(pageZeroBased)
+      },
+      onRotatePdf = {
+        pdfCanvasView?.rotatePages90()
+      },
+      onShareDocument = {
+        shareCurrentDocument()
+      },
+      onFindQuery = { query, onResult ->
+        webView?.findText(query, onResult)
+      },
+      onFindStep = { forward ->
+        webView?.findNextMatch(forward)
+      },
+      onClearFind = {
+        webView?.clearFindMatches()
+      },
+      onFindActiveChanged = { active ->
+        // Un-blur live document while user actively searches so highlighted matches are crystal-clear!
+        setContentBlur(!active)
+      },
+      onAdjustTextZoom = { delta ->
+        val wv = webView
+        if (wv != null) {
+          val next = (wv.getDocumentTextZoom() + delta).coerceIn(80, 150)
+          wv.setDocumentTextZoom(next)
+          next
+        } else {
+          100
+        }
       },
     )
     addView(jumpOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-    // Top-right Liquid Glass Light/Dark toggle (floats cleanly above Jump overlay too).
-    themeToggleLabel = TextView(context).apply {
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      letterSpacing = 0.02f
-    }
-    themeTogglePill = LinearLayout(context).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      setPadding(context.dp(13f), context.dp(8f), context.dp(14f), context.dp(8f))
-      elevation = context.dpF(8f)
-      isClickable = true
-      attachPressScale(0.95f)
-      addView(
-        VectorIconView(context, if (darkMode) IconKind.MOON else IconKind.SUN, 0xFFFFF5EB.toInt()),
-        LinearLayout.LayoutParams(context.dp(16f), context.dp(16f)),
-      )
-      addView(
-        themeToggleLabel,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          marginStart = context.dp(6f)
-        },
-      )
-      setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        val nextDark = !darkMode
-        applyTheme(nextDark)
-        onThemeChanged(nextDark)
+    // Top-right flagship Liquid Glass 3-mode switcher (White | Paper | Dark), floating cleanly above Jump sheet.
+    modeSwitcherPill = ReadingModePillView(
+      context = context,
+      initialMode = readingMode,
+      onModeSelected = { nextMode ->
+        applyReadingMode(nextMode)
+        onSystemBarDarkChanged(nextMode == ReadingMode.DARK)
         schedulePersistIfChanged()
         if (jumpOverlay.visibility != VISIBLE) {
           showThemeToggle(autoHideMs = 5000L)
         }
-      }
+      },
+    ).apply {
       alpha = 0f
       visibility = GONE
     }
     addView(
-      themeTogglePill,
+      modeSwitcherPill,
       LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
         topMargin = context.dp(14f)
-        marginEnd = context.dp(16f)
+        marginEnd = context.dp(14f)
       },
     )
-    applyThemeToggleAppearance(darkMode)
 
     startParallelOpen()
   }
@@ -265,27 +289,41 @@ internal class ReaderView(
       pillLp.bottomMargin = targetPillBottom
       hudPill.layoutParams = pillLp
     }
-    val toggleLp = themeTogglePill.layoutParams as? LayoutParams
+    val toggleLp = modeSwitcherPill.layoutParams as? LayoutParams
     val targetToggleTop = topPx + context.dp(14f)
     if (toggleLp != null && toggleLp.topMargin != targetToggleTop) {
       toggleLp.topMargin = targetToggleTop
-      themeTogglePill.layoutParams = toggleLp
+      modeSwitcherPill.layoutParams = toggleLp
     }
     jumpOverlay.setImeBottomInset(maxOf(bottomPx, imePx))
   }
 
-  fun applyTheme(dark: Boolean) {
-    if (darkMode == dark) return
-    darkMode = dark
-    setBackgroundColor(if (dark) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
-    loadingLabel?.setTextColor(if (dark) 0xFFD1D5DB.toInt() else 0xFF374151.toInt())
-    loadingSkeleton?.applyTheme(dark)
-    hudPill.applyTheme(dark)
-    applyThemeToggleAppearance(dark)
-    if (jumpOverlay.visibility == VISIBLE) {
-      jumpOverlay.applyTheme(dark)
+  private fun canvasBgFor(mode: ReadingMode): Int =
+    when (mode) {
+      ReadingMode.WHITE -> 0xFFECEDF0.toInt()
+      ReadingMode.PAPER -> 0xFFE5DBCB.toInt()
+      ReadingMode.DARK -> 0xFF0A0709.toInt()
     }
-    pdfCanvasView?.setDarkMode(dark)
+
+  fun applyReadingMode(mode: ReadingMode) {
+    if (readingMode == mode) return
+    readingMode = mode
+    val isDark = mode == ReadingMode.DARK
+    setBackgroundColor(canvasBgFor(mode))
+    loadingLabel?.setTextColor(
+      when (mode) {
+        ReadingMode.DARK -> 0xFFD6C2CA.toInt()
+        ReadingMode.PAPER -> 0xFF5C4B3E.toInt()
+        ReadingMode.WHITE -> 0xFF4B5563.toInt()
+      },
+    )
+    loadingSkeleton?.applyTheme(isDark)
+    hudPill.applyReadingMode(mode)
+    modeSwitcherPill.setMode(mode, animateThumb = true)
+    if (jumpOverlay.visibility == VISIBLE) {
+      jumpOverlay.applyReadingMode(mode)
+    }
+    pdfCanvasView?.setReadingMode(mode)
 
     // Re-wrap HTML in <1ms on a background thread without re-parsing XML/ZIP!
     val compiled = compiledHtml
@@ -294,10 +332,10 @@ internal class ReaderView(
       val gen = htmlRenderGen.incrementAndGet()
       ioExecutor.execute {
         if (cancelled.get() || htmlRenderGen.get() != gen) return@execute
-        val nextHtml = compiled.render(dark, singlePageMode)
+        val nextHtml = compiled.render(mode, singlePageMode)
         mainHandler.post {
-          if (!cancelled.get() && htmlRenderGen.get() == gen && darkMode == dark) {
-            activeWeb.loadDocumentHtml(nextHtml, dark, initialScrollY = 0, horizontalMode = singlePageMode && compiled.isSlideDeck)
+          if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == mode) {
+            activeWeb.loadDocumentHtml(nextHtml, mode, initialScrollY = 0, horizontalMode = singlePageMode && compiled.isSlideDeck)
           }
         }
       }
@@ -310,11 +348,13 @@ internal class ReaderView(
     schedulePersistIfChanged()
   }
 
+  /** Commits any pending reading position/bookmarks to FIFO SQLite immediately before Home queries recents. */
+  fun flushPendingSave() {
+    flushPendingSave()
+  }
+
   fun onHostStop() {
-    mainHandler.removeCallbacks(saveStateRunnable)
-    buildCurrentSnapshot()?.let { snap ->
-      database.enqueueUpsert(snap, maxSavedFiles)
-    }
+    flushPendingSave()
     pdfController?.trimMemory()
   }
 
@@ -330,6 +370,7 @@ internal class ReaderView(
     buildCurrentSnapshot()?.let { snap ->
       database.enqueueUpsert(snap, maxSavedFiles)
     }
+    setContentBlur(false)
     pdfController?.closeAsync()
     pdfController = null
     webView?.destroySafely()
@@ -337,7 +378,7 @@ internal class ReaderView(
   }
 
   private fun startParallelOpen() {
-    val initialDark = darkMode
+    val initialOpenMode = readingMode
     val appCtx = context.applicationContext
     val dm = resources.displayMetrics
     val vpW = dm.widthPixels.coerceAtLeast(240)
@@ -366,6 +407,7 @@ internal class ReaderView(
           val restoredZoom = (saved?.zoom ?: 1f).coerceIn(1f, 4.5f)
           val restoredSingle = saved?.singlePageMode ?: false
           val restoredPage = saved?.pageIndex ?: 0
+          val restoredBookmarks = saved?.bookmarks ?: emptyList()
 
           handleFuture.get()
           val handle = handleRef.getAndSet(null) ?: throw InterruptedException("Cancelled")
@@ -377,7 +419,7 @@ internal class ReaderView(
             horizontalInsetPx = hInsetPx,
             singlePageMode = restoredSingle,
             zoom = restoredZoom,
-            darkMode = initialDark,
+            darkMode = (initialOpenMode == ReadingMode.DARK),
             cancelled = cancelled,
           )
           if (cancelled.get()) {
@@ -390,7 +432,7 @@ internal class ReaderView(
               controller.closeAsync()
               return@post
             }
-            mountPdfViewer(controller, finalPage, restoredZoom, restoredSingle)
+            mountPdfViewer(controller, finalPage, restoredZoom, restoredSingle, restoredBookmarks)
           }
         } catch (_: InterruptedException) {
           handleFuture.cancel(true)
@@ -410,7 +452,7 @@ internal class ReaderView(
     } else {
       val compileFuture = ioExecutor.submit<Pair<CompiledHtml, String>> {
         val compiled = compileUriToHtml(appCtx, uri, displayName, extension, cancelled)
-        compiled to compiled.render(initialDark)
+        compiled to compiled.render(initialOpenMode)
       }
 
       activeFutures.add(compileFuture)
@@ -423,7 +465,7 @@ internal class ReaderView(
           val restoredSingle = (saved?.singlePageMode == true) && compiled.isSlideDeck
           mainHandler.post {
             if (cancelled.get()) return@post
-            mountHtmlViewer(compiled, firstHtml, initialDark, restoredScrollY, restoredSingle)
+            mountHtmlViewer(compiled, firstHtml, initialOpenMode, restoredScrollY, restoredSingle)
           }
         } catch (_: InterruptedException) {
           compileFuture.cancel(true)
@@ -446,6 +488,7 @@ internal class ReaderView(
     startPage: Int,
     restoredZoom: Float,
     restoredSingle: Boolean,
+    restoredBookmarks: List<Int>,
   ) {
     activeFutures.clear()
     removeLoadingOverlay()
@@ -455,12 +498,13 @@ internal class ReaderView(
     currentPage = startPage
     zoom = restoredZoom
     singlePageMode = restoredSingle
+    bookmarks = restoredBookmarks.filter { it in 0 until controller.pageCount }.distinct().sorted()
     stateLoaded = true
 
     val canvasView = PdfCanvasView(
       context = context,
       controller = controller,
-      initialDarkMode = darkMode,
+      initialReadingMode = readingMode,
       initialSinglePageMode = restoredSingle,
       initialPage = startPage,
       initialZoom = restoredZoom,
@@ -499,7 +543,7 @@ internal class ReaderView(
   private fun mountHtmlViewer(
     compiled: CompiledHtml,
     firstHtml: String,
-    initialDark: Boolean,
+    initialOpenMode: ReadingMode,
     restoredScrollY: Int,
     restoredSingle: Boolean,
   ) {
@@ -530,22 +574,7 @@ internal class ReaderView(
       onDoubleTapCallback = if (compiled.isSlideDeck) {
         {
           performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-          val nextSingle = !singlePageMode
-          singlePageMode = nextSingle
-          val targetDark = darkMode
-          hudPill.updateProgress(htmlProgress, singlePageMode = nextSingle, onClickPill = { onHudPillClicked() })
-          pulseHud(force = true)
-          schedulePersistIfChanged()
-          val gen = htmlRenderGen.incrementAndGet()
-          ioExecutor.execute {
-            if (cancelled.get() || htmlRenderGen.get() != gen) return@execute
-            val nextHtml = compiled.render(targetDark, nextSingle)
-            mainHandler.post {
-              if (!cancelled.get() && htmlRenderGen.get() == gen && darkMode == targetDark && singlePageMode == nextSingle) {
-                webView?.loadDocumentHtml(nextHtml, targetDark, initialScrollY = 0, horizontalMode = nextSingle)
-              }
-            }
-          }
+          toggleHtmlSlideSinglePageMode()
         }
       } else {
         null
@@ -558,43 +587,120 @@ internal class ReaderView(
     }
     addView(wv, 0, lp)
 
-    val htmlToLoad = if (darkMode == initialDark && !singlePageMode) firstHtml else compiled.render(darkMode, singlePageMode)
-    wv.loadDocumentHtml(htmlToLoad, darkMode, restoredScrollY, horizontalMode = singlePageMode && compiled.isSlideDeck)
+    val htmlToLoad = if (readingMode == initialOpenMode && !singlePageMode) firstHtml else compiled.render(readingMode, singlePageMode)
+    wv.loadDocumentHtml(htmlToLoad, readingMode, restoredScrollY, horizontalMode = singlePageMode && compiled.isSlideDeck)
     hudPill.updateProgress(htmlProgress, singlePageMode = singlePageMode && (compiledHtml?.isSlideDeck == true), onClickPill = { onHudPillClicked() })
     pulseHud(force = true)
     showThemeToggle(autoHideMs = 5000L)
     schedulePersistIfChanged()
   }
 
-  private fun onHudPillClicked() {
-    if (isPdf && totalPages > 1) {
-      mainHandler.removeCallbacks(hideHudRunnable)
-      hudShown = false
-      hudPill.setPillVisible(false)
-      jumpOverlay.show(currentPage + 1, totalPages, darkMode, singlePageMode = singlePageMode, previousPageOneBased = lastJumpOriginPage)
-      showThemeToggle(autoHideMs = 0L)
+  private fun setContentBlur(blurred: Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val effect = if (blurred) {
+      val radius = context.dpF(7f).coerceIn(8f, 22f)
+      RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
     } else {
-      if (themeToggleShown) {
-        setThemeToggleVisible(false)
-      } else {
-        showThemeToggle(autoHideMs = 5000L)
+      null
+    }
+    pdfCanvasView?.setRenderEffect(effect)
+    webView?.setRenderEffect(effect)
+  }
+
+  private fun toggleHtmlSlideSinglePageMode() {
+    val compiled = compiledHtml ?: return
+    if (!compiled.isSlideDeck) return
+    val nextSingle = !singlePageMode
+    singlePageMode = nextSingle
+    val targetMode = readingMode
+    hudPill.updateProgress(htmlProgress, singlePageMode = nextSingle, onClickPill = { onHudPillClicked() })
+    pulseHud(force = true)
+    schedulePersistIfChanged()
+    val gen = htmlRenderGen.incrementAndGet()
+    ioExecutor.execute {
+      if (cancelled.get() || htmlRenderGen.get() != gen) return@execute
+      val nextHtml = compiled.render(targetMode, nextSingle)
+      mainHandler.post {
+        if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == targetMode && singlePageMode == nextSingle) {
+          webView?.loadDocumentHtml(nextHtml, targetMode, initialScrollY = 0, horizontalMode = nextSingle)
+        }
       }
     }
   }
 
-  private fun applyThemeToggleAppearance(dark: Boolean) {
-    val surface = if (dark) 0xE61C0A12.toInt() else 0xEB6B0A28.toInt()
-    val topBorder = if (dark) 0x48FFF0E0 else 0x56FFF0E0
-    val bottomBorder = if (dark) 0x14FFF0E0 else 0x1CFFF0E0
-    val creamText = 0xFFFFF5EB.toInt()
-    themeTogglePill.background = glassPanel(surface, context.dpF(20f), topBorder, bottomBorder, context.dp(1f).coerceAtLeast(1))
-    themeToggleLabel.setTextColor(creamText)
-    themeToggleLabel.text = if (dark) "Dark" else "Light"
-    if (themeTogglePill.childCount > 0) {
-      val nextIcon = VectorIconView(context, if (dark) IconKind.MOON else IconKind.SUN, creamText)
-      themeTogglePill.removeViewAt(0)
-      themeTogglePill.addView(nextIcon, 0, LinearLayout.LayoutParams(context.dp(16f), context.dp(16f)))
+  private fun toggleBookmark(pageZeroBased: Int): List<Int> {
+    val maxIdx = (totalPages - 1).coerceAtLeast(0)
+    val safePage = pageZeroBased.coerceIn(0, maxIdx)
+    val next = if (safePage in bookmarks) {
+      bookmarks.filter { it != safePage }
+    } else {
+      (bookmarks + safePage).distinct().sorted()
     }
+    bookmarks = next
+    schedulePersistIfChanged()
+    return next
+  }
+
+  private fun shareCurrentDocument() {
+    runCatching {
+      val mime = when (extension.lowercase()) {
+        "pdf" -> "application/pdf"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "xlsx", "xlsm" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "doc" -> "application/msword"
+        "ppt" -> "application/vnd.ms-powerpoint"
+        "xls" -> "application/vnd.ms-excel"
+        "md", "markdown" -> "text/markdown"
+        "csv" -> "text/csv"
+        "rtf" -> "application/rtf"
+        else -> "text/plain"
+      }
+      if (uri.scheme == "file") return
+      val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, displayName)
+        clipData = ClipData.newUri(context.contentResolver, displayName, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      val chooser = Intent.createChooser(sendIntent, "Share $displayName").apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      context.startActivity(chooser)
+    }
+  }
+
+  private fun onHudPillClicked() {
+    if (hasError) return
+    mainHandler.removeCallbacks(hideHudRunnable)
+    hudShown = false
+    hudPill.setPillVisible(false)
+    setContentBlur(true)
+    if (isPdf) {
+      jumpOverlay.showPdf(
+        currentPageOneBased = currentPage + 1,
+        total = totalPages.coerceAtLeast(1),
+        readingMode = readingMode,
+        singlePageMode = singlePageMode,
+        previousPageOneBased = lastJumpOriginPage,
+        documentTitle = displayName,
+        bookmarksZeroBased = bookmarks,
+        canShare = uri.scheme != "file",
+      )
+    } else {
+      val isDeck = compiledHtml?.isSlideDeck == true
+      jumpOverlay.showDocument(
+        progressFraction = htmlProgress,
+        readingMode = readingMode,
+        isSlideDeck = isDeck,
+        singlePageMode = singlePageMode && isDeck,
+        textZoomPercent = webView?.getDocumentTextZoom() ?: 100,
+        documentTitle = displayName,
+        canShare = uri.scheme != "file",
+      )
+    }
+    showThemeToggle(autoHideMs = 0L)
   }
 
   private fun showThemeToggle(autoHideMs: Long) {
@@ -609,28 +715,36 @@ internal class ReaderView(
   private fun setThemeToggleVisible(show: Boolean) {
     if (themeToggleShown == show) return
     themeToggleShown = show
-    themeTogglePill.animate().cancel()
+    modeSwitcherPill.animate().cancel()
     val slideY = -context.dpF(10f)
     if (show) {
-      if (themeTogglePill.visibility != VISIBLE) {
-        themeTogglePill.alpha = 0f
-        themeTogglePill.translationY = slideY
-        themeTogglePill.visibility = VISIBLE
+      if (modeSwitcherPill.visibility != VISIBLE) {
+        modeSwitcherPill.alpha = 0f
+        modeSwitcherPill.translationY = slideY
+        modeSwitcherPill.scaleX = 0.95f
+        modeSwitcherPill.scaleY = 0.95f
+        modeSwitcherPill.visibility = VISIBLE
       }
-      themeTogglePill.animate()
+      modeSwitcherPill.animate()
         .alpha(1f)
         .translationY(0f)
-        .setDuration(160L)
+        .scaleX(1f)
+        .scaleY(1f)
+        .setDuration(190L)
+        .setInterpolator(SnappyOutInterpolator)
         .withEndAction(null)
         .start()
     } else {
       mainHandler.removeCallbacks(hideThemeToggleRunnable)
-      themeTogglePill.animate()
+      modeSwitcherPill.animate()
         .alpha(0f)
         .translationY(slideY)
-        .setDuration(160L)
+        .scaleX(0.96f)
+        .scaleY(0.96f)
+        .setDuration(190L)
+        .setInterpolator(SnappyOutInterpolator)
         .withEndAction {
-          if (!themeToggleShown) themeTogglePill.visibility = GONE
+          if (!themeToggleShown) modeSwitcherPill.visibility = GONE
         }
         .start()
     }
@@ -690,6 +804,7 @@ internal class ReaderView(
       singlePageMode = singlePageMode,
       lastOpenedMs = System.currentTimeMillis(),
       themeOverride = null,
+      bookmarks = bookmarks,
     )
   }
 
@@ -702,6 +817,7 @@ internal class ReaderView(
       zoom = zoom,
       darkMode = darkMode,
       singlePageMode = singlePageMode,
+      bookmarks = bookmarks,
     )
     if (key == lastPersistedKey) return
     lastPersistedKey = key
@@ -726,6 +842,7 @@ internal class ReaderView(
     hudShown = false
     hudPill.setPillVisible(false)
     setThemeToggleVisible(false)
+    setContentBlur(false)
     jumpOverlay.visibility = GONE
     errorView?.let { removeView(it) }
 

@@ -11,12 +11,13 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 30
-    versionName = "6.4"
+    versionCode = 40
+    versionName = "7.4"
 
     if (enableNativeKernel) {
       ndk {
-        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        // Cover 100% of ARM Android phones; x86_64 emulators seamlessly use the pure-Kotlin fallback.
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
       }
     }
   }
@@ -31,6 +32,11 @@ android {
 
   androidResources {
     localeFilters += listOf("en")
+  }
+
+  dependenciesInfo {
+    includeInApk = false
+    includeInBundle = false
   }
 
   buildTypes {
@@ -63,9 +69,15 @@ android {
     resources {
       excludes += setOf(
         "/META-INF/{AL2.0,LGPL2.1}",
+        "/META-INF/CHANGES",
+        "/META-INF/README*",
+        "/META-INF/LICENSE*",
+        "/META-INF/NOTICE*",
+        "/META-INF/services/**",
         "/META-INF/*.version",
         "/META-INF/*.kotlin_module",
-        "kotlin/**/*.kotlin_builtins",
+        "**/*.kotlin_builtins",
+        "**/*.kotlin_metadata",
         "DebugProbesKt.bin",
         "kotlin-tooling-metadata.json",
       )
@@ -75,6 +87,13 @@ android {
 
 kotlin {
   jvmToolchain(17)
+  compilerOptions {
+    freeCompilerArgs.addAll(
+      "-Xno-param-assertions",
+      "-Xno-call-assertions",
+      "-Xno-receiver-assertions",
+    )
+  }
 }
 
 dependencies {

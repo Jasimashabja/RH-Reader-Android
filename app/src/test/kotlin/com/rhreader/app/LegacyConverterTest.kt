@@ -2,6 +2,9 @@ package com.rhreader.app
 
 import com.rhreader.app.converter.LegacyOfficeToHtml
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -117,5 +120,84 @@ class LegacyConverterTest {
     assertTrue(html.contains("<em>emphasis</em>"))
     assertTrue(html.contains("<strong>strong</strong>"))
     assertTrue(html.contains("[Image: Diagram]"))
+  }
+
+  @Test
+  fun biff8XlsHandlesEmptySharedStringWithoutTruncatingSubsequentCells() {
+    fun rec(type: Int, payload: ByteArray): ByteArray {
+      val bb = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+      bb.putShort(type.toShort())
+      bb.putShort(payload.size.toShort())
+      bb.put(payload)
+      return bb.array()
+    }
+    // SST with 2 strings: [0] = "" (empty, cch=0), [1] = "AfterEmpty"
+    val sstPayload = ByteArrayOutputStream().apply {
+      val hdr = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+      hdr.putInt(2); hdr.putInt(2)
+      write(hdr.array())
+      // String 0: empty (cch=0, flags=0)
+      write(byteArrayOf(0, 0, 0))
+      // String 1: "AfterEmpty" (cch=10, flags=0)
+      write(byteArrayOf(10, 0, 0))
+      write("AfterEmpty".toByteArray(Charsets.ISO_8859_1))
+    }.toByteArray()
+    val bofSheet = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putShort(0x0600).putShort(0x0010).array()
+    val labelSst = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN)
+      .putShort(0).putShort(0).putShort(0).putInt(1).array()
+
+    val wb = ByteArrayOutputStream().apply {
+      write(rec(0x00FC, sstPayload))
+      write(rec(0x0809, bofSheet))
+      write(rec(0x00FD, labelSst))
+    }.toByteArray()
+
+    val html = LegacyOfficeToHtml.extractXlsHtml(wb)
+    assertTrue(html.contains("AfterEmpty"))
+  }
+
+  @Test
+  fun markdownCodeInsideLinkLabelExpandsCleanlyWithoutRawPlaceholder() {
+    val mdFile = tempFolder.newFile("code_link.md")
+    mdFile.writeText("Open [`RH-Reader`](https://example.com/rh) now")
+    val html = LegacyOfficeToHtml.convertToHtml(mdFile, "md", darkMode = false)
+    assertTrue(html.contains("<a href=\"https://example.com/rh\"><code>RH-Reader</code></a>"))
+    assertFalse(html.contains("\u0000"))
+  }
+
+  @Test
+  fun biff8XlsExtractsFormulaNumericAndStringCachedResults() {
+    fun rec(type: Int, payload: ByteArray): ByteArray {
+      val bb = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+      bb.putShort(type.toShort())
+      bb.putShort(payload.size.toShort())
+      bb.put(payload)
+      return bb.array()
+    }
+    val bofSheet = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putShort(0x0600).putShort(0x0010).array()
+    // Numeric FORMULA at (0,0) = 42.5
+    val numFormula = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+      .putShort(0).putShort(0).putShort(0).putDouble(42.5).array()
+    // String FORMULA at (0,1) -> bytes 12..13 = 0xFF 0xFF, byte 6 = 0
+    val strFormula = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).apply {
+      putShort(0); putShort(1); putShort(0)
+      put(6, 0.toByte())
+      put(12, 0xFF.toByte()); put(13, 0xFF.toByte())
+    }.array()
+    val strResult = ByteArrayOutputStream().apply {
+      val hdr = ByteBuffer.allocate(3).order(ByteOrder.LITTLE_ENDIAN).putShort(5).put(0.toByte()).array()
+      write(hdr); write("Total".toByteArray(Charsets.ISO_8859_1))
+    }.toByteArray()
+
+    val wb = ByteArrayOutputStream().apply {
+      write(rec(0x0809, bofSheet))
+      write(rec(0x0006, numFormula))
+      write(rec(0x0006, strFormula))
+      write(rec(0x0207, strResult))
+    }.toByteArray()
+
+    val html = LegacyOfficeToHtml.extractXlsHtml(wb)
+    assertTrue(html.contains("42.5"))
+    assertTrue(html.contains("Total"))
   }
 }
