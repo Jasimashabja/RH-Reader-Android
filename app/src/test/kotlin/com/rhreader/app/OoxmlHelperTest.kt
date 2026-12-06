@@ -1,0 +1,48 @@
+package com.rhreader.app
+
+import com.rhreader.app.converter.OoxmlHelper
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OoxmlHelperTest {
+  @Test
+  fun fmtHandlesDecimalsNegativesAndNonFiniteValues() {
+    assertEquals("0", OoxmlHelper.fmt(0.0))
+    assertEquals("0", OoxmlHelper.fmt(Double.NaN))
+    assertEquals("0", OoxmlHelper.fmt(Double.POSITIVE_INFINITY))
+    assertEquals("12.5", OoxmlHelper.fmt(12.5))
+    assertEquals("-3.142", OoxmlHelper.fmt(-3.1416))
+    assertEquals("100", OoxmlHelper.fmt(100.0001))
+    assertEquals("-1000000", OoxmlHelper.fmt(-1e18))
+    assertEquals("1000000", OoxmlHelper.fmt(1e18))
+  }
+
+  @Test
+  fun resolveZipPathNormalizesRelativeTargets() {
+    assertEquals("ppt/media/image1.png", OoxmlHelper.resolveZipPath("ppt/slides/slide1.xml", "../media/image1.png"))
+    assertEquals("word/media/pic.jpg", OoxmlHelper.resolveZipPath("word/document.xml", "media/pic.jpg"))
+    assertEquals("ppt/slides/slide2.xml", OoxmlHelper.resolveZipPath("ppt/presentation.xml", "/ppt/slides/slide2.xml"))
+  }
+
+  @Test
+  fun sanitizeHrefAllowsSafeSchemesOnly() {
+    assertEquals("https://example.com/a?b=1", OoxmlHelper.sanitizeHref(" https://example.com/a?b=1 "))
+    assertEquals("mailto:test@example.com", OoxmlHelper.sanitizeHref("mailto:test@example.com"))
+    assertNull(OoxmlHelper.sanitizeHref("javascript:alert(1)"))
+    assertNull(OoxmlHelper.sanitizeHref("file:///etc/passwd"))
+  }
+
+  @Test
+  fun isDarkHexColorClassifiesLuminanceAccurately() {
+    assertTrue(OoxmlHelper.isDarkHexColor("000000"))
+    assertTrue(OoxmlHelper.isDarkHexColor("1E293B"))
+    assertFalse(OoxmlHelper.isDarkHexColor("FFFFFF"))
+    assertFalse(OoxmlHelper.isDarkHexColor("F1F5F9"))
+    assertEquals("1D4ED8", OoxmlHelper.normalizeHex("#1D4ED8"))
+    assertNull(OoxmlHelper.normalizeHex("theme1"))
+    assertNull(OoxmlHelper.normalizeHex("auto"))
+  }
+}

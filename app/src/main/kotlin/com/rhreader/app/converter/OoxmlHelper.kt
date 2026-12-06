@@ -1,0 +1,423 @@
+package com.rhreader.app.converter
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.URLDecoder
+import java.util.Locale
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import kotlin.math.abs
+import kotlin.math.roundToLong
+
+data class CompiledHtml(
+    val title: String,
+    val css: String,
+    val bodyHtml: String,
+    val isSlideDeck: Boolean = false,
+) {
+    fun render(darkMode: Boolean): String =
+        OoxmlHelper.wrapHtmlDocument(title, css, bodyHtml, darkMode, isSlideDeck)
+}
+
+internal data class OoxmlRel(val target: String, val type: String)
+
+internal object OoxmlHelper {
+    private const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    private const val MAX_IMAGE_DIM = 1280
+    private const val DOWNSAMPLE_THRESHOLD_BYTES = 180_000
+    private const val MAX_MEDIA_ENTRY_BYTES = 16 * 1024 * 1024
+    private const val MAX_TOTAL_DOC_MEDIA_CHARS = 32 * 1024 * 1024
+
+    private val xmlFactory: XmlPullParserFactory by lazy {
+        XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }
+    }
+
+    fun newParser(stream: InputStream): XmlPullParser =
+        xmlFactory.newPullParser().apply {
+            setInput(BufferedInputStream(stream, 16 * 1024), "UTF-8")
+        }
+
+    /**
+     * Resolves a ZIP entry with exact match first, then percent-decoded match,
+     * then case-insensitive fallback (handles LibreOffice/WPS-exported OOXML archives).
+     */
+    fun findZipEntry(zip: ZipFile, path: String): ZipEntry? {
+        zip.getEntry(path)?.let { return it }
+        val decoded = if ('%' in path) {
+            runCatching { URLDecoder.decode(path, "UTF-8") }.getOrNull()
+        } else {
+            null
+        }
+        if (decoded != null && decoded != path) {
+            zip.getEntry(decoded)?.let { return it }
+        }
+        val targetLower = (decoded ?: path).lowercase(Locale.ROOT)
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val e = entries.nextElement()
+            if (e.name.lowercase(Locale.ROOT) == targetLower) return e
+        }
+        return null
+    }
+
+    fun loadRels(zip: ZipFile, relsPath: String): Map<String, OoxmlRel> {
+        val entry = findZipEntry(zip, relsPath) ?: return emptyMap()
+        val map = HashMap<String, OoxmlRel>()
+        zip.getInputStream(entry).use { stream ->
+            val parser = newParser(stream)
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG && parser.name == "Relationship") {
+                    val id = parser.getAttributeValue(null, "Id")
+                    val target = parser.getAttributeValue(null, "Target")
+                    val type = parser.getAttributeValue(null, "Type") ?: ""
+                    if (!id.isNullOrEmpty() && !target.isNullOrEmpty()) {
+                        map[id] = OoxmlRel(target, type)
+                    }
+                }
+                event = parser.next()
+            }
+        }
+        return map
+    }
+
+    fun loadPartRels(zip: ZipFile, partPath: String): Map<String, OoxmlRel> {
+        val slash = partPath.lastIndexOf('/')
+        val dir = if (slash > 0) partPath.substring(0, slash) else ""
+        val file = if (slash >= 0) partPath.substring(slash + 1) else partPath
+        val relsPath = if (dir.isEmpty()) "_rels/$file.rels" else "$dir/_rels/$file.rels"
+        return loadRels(zip, relsPath)
+    }
+
+    fun resolveZipPath(basePart: String, target: String): String {
+        if (target.startsWith("/")) return target.trimStart('/')
+        val slash = basePart.lastIndexOf('/')
+        val dir = if (slash > 0) basePart.substring(0, slash) else ""
+        val stack = ArrayDeque<String>()
+        for (seg in dir.split('/')) {
+            if (seg.isNotEmpty()) stack.addLast(seg)
+        }
+        for (seg in target.replace('\\', '/').split('/')) {
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (stack.isNotEmpty()) stack.removeLast()
+                else -> stack.addLast(seg)
+            }
+        }
+        return stack.joinToString("/")
+    }
+
+    /**
+     * Reads an OOXML relationship attribute (`r:id`, `r:embed`, etc.), prioritizing the
+     * official relationships namespace so `<p:sldId id="256" r:id="rId2"/>` never picks `id="256"`.
+     */
+    fun relIdAttr(parser: XmlPullParser, localName: String = "id"): String? {
+        parser.getAttributeValue(REL_NS, localName)?.let { if (it.isNotEmpty()) return it }
+        var fallback: String? = null
+        for (i in 0 until parser.attributeCount) {
+            if (parser.getAttributeName(i) == localName) {
+                val ns = parser.getAttributeNamespace(i) ?: ""
+                val v = parser.getAttributeValue(i)
+                if (ns.contains("relationships", ignoreCase = true)) return v
+                if (fallback == null || v.startsWith("rId", ignoreCase = true)) {
+                    fallback = v
+                }
+            }
+        }
+        return fallback
+    }
+
+    fun getMediaDataUri(
+        zip: ZipFile,
+        zipPath: String,
+        cache: MutableMap<String, String>,
+    ): String? {
+        cache[zipPath]?.let { return it }
+        val entry = findZipEntry(zip, zipPath) ?: return null
+        if (entry.size > MAX_MEDIA_ENTRY_BYTES) return null
+        val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        var mime = when (ext) {
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "gif" -> "image/gif"
+            "webp" -> "image/webp"
+            "svg" -> "image/svg+xml"
+            "bmp" -> "image/bmp"
+            else -> return null
+        }
+        var bytes = readEntryBounded(zip, entry, MAX_MEDIA_ENTRY_BYTES) ?: return null
+        if (bytes.size > DOWNSAMPLE_THRESHOLD_BYTES && ext in setOf("png", "jpg", "jpeg", "webp", "bmp")) {
+            downsampleImageIfNeeded(bytes, ext)?.let { (resized, newMime) ->
+                bytes = resized
+                mime = newMime
+            }
+        }
+        val currentTotalChars = cache.values.sumOf { it.length }
+        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        if (currentTotalChars + encoded.length > MAX_TOTAL_DOC_MEDIA_CHARS) return null
+        val uri = "data:$mime;base64,$encoded"
+        cache[zipPath] = uri
+        return uri
+    }
+
+    private fun readEntryBounded(
+        zip: ZipFile,
+        entry: ZipEntry,
+        maxBytes: Int,
+    ): ByteArray? =
+        zip.getInputStream(entry).use { input ->
+            val out = ByteArrayOutputStream(entry.size.coerceIn(1024L, 256_000L).toInt())
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return null
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+
+    private fun downsampleImageIfNeeded(raw: ByteArray, ext: String): Pair<ByteArray, String>? =
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+            if (maxSide <= MAX_IMAGE_DIM) return@runCatching null
+
+            var sample = 1
+            while (maxSide / (sample * 2) >= MAX_IMAGE_DIM) sample *= 2
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return@runCatching null
+            try {
+                val out = ByteArrayOutputStream(raw.size / 3)
+                val usePng = ext == "png" && bmp.hasAlpha()
+                if (usePng) {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+                    out.toByteArray() to "image/png"
+                } else {
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    out.toByteArray() to "image/jpeg"
+                }
+            } finally {
+                bmp.recycle()
+            }
+        }.getOrNull()
+
+    fun sanitizeHref(raw: String?): String? {
+        val trimmed = raw?.trim() ?: return null
+        if (trimmed.isEmpty()) return null
+        val lower = trimmed.lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:") -> trimmed
+            else -> null
+        }
+    }
+
+    fun normalizeHex(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val h = raw.trim().trimStart('#')
+        if (h.length != 6 || h.equals("auto", ignoreCase = true)) return null
+        for (c in h) {
+            val ok = (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F')
+            if (!ok) return null
+        }
+        return h
+    }
+
+    fun isDarkHexColor(hex6: String?): Boolean {
+        if (hex6 == null || hex6.length != 6) return false
+        val r = hex6.substring(0, 2).toIntOrNull(16) ?: return false
+        val g = hex6.substring(2, 4).toIntOrNull(16) ?: return false
+        val b = hex6.substring(4, 6).toIntOrNull(16) ?: return false
+        val luma = (0.299 * r + 0.587 * g + 0.114 * b)
+        return luma < 115.0
+    }
+
+    /** True for saturated accent colors (red/blue/green/etc.) whose dark-mode hue should be preserved. */
+    fun isSaturatedAccentHex(hex6: String?): Boolean {
+        if (hex6 == null || hex6.length != 6) return false
+        val r = hex6.substring(0, 2).toIntOrNull(16) ?: return false
+        val g = hex6.substring(2, 4).toIntOrNull(16) ?: return false
+        val b = hex6.substring(4, 6).toIntOrNull(16) ?: return false
+        val mx = maxOf(r, maxOf(g, b))
+        val mn = minOf(r, minOf(g, b))
+        val luma = 0.299 * r + 0.587 * g + 0.114 * b
+        return (mx - mn) >= 50 && luma >= 45.0
+    }
+
+    /**
+     * Lifts dark saturated Office accent colors (e.g. #1D4ED8, #B91C1C, #15803D) to crisp
+     * WCAG-readable luminous tints of the exact same hue for dark obsidian surfaces.
+     */
+    fun brightenAccentForDark(hex6: String): String {
+        if (hex6.length != 6) return "E2E8F0"
+        val r = hex6.substring(0, 2).toIntOrNull(16) ?: return "E2E8F0"
+        val g = hex6.substring(2, 4).toIntOrNull(16) ?: return "E2E8F0"
+        val b = hex6.substring(4, 6).toIntOrNull(16) ?: return "E2E8F0"
+        val luma = 0.299 * r + 0.587 * g + 0.114 * b
+        if (luma >= 145.0) return hex6.uppercase(Locale.ROOT)
+        val mx = maxOf(r, maxOf(g, b)).coerceAtLeast(1)
+        val scale = 255.0 / mx.toDouble()
+        var nr = r + ((r * scale).coerceAtMost(255.0) - r) * 0.55
+        var ng = g + ((g * scale).coerceAtMost(255.0) - g) * 0.55
+        var nb = b + ((b * scale).coerceAtMost(255.0) - b) * 0.55
+        val nluma = 0.299 * nr + 0.587 * ng + 0.114 * nb
+        if (nluma < 158.0) {
+            val lift = ((158.0 - nluma) / (250.0 - nluma).coerceAtLeast(1.0)).coerceIn(0.0, 0.75)
+            nr += (250.0 - nr) * lift
+            ng += (250.0 - ng) * lift
+            nb += (250.0 - nb) * lift
+        }
+        val ir = nr.roundToLong().toInt().coerceIn(0, 255)
+        val ig = ng.roundToLong().toInt().coerceIn(0, 255)
+        val ib = nb.roundToLong().toInt().coerceIn(0, 255)
+        return String.format(Locale.US, "%02X%02X%02X", ir, ig, ib)
+    }
+
+    fun mapAlignment(valStr: String?): String? = when (valStr) {
+        "center", "ctr" -> "center"
+        "right", "end", "r" -> "right"
+        "both", "distribute", "just" -> "justify"
+        "left", "start", "l" -> "left"
+        else -> null
+    }
+
+    fun htmlEscape(text: String): String {
+        if (text.isEmpty()) return ""
+        val sb = StringBuilder(text.length + 16)
+        for (ch in text) {
+            when (ch) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                '\'' -> sb.append("&#39;")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    fun attrAnyNs(parser: XmlPullParser, localName: String): String? {
+        for (i in 0 until parser.attributeCount) {
+            if (parser.getAttributeName(i) == localName) return parser.getAttributeValue(i)
+        }
+        return null
+    }
+
+    /** Safely reads text content of a leaf XML element even if non-standard producers nest tags. */
+    fun safeNextText(parser: XmlPullParser): String {
+        if (parser.eventType != XmlPullParser.START_TAG) return ""
+        val depth = parser.depth
+        val sb = StringBuilder()
+        while (true) {
+            when (parser.next()) {
+                XmlPullParser.TEXT, XmlPullParser.CDSECT -> sb.append(parser.text ?: "")
+                XmlPullParser.END_TAG -> if (parser.depth == depth) return sb.toString()
+                XmlPullParser.END_DOCUMENT -> return sb.toString()
+            }
+        }
+    }
+
+    fun skipElement(parser: XmlPullParser) {
+        if (parser.eventType != XmlPullParser.START_TAG) return
+        var depth = 1
+        while (depth > 0) {
+            when (parser.next()) {
+                XmlPullParser.START_TAG -> depth++
+                XmlPullParser.END_TAG -> depth--
+                XmlPullParser.END_DOCUMENT -> return
+            }
+        }
+    }
+
+    /** Allocation-light, NaN/overflow-safe 3-decimal formatter. */
+    fun fmt(v: Double): String {
+        if (!v.isFinite()) return "0"
+        val clamped = v.coerceIn(-1_000_000.0, 1_000_000.0)
+        val scaled = (clamped * 1000.0).roundToLong()
+        if (scaled == 0L) return "0"
+        val neg = scaled < 0L
+        val a = abs(scaled)
+        val whole = a / 1000L
+        val frac = (a % 1000L).toInt()
+        if (frac == 0) return if (neg) "-$whole" else whole.toString()
+        val sb = StringBuilder(14)
+        if (neg) sb.append('-')
+        sb.append(whole).append('.')
+        val d1 = frac / 100
+        val d2 = (frac / 10) % 10
+        val d3 = frac % 10
+        sb.append(d1)
+        if (d2 != 0 || d3 != 0) sb.append(d2)
+        if (d3 != 0) sb.append(d3)
+        return sb.toString()
+    }
+
+    fun wrapHtmlDocument(
+        title: String,
+        css: String,
+        bodyHtml: String,
+        darkMode: Boolean,
+        isSlideDeck: Boolean = false,
+    ): String {
+        val themeCss = when {
+            !darkMode -> ":root { color-scheme: light; }"
+            isSlideDeck -> """
+                :root { color-scheme: dark; }
+                html, body { background: #0c0e14 !important; color: #e2e8f0 !important; }
+                .slide-num { color: #cbd5e1 !important; background: rgba(255,255,255,0.08) !important; }
+                .slide.slide-light { background: #141720 !important; box-shadow: 0 4px 16px rgba(0,0,0,0.5); }
+                .slide.slide-light .sp-light-fill { background: #1e2331 !important; }
+                .slide.slide-light .sp:not(.sp-accent-fill) .sp-p.t-dark { color: #e2e8f0 !important; }
+                .slide.slide-light .sp:not(.sp-accent-fill) .t-dark, .slide.slide-light .ppt-table .t-dark { color: #eef2f6 !important; }
+                .slide.slide-light .sp:not(.sp-accent-fill) .c-accent, .slide.slide-light .ppt-table .c-accent { color: var(--dc) !important; }
+                .slide.slide-light .ppt-table td { border-color: #334155 !important; }
+                .slide.slide-light .ppt-table tr:first-child td { background: #1e293b !important; }
+                .slide.slide-light img, .slide.slide-dark img { filter: none !important; }
+                .slide.slide-dark { box-shadow: 0 4px 16px rgba(0,0,0,0.55); }
+            """.trimIndent()
+            else -> """
+                :root { color-scheme: dark; }
+                html, body { background: #101218 !important; color: #e2e8f0 !important; }
+                p, li, div, td { color: #e2e8f0 !important; }
+                span:not(.c-accent) { color: #e2e8f0 !important; }
+                span.c-accent { color: var(--dc) !important; }
+                p[style*="background"], td[style*="background"] { background: #181c26 !important; }
+                span[style*="background"] { color: #0f172a !important; }
+                h1, h2, h3, h4, h5, h6, h1 span:not(.c-accent), h2 span:not(.c-accent), h3 span:not(.c-accent), h4 span:not(.c-accent), p.doc-title, p.doc-title span:not(.c-accent) { color: #f1f5f9 !important; }
+                p.doc-subtitle, blockquote { color: #cbd5e1 !important; }
+                blockquote, pre, code, th { background: #1a1f2b !important; border-color: #334155 !important; color: #e2e8f0 !important; }
+                td { border-color: #334155 !important; }
+                a, a span { color: #60a5fa !important; }
+                img { filter: none !important; }
+                .sheet-tabs { background: rgba(16,18,24,0.88) !important; }
+                .sheet-tab { background: #1a1f2b !important; border-color: #334155 !important; color: #f1f5f9 !important; }
+                table.xlsx-table tr:nth-child(even) td { background: rgba(255,255,255,0.025); }
+                .sheet-title { color: #f1f5f9 !important; }
+                .sheet-note { color: #94a3b8 !important; }
+                table.xlsx-table tr:first-child td { background: #1a1f2b !important; }
+                .legacy-slide { background: #151923 !important; border-color: #334155 !important; }
+                .page-break, hr { border-color: #334155 !important; }
+            """.trimIndent()
+        }
+        return buildString(bodyHtml.length + css.length + themeCss.length + 256) {
+            append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>")
+            append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes\"/>")
+            append("<title>").append(htmlEscape(title)).append("</title><style>")
+            append(css)
+            append(themeCss)
+            append("</style></head><body>")
+            append(bodyHtml)
+            append("</body></html>")
+        }
+    }
+}

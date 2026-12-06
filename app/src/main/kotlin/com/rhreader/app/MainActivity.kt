@@ -1,0 +1,616 @@
+package com.rhreader.app
+
+import android.app.Activity
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import com.rhreader.app.data.ReaderDatabase
+import com.rhreader.app.ui.QuickOpenView
+import com.rhreader.app.ui.ReaderView
+import com.rhreader.app.ui.SpinnerView
+import com.rhreader.app.ui.dp
+import java.io.BufferedInputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipInputStream
+
+private data class ActiveDocument(
+  val uri: Uri,
+  val uriKey: String,
+  val displayName: String,
+  val extension: String,
+)
+
+class MainActivity : Activity() {
+  private val database by lazy { ReaderDatabase.getInstance(applicationContext) }
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val resolveGen = AtomicInteger(0)
+
+  private lateinit var rootContainer: FrameLayout
+  private var quickOpenView: QuickOpenView? = null
+  private var readerView: ReaderView? = null
+  private var resolvingOverlay: FrameLayout? = null
+
+  private var systemDarkMode = false
+  private var activeDoc: ActiveDocument? = null
+  private var resolvingIncoming = false
+  private var intentConsumed = false
+
+  private var topInsetPx = 0
+  private var bottomInsetPx = 0
+  private var imeBottomPx = 0
+
+  private var backCallbackRegistered = false
+  private val backInvokedCallback: OnBackInvokedCallback? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      OnBackInvokedCallback { handleBackAction() }
+    } else {
+      null
+    }
+
+  private val cacheCleanupRunnable = Runnable {
+    ioExecutor.execute { cleanupStaleCacheFiles() }
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    systemDarkMode = isNightMode(resources.configuration)
+
+    rootContainer = FrameLayout(this)
+    setContentView(rootContainer)
+    configureEdgeToEdge(systemDarkMode)
+    setupWindowInsets()
+
+    if (savedInstanceState != null) {
+      intentConsumed = savedInstanceState.getBoolean(STATE_INTENT_CONSUMED, false)
+      val savedUri = savedInstanceState.getString(STATE_ACTIVE_URI)
+      val savedName = savedInstanceState.getString(STATE_ACTIVE_NAME)
+      val savedExt = savedInstanceState.getString(STATE_ACTIVE_EXT)
+      if (!savedUri.isNullOrEmpty() && !savedName.isNullOrEmpty() && !savedExt.isNullOrEmpty()) {
+        runCatching { Uri.parse(savedUri) }.getOrNull()?.let { parsed ->
+          activeDoc = ActiveDocument(parsed, savedUri, savedName, savedExt)
+        }
+      }
+    }
+
+    val launchUri = if (!intentConsumed) extractUriFromIntent(intent) else null
+    val restoredDoc = activeDoc
+    when {
+      launchUri != null -> {
+        intentConsumed = true
+        launchResolveIncoming(launchUri)
+      }
+      restoredDoc != null -> {
+        openDocumentView(restoredDoc)
+      }
+      else -> {
+        showHomeScreen()
+      }
+    }
+    rootContainer.requestApplyInsets()
+
+    // Defer stale cache housekeeping well past cold start.
+    mainHandler.postDelayed(cacheCleanupRunnable, 2500L)
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) {
+      applySystemBarContrast(systemDarkMode)
+    }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    val currentDark = isNightMode(resources.configuration)
+    if (currentDark != systemDarkMode) {
+      systemDarkMode = currentDark
+      applySystemBarContrast(currentDark)
+      quickOpenView?.applyTheme(currentDark)
+      readerView?.applyTheme(currentDark)
+    }
+    quickOpenView?.refreshRelativeTimes()
+  }
+
+  override fun onStop() {
+    super.onStop()
+    readerView?.onHostStop()
+  }
+
+  override fun onDestroy() {
+    super.onDestroy()
+    mainHandler.removeCallbacks(cacheCleanupRunnable)
+    resolveGen.incrementAndGet()
+    unregisterPredictiveBackIfNeeded()
+    readerView?.release()
+    readerView = null
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putBoolean(STATE_INTENT_CONSUMED, intentConsumed)
+    activeDoc?.let { doc ->
+      outState.putString(STATE_ACTIVE_URI, doc.uriKey)
+      outState.putString(STATE_ACTIVE_NAME, doc.displayName)
+      outState.putString(STATE_ACTIVE_EXT, doc.extension)
+    }
+  }
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    val nextDark = isNightMode(newConfig)
+    if (nextDark != systemDarkMode) {
+      systemDarkMode = nextDark
+      applySystemBarContrast(nextDark)
+      quickOpenView?.applyTheme(nextDark)
+      readerView?.applyTheme(nextDark)
+      resolvingOverlay?.setBackgroundColor(if (nextDark) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    extractUriFromIntent(intent)?.let { uri ->
+      intentConsumed = true
+      launchResolveIncoming(uri)
+    }
+  }
+
+  @Deprecated("Framework callback for zero-dependency Activity without AndroidX")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    @Suppress("DEPRECATION")
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode == REQ_PICK_DOCUMENT && resultCode == RESULT_OK) {
+      val pickedUri = data?.data ?: return
+      launchResolveIncoming(pickedUri)
+    }
+  }
+
+  @Deprecated("Fallback for API 26-32; API 33+ uses OnBackInvokedDispatcher")
+  override fun onBackPressed() {
+    if (!handleBackAction()) {
+      @Suppress("DEPRECATION")
+      super.onBackPressed()
+    }
+  }
+
+  private fun handleBackAction(): Boolean {
+    val activeReader = readerView
+    if (activeReader != null && activeReader.dismissJumpOverlay()) {
+      return true
+    }
+    if (activeDoc != null || resolvingIncoming) {
+      resolveGen.incrementAndGet()
+      resolvingIncoming = false
+      closeReaderAndShowHome()
+      return true
+    }
+    return false
+  }
+
+  private fun syncPredictiveBackRegistration() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val cb = backInvokedCallback ?: return
+    val shouldIntercept = activeDoc != null || resolvingIncoming
+    if (shouldIntercept && !backCallbackRegistered) {
+      onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+      backCallbackRegistered = true
+    } else if (!shouldIntercept && backCallbackRegistered) {
+      onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+      backCallbackRegistered = false
+    }
+  }
+
+  private fun unregisterPredictiveBackIfNeeded() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallbackRegistered) {
+      backInvokedCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+      backCallbackRegistered = false
+    }
+  }
+
+  private fun configureEdgeToEdge(dark: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes = window.attributes.apply {
+        layoutInDisplayCutoutMode =
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+          } else {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+          }
+      }
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      window.isNavigationBarContrastEnforced = false
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      window.setDecorFitsSystemWindows(false)
+    }
+    applySystemBarContrast(dark)
+  }
+
+  private fun applySystemBarContrast(dark: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      @Suppress("DEPRECATION")
+      window.statusBarColor = Color.TRANSPARENT
+      @Suppress("DEPRECATION")
+      window.navigationBarColor = Color.TRANSPARENT
+      val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+      window.insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
+    } else {
+      @Suppress("DEPRECATION")
+      window.statusBarColor = Color.TRANSPARENT
+      @Suppress("DEPRECATION")
+      window.navigationBarColor = if (dark) Color.TRANSPARENT else 0x44000000
+      @Suppress("DEPRECATION")
+      var flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+        View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+        View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+      if (!dark) {
+        @Suppress("DEPRECATION")
+        flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+      }
+      @Suppress("DEPRECATION")
+      window.decorView.systemUiVisibility = flags
+    }
+  }
+
+  private fun setupWindowInsets() {
+    rootContainer.setOnApplyWindowInsetsListener { _, insets ->
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val bars = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())
+        val nav = insets.getInsets(WindowInsets.Type.navigationBars())
+        val ime = insets.getInsets(WindowInsets.Type.ime())
+        topInsetPx = bars.top
+        bottomInsetPx = nav.bottom
+        imeBottomPx = ime.bottom
+      } else {
+        @Suppress("DEPRECATION")
+        topInsetPx = insets.systemWindowInsetTop
+        @Suppress("DEPRECATION")
+        bottomInsetPx = insets.systemWindowInsetBottom
+        imeBottomPx = 0
+      }
+      quickOpenView?.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+      readerView?.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+      insets
+    }
+  }
+
+  private fun showResolvingSpinner() {
+    if (resolvingOverlay != null) return
+    val overlay = FrameLayout(this).apply {
+      setBackgroundColor(if (systemDarkMode) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
+      val spinner = SpinnerView(this@MainActivity, strokeDp = 2.5f)
+      addView(spinner, FrameLayout.LayoutParams(dp(28f), dp(28f), Gravity.CENTER))
+    }
+    resolvingOverlay = overlay
+    rootContainer.addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+  }
+
+  private fun removeResolvingSpinner() {
+    resolvingOverlay?.let { rootContainer.removeView(it) }
+    resolvingOverlay = null
+  }
+
+  private fun showHomeScreen() {
+    removeResolvingSpinner()
+    readerView?.let {
+      it.release()
+      rootContainer.removeView(it)
+      readerView = null
+    }
+    activeDoc = null
+    syncPredictiveBackRegistration()
+
+    val existing = quickOpenView
+    val home = if (existing != null) {
+      existing.visibility = View.VISIBLE
+      existing.applyTheme(systemDarkMode)
+      existing
+    } else {
+      QuickOpenView(
+        context = this,
+        initialDarkMode = systemDarkMode,
+        onPickDocument = { launchDocumentPicker() },
+        onOpenRecent = { item ->
+          val parsed = runCatching { Uri.parse(item.uriKey) }.getOrNull()
+          if (parsed != null) {
+            openDocumentView(
+              ActiveDocument(
+                uri = parsed,
+                uriKey = item.uriKey,
+                displayName = item.displayName,
+                extension = item.extension,
+              ),
+            )
+          }
+        },
+        onDeleteRecent = { item ->
+          database.deleteStateAsync(item.uriKey) { refreshHomeRecents() }
+        },
+        onClearAllRecent = {
+          database.clearAllAsync { refreshHomeRecents() }
+        },
+      ).also { v ->
+        v.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+        quickOpenView = v
+        rootContainer.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+      }
+    }
+    home.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+    refreshHomeRecents()
+  }
+
+  private fun refreshHomeRecents() {
+    database.listRecentDocumentsAsync { list ->
+      if (!isDestroyed) {
+        quickOpenView?.setRecentDocuments(list)
+      }
+    }
+  }
+
+  private fun openDocumentView(doc: ActiveDocument) {
+    removeResolvingSpinner()
+    readerView?.let {
+      it.release()
+      rootContainer.removeView(it)
+      readerView = null
+    }
+    quickOpenView?.visibility = View.GONE
+    activeDoc = doc
+    syncPredictiveBackRegistration()
+
+    val viewer = ReaderView(
+      context = this,
+      uri = doc.uri,
+      uriKey = doc.uriKey,
+      displayName = doc.displayName,
+      extension = doc.extension,
+      initialDarkMode = systemDarkMode,
+      database = database,
+      onRemoveFromRecents = {
+        val keyToRemove = doc.uriKey
+        closeReaderAndShowHome()
+        database.deleteStateAsync(keyToRemove) { refreshHomeRecents() }
+      },
+      onBack = { closeReaderAndShowHome() },
+    )
+    viewer.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+    viewer.alpha = 0f
+    viewer.scaleX = 0.97f
+    viewer.scaleY = 0.97f
+    readerView = viewer
+    rootContainer.addView(viewer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    viewer.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160L).start()
+  }
+
+  private fun closeReaderAndShowHome() {
+    showHomeScreen()
+  }
+
+  private fun launchDocumentPicker() {
+    runCatching {
+      val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+      }
+      @Suppress("DEPRECATION")
+      startActivityForResult(picker, REQ_PICK_DOCUMENT)
+    }
+  }
+
+  private fun launchResolveIncoming(uri: Uri) {
+    val myGen = resolveGen.incrementAndGet()
+    resolvingIncoming = true
+    syncPredictiveBackRegistration()
+    showResolvingSpinner()
+
+    ioExecutor.execute {
+      val resolved = runCatching {
+        tryPersistReadPermission(uri)
+        resolveDocument(uri)
+      }.getOrNull()
+
+      mainHandler.post {
+        if (isDestroyed || resolveGen.get() != myGen) return@post
+        resolvingIncoming = false
+        removeResolvingSpinner()
+        if (resolved != null) {
+          openDocumentView(resolved)
+        } else if (activeDoc == null) {
+          showHomeScreen()
+        } else {
+          syncPredictiveBackRegistration()
+        }
+      }
+    }
+  }
+
+  private fun isNightMode(config: Configuration): Boolean =
+    (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+  private fun extractUriFromIntent(incoming: Intent?): Uri? {
+    if (incoming == null) return null
+    return when (incoming.action) {
+      Intent.ACTION_VIEW -> {
+        incoming.data
+          ?: incoming.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+          ?: readStreamUriExtra(incoming)
+      }
+      Intent.ACTION_SEND -> {
+        readStreamUriExtra(incoming)
+          ?: incoming.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+          ?: incoming.data
+      }
+      else -> null
+    }
+  }
+
+  private fun readStreamUriExtra(incoming: Intent): Uri? =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      incoming.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+    } else {
+      @Suppress("DEPRECATION")
+      incoming.getParcelableExtra(Intent.EXTRA_STREAM)
+    }
+
+  private fun tryPersistReadPermission(uri: Uri) {
+    runCatching {
+      contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+  }
+
+  private fun resolveDocument(uri: Uri): ActiveDocument {
+    val queriedName = queryDisplayName(uri)
+    val fallbackSegment =
+      uri.lastPathSegment
+        ?.let { runCatching { Uri.decode(it) }.getOrDefault(it) }
+        ?.substringAfterLast('/')
+        ?.substringAfterLast(':')
+    val rawName =
+      queriedName?.takeIf { it.isNotBlank() }
+        ?: fallbackSegment?.takeIf { it.isNotBlank() }
+        ?: "Document"
+
+    val rawExt = rawName.substringAfterLast('.', "").lowercase()
+    val mimeExt = mimeTypeToExtension(runCatching { contentResolver.getType(uri) }.getOrNull())
+    val sniffed =
+      if (rawExt !in KNOWN_EXTENSIONS || rawExt in AMBIGUOUS_EXTENSIONS) {
+        sniffExtensionFromHeader(uri)
+      } else {
+        null
+      }
+
+    // Prefer magic-byte detection when a file is misnamed (e.g., OOXML .docx or PDF saved as .doc/.txt),
+    // while preserving .ppt for genuine OLE2 PowerPoint files.
+    val resolvedExt =
+      when {
+        sniffed == "ole2" && (rawExt == "ppt" || mimeExt == "ppt") -> "ppt"
+        sniffed == "ole2" -> "doc"
+        sniffed != null && rawExt in AMBIGUOUS_EXTENSIONS -> sniffed
+        rawExt in KNOWN_EXTENSIONS -> rawExt
+        mimeExt != null -> mimeExt
+        sniffed != null -> sniffed
+        else -> rawExt.ifEmpty { "txt" }
+      }
+
+    val displayName =
+      if (rawExt.isNotEmpty()) rawName else "${rawName.trimEnd('.')}.$resolvedExt"
+
+    return ActiveDocument(
+      uri = uri,
+      uriKey = uri.toString(),
+      displayName = displayName,
+      extension = resolvedExt,
+    )
+  }
+
+  /** Detects PDF, DOCX, PPTX, RTF, or legacy OLE2 DOC when URIs lack MIME/extension or are misnamed. */
+  private fun sniffExtensionFromHeader(uri: Uri): String? =
+    runCatching {
+      contentResolver.openInputStream(uri)?.use { raw ->
+        val stream = BufferedInputStream(raw, 8192)
+        stream.mark(16)
+        val header = ByteArray(8)
+        val read = stream.read(header)
+        if (read < 4) return@use null
+        if (header[0] == '%'.code.toByte() && header[1] == 'P'.code.toByte() &&
+          header[2] == 'D'.code.toByte() && header[3] == 'F'.code.toByte()
+        ) {
+          return@use "pdf"
+        }
+        if (read >= 5 && String(header, 0, 5, Charsets.US_ASCII).equals("{\\rtf", ignoreCase = true)) {
+          return@use "rtf"
+        }
+        if (header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+          header[2] == 0x03.toByte() && header[3] == 0x04.toByte()
+        ) {
+          stream.reset()
+          ZipInputStream(stream).use { zis ->
+            var inspected = 0
+            while (inspected < 32) {
+              val name = zis.nextEntry?.name ?: break
+              inspected++
+              if (name.startsWith("word/", ignoreCase = true)) return@use "docx"
+              if (name.startsWith("ppt/", ignoreCase = true)) return@use "pptx"
+              if (name.startsWith("xl/", ignoreCase = true)) return@use "xlsx"
+            }
+          }
+        }
+        if (read >= 8 &&
+          header[0] == 0xD0.toByte() && header[1] == 0xCF.toByte() &&
+          header[2] == 0x11.toByte() && header[3] == 0xE0.toByte()
+        ) {
+          return@use "ole2"
+        }
+        null
+      }
+    }.getOrNull()
+
+  private fun queryDisplayName(uri: Uri): String? {
+    if (uri.scheme == "file") return uri.path?.substringAfterLast('/')
+    return runCatching {
+      contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+      }
+    }.getOrNull()
+  }
+
+  private fun cleanupStaleCacheFiles() {
+    val cutoff = System.currentTimeMillis() - 12L * 60L * 60L * 1000L
+    cacheDir.listFiles()?.forEach { file ->
+      if ((file.name.startsWith("rh_pdf_") || file.name.startsWith("rh_doc_")) && file.lastModified() < cutoff) {
+        runCatching { file.delete() }
+      }
+    }
+  }
+
+  private companion object {
+    const val REQ_PICK_DOCUMENT = 1001
+    const val STATE_ACTIVE_URI = "rh_active_uri"
+    const val STATE_ACTIVE_NAME = "rh_active_name"
+    const val STATE_ACTIVE_EXT = "rh_active_ext"
+    const val STATE_INTENT_CONSUMED = "rh_intent_consumed"
+
+    val ioExecutor = Executors.newCachedThreadPool { r ->
+      Thread(r, "rh-main-io").apply { isDaemon = true }
+    }
+
+    val KNOWN_EXTENSIONS =
+      setOf("pdf", "docx", "pptx", "xlsx", "xlsm", "doc", "ppt", "md", "markdown", "txt", "log", "csv", "tsv", "rtf")
+    val AMBIGUOUS_EXTENSIONS = setOf("doc", "ppt", "txt")
+
+    fun mimeTypeToExtension(mime: String?): String? =
+      when (mime?.lowercase()) {
+        "application/pdf" -> "pdf"
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel.sheet.macroenabled.12" -> "xlsx"
+        "application/msword" -> "doc"
+        "application/vnd.ms-powerpoint" -> "ppt"
+        "text/markdown" -> "md"
+        "text/csv", "text/comma-separated-values" -> "csv"
+        "text/tab-separated-values" -> "tsv"
+        "application/rtf", "text/rtf" -> "rtf"
+        "text/plain" -> "txt"
+        else -> null
+      }
+  }
+}

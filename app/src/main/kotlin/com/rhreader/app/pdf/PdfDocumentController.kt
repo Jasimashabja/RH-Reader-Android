@@ -1,0 +1,548 @@
+package com.rhreader.app.pdf
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
+import java.io.Closeable
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+data class PdfPageSize(
+  val widthPt: Int,
+  val heightPt: Int,
+) {
+  val aspectRatio: Float
+    get() = if (heightPt > 0) (widthPt.toFloat() / heightPt.toFloat()).coerceIn(0.25f, 4f) else 0.707f
+}
+
+/** Open native PDF handle allowing parallel SQLite state fetch before pre-rendering the start page. */
+class OpenedPdfHandle internal constructor(
+  internal val pfd: ParcelFileDescriptor,
+  internal val renderer: PdfRenderer,
+  internal val tempFile: File?,
+) : Closeable {
+  val pageCount: Int
+    get() = renderer.pageCount
+
+  override fun close() {
+    runCatching { renderer.close() }
+    runCatching { pfd.close() }
+    runCatching { tempFile?.delete() }
+  }
+}
+
+private data class PageCacheKey(
+  val pageIndex: Int,
+  val widthPx: Int,
+  val darkMode: Boolean,
+)
+
+private data class PageIndexMode(
+  val pageIndex: Int,
+  val darkMode: Boolean,
+)
+
+/**
+ * Zero-dependency, thread-safe, O(1)-open wrapper around Android's native [PdfRenderer].
+ * - Single-thread rasterizer owns native PdfRenderer calls (zero lock contention).
+ * - Dedicated 2-thread pool pipelines Smart Image-Preserving Dark Mode off the rasterizer thread.
+ * - Stale-while-revalidate LRU cache + OOM recovery + debounced neighbor prefetch.
+ */
+class PdfDocumentController private constructor(
+  private val pfd: ParcelFileDescriptor,
+  private val renderer: PdfRenderer,
+  private val tempFile: File?,
+  val pageCount: Int,
+  initialSize: PdfPageSize,
+  preRenderedPageIndex: Int,
+  preRenderedWidthPx: Int,
+  preRenderedDarkMode: Boolean,
+  preRenderedBitmap: Bitmap?,
+) : Closeable {
+
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val knownSizes = Array(pageCount) { initialSize }
+  private val sizeLock = Any()
+  private val closed = AtomicBoolean(false)
+
+  /** Exclusively serializes native PdfRenderer calls and final close(). */
+  private val renderExecutor = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "rh-pdf-render").apply {
+      isDaemon = true
+      priority = Thread.NORM_PRIORITY + 1
+    }
+  }
+
+  /** Pipelines Smart Dark Mode pixel processing across CPU cores while next page rasterizes. */
+  private val darkModeExecutor = Executors.newFixedThreadPool(2) { r ->
+    Thread(r, "rh-pdf-dark").apply { isDaemon = true }
+  }
+
+  private val cachedWidthsByPage = HashMap<PageIndexMode, MutableSet<Int>>()
+  private val indexLock = Any()
+  private val inFlight = ConcurrentHashMap<PageCacheKey, Boolean>()
+  private val failedKeys = ConcurrentHashMap<PageCacheKey, Boolean>()
+  private val prefetchGen = AtomicInteger(0)
+  private var pendingPrefetchRunnable: Runnable? = null
+
+  @Volatile
+  var onPageSizeRefined: ((pageIndex: Int, size: PdfPageSize) -> Unit)? = null
+
+  private val cacheBytes =
+    minOf(Runtime.getRuntime().maxMemory() / 5L, 96L * 1024L * 1024L)
+      .coerceAtLeast(24L * 1024L * 1024L)
+      .toInt()
+
+  private val bitmapCache =
+    object : LruCache<PageCacheKey, Bitmap>(cacheBytes) {
+      override fun sizeOf(key: PageCacheKey, value: Bitmap): Int = value.byteCount
+
+      override fun entryRemoved(evicted: Boolean, key: PageCacheKey, oldValue: Bitmap, newValue: Bitmap?) {
+        if (newValue != null) return
+        synchronized(indexLock) {
+          val modeKey = PageIndexMode(key.pageIndex, key.darkMode)
+          val widths = cachedWidthsByPage[modeKey] ?: return
+          widths.remove(key.widthPx)
+          if (widths.isEmpty()) cachedWidthsByPage.remove(modeKey)
+        }
+      }
+    }
+
+  init {
+    if (preRenderedBitmap != null && preRenderedPageIndex in 0 until pageCount) {
+      val bucket = bucketWidth(preRenderedWidthPx)
+      val modeKey = PageIndexMode(preRenderedPageIndex, preRenderedDarkMode)
+      synchronized(indexLock) {
+        cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }.add(bucket)
+      }
+      bitmapCache.put(PageCacheKey(preRenderedPageIndex, bucket, preRenderedDarkMode), preRenderedBitmap)
+    }
+  }
+
+  fun getPageSize(pageIndex: Int): PdfPageSize {
+    if (pageIndex !in 0 until pageCount) return PdfPageSize(595, 842)
+    return synchronized(sizeLock) { knownSizes[pageIndex] }
+  }
+
+  fun isPageFailed(pageIndex: Int, requestedWidthPx: Int, darkMode: Boolean): Boolean =
+    failedKeys.containsKey(PageCacheKey(pageIndex, bucketWidth(requestedWidthPx), darkMode))
+
+  fun getExactCachedPage(pageIndex: Int, preferredWidthPx: Int, darkMode: Boolean): Bitmap? {
+    if (closed.get() || pageIndex !in 0 until pageCount) return null
+    val exactWidth = bucketWidth(preferredWidthPx)
+    return bitmapCache.get(PageCacheKey(pageIndex, exactWidth, darkMode))
+  }
+
+  fun getBestCachedPage(pageIndex: Int, preferredWidthPx: Int, darkMode: Boolean): Bitmap? {
+    if (closed.get() || pageIndex !in 0 until pageCount) return null
+    val exactWidth = bucketWidth(preferredWidthPx)
+    bitmapCache.get(PageCacheKey(pageIndex, exactWidth, darkMode))?.let { return it }
+
+    val modeKey = PageIndexMode(pageIndex, darkMode)
+    val candidateWidth = synchronized(indexLock) {
+      cachedWidthsByPage[modeKey]?.minByOrNull { kotlin.math.abs(it - exactWidth) }
+    } ?: return null
+
+    return bitmapCache.get(PageCacheKey(pageIndex, candidateWidth, darkMode))
+  }
+
+  /**
+   * Requests an exact-resolution bitmap for [pageIndex]. Deduplicates concurrent calls,
+   * skips pages that scrolled off-screen before rasterization starts, and pipelines Smart Dark Mode.
+   */
+  fun requestPage(
+    pageIndex: Int,
+    requestedWidthPx: Int,
+    darkMode: Boolean,
+    isStillRelevant: () -> Boolean,
+    onReady: (Int) -> Unit,
+  ) {
+    if (closed.get() || pageIndex !in 0 until pageCount) return
+    val targetWidth = bucketWidth(requestedWidthPx)
+    val key = PageCacheKey(pageIndex, targetWidth, darkMode)
+    if (bitmapCache.get(key) != null) return
+    if (inFlight.putIfAbsent(key, true) != null) return
+
+    try {
+      renderExecutor.execute {
+        if (closed.get() || !isStillRelevant()) {
+          inFlight.remove(key)
+          return@execute
+        }
+        if (bitmapCache.get(key) != null) {
+          inFlight.remove(key)
+          mainHandler.post { onReady(pageIndex) }
+          return@execute
+        }
+
+        var refinedSize: PdfPageSize? = null
+        val rawBitmap = try {
+          renderer.openPage(pageIndex).use { page ->
+            val realSize = PdfPageSize(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
+            synchronized(sizeLock) {
+              if (knownSizes[pageIndex] != realSize) {
+                knownSizes[pageIndex] = realSize
+                refinedSize = realSize
+              }
+            }
+            rasterizeWithOomFallback(page, realSize.aspectRatio, targetWidth)
+          }
+        } catch (_: Throwable) {
+          null
+        }
+
+        refinedSize?.let { real ->
+          mainHandler.post {
+            if (!closed.get()) onPageSizeRefined?.invoke(pageIndex, real)
+          }
+        }
+
+        if (rawBitmap == null) {
+          failedKeys[key] = true
+          inFlight.remove(key)
+          mainHandler.post { onReady(pageIndex) }
+          return@execute
+        }
+
+        failedKeys.remove(key)
+
+        if (!darkMode) {
+          finishAndCache(key, rawBitmap, onReady)
+        } else {
+          try {
+            darkModeExecutor.execute {
+              if (closed.get()) {
+                rawBitmap.recycle()
+                inFlight.remove(key)
+                return@execute
+              }
+              try {
+                PdfDarkModeProcessor.applyInPlace(rawBitmap)
+              } catch (_: Throwable) {
+                // Keep raw bitmap cleanly on unexpected pixel error.
+              }
+              if (closed.get()) {
+                rawBitmap.recycle()
+                inFlight.remove(key)
+                return@execute
+              }
+              finishAndCache(key, rawBitmap, onReady)
+            }
+          } catch (_: RejectedExecutionException) {
+            rawBitmap.recycle()
+            inFlight.remove(key)
+          }
+        }
+      }
+    } catch (_: RejectedExecutionException) {
+      inFlight.remove(key)
+    }
+  }
+
+  private fun finishAndCache(key: PageCacheKey, bmp: Bitmap, onReady: (Int) -> Unit) {
+    if (closed.get()) {
+      bmp.recycle()
+      inFlight.remove(key)
+      return
+    }
+    bmp.setHasAlpha(false)
+    bitmapCache.put(key, bmp)
+    if (bitmapCache.get(key) === bmp) {
+      val modeKey = PageIndexMode(key.pageIndex, key.darkMode)
+      synchronized(indexLock) {
+        cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }.add(key.widthPx)
+      }
+    }
+    inFlight.remove(key)
+    mainHandler.post {
+      if (!closed.get()) onReady(key.pageIndex)
+    }
+  }
+
+  private fun rasterizeWithOomFallback(
+    page: PdfRenderer.Page,
+    aspect: Float,
+    targetWidth: Int,
+  ): Bitmap? {
+    return try {
+      rasterizeRawBitmap(page, aspect, targetWidth)
+    } catch (_: OutOfMemoryError) {
+      bitmapCache.trimToSize(cacheBytes / 3)
+      try {
+        rasterizeRawBitmap(page, aspect, (targetWidth * 3) / 4)
+      } catch (_: OutOfMemoryError) {
+        bitmapCache.evictAll()
+        null
+      }
+    }
+  }
+
+  /**
+   * Debounces and pre-renders adjacent pages off-thread so scrolling/swiping hits warm cache immediately.
+   */
+  fun prefetchAround(
+    centerPage: Int,
+    widthProvider: (Int) -> Int,
+    singlePageMode: Boolean,
+    darkMode: Boolean,
+    onReady: (Int) -> Unit,
+  ) {
+    if (closed.get() || pageCount <= 1) return
+    val gen = prefetchGen.incrementAndGet()
+    pendingPrefetchRunnable?.let { mainHandler.removeCallbacks(it) }
+    val offsets = if (singlePageMode) intArrayOf(1, -1) else intArrayOf(1, 2, -1)
+    val task = Runnable {
+      if (closed.get() || prefetchGen.get() != gen) return@Runnable
+      for (delta in offsets) {
+        val idx = centerPage + delta
+        if (idx in 0 until pageCount) {
+          val reqW = widthProvider(idx)
+          requestPage(
+            pageIndex = idx,
+            requestedWidthPx = reqW,
+            darkMode = darkMode,
+            isStillRelevant = { !closed.get() && prefetchGen.get() == gen },
+            onReady = onReady,
+          )
+        }
+      }
+    }
+    pendingPrefetchRunnable = task
+    mainHandler.postDelayed(task, 75L)
+  }
+
+  /** Trims bitmap cache when app is backgrounded so Android keeps the process warm in RAM. */
+  fun trimMemory() {
+    if (closed.get()) return
+    prefetchGen.incrementAndGet()
+    pendingPrefetchRunnable?.let { mainHandler.removeCallbacks(it) }
+    bitmapCache.trimToSize(cacheBytes / 4)
+    failedKeys.clear()
+  }
+
+  /** Non-blocking close safe to invoke on the UI thread; runs strictly after any active render. */
+  fun closeAsync() {
+    if (!closed.compareAndSet(false, true)) return
+    onPageSizeRefined = null
+    prefetchGen.incrementAndGet()
+    pendingPrefetchRunnable?.let { mainHandler.removeCallbacks(it) }
+    darkModeExecutor.shutdownNow()
+    try {
+      renderExecutor.execute {
+        bitmapCache.evictAll()
+        synchronized(indexLock) { cachedWidthsByPage.clear() }
+        inFlight.clear()
+        failedKeys.clear()
+        runCatching { renderer.close() }
+        runCatching { pfd.close() }
+        runCatching { tempFile?.delete() }
+        renderExecutor.shutdown()
+      }
+    } catch (_: RejectedExecutionException) {
+      runCatching { renderer.close() }
+      runCatching { pfd.close() }
+      runCatching { tempFile?.delete() }
+    }
+  }
+
+  override fun close() {
+    closeAsync()
+  }
+
+  companion object {
+    private const val MAX_RENDER_WIDTH_PX = 2304 // Exact multiple of 128px bucket step
+    private const val MAX_RENDER_HEIGHT_PX = 3600
+
+    internal fun bucketWidth(rawWidth: Int): Int {
+      val clamped = rawWidth.coerceIn(240, MAX_RENDER_WIDTH_PX)
+      return ((clamped + 127) / 128) * 128
+    }
+
+    internal fun fittedWidthPx(
+      viewportWidthPx: Int,
+      viewportHeightPx: Int,
+      aspectRatio: Float,
+      singlePageMode: Boolean,
+      horizontalInsetPx: Int,
+      scale: Float,
+    ): Int {
+      val contentW = (viewportWidthPx - horizontalInsetPx).coerceAtLeast(240).toFloat()
+      val base = if (singlePageMode) {
+        minOf(contentW, viewportHeightPx.toFloat() * aspectRatio)
+      } else {
+        contentW
+      }
+      return (base * scale).toInt().coerceAtLeast(240)
+    }
+
+    private fun rasterizeRawBitmap(
+      page: PdfRenderer.Page,
+      aspect: Float,
+      reqWidth: Int,
+    ): Bitmap {
+      var width = reqWidth.coerceIn(240, MAX_RENDER_WIDTH_PX)
+      var height = (width / aspect).toInt().coerceAtLeast(240)
+      if (height > MAX_RENDER_HEIGHT_PX) {
+        height = MAX_RENDER_HEIGHT_PX
+        width = (height * aspect).toInt().coerceIn(240, MAX_RENDER_WIDTH_PX)
+      }
+      val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+      bmp.eraseColor(Color.WHITE)
+      page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+      return bmp
+    }
+
+    /** Stage 1: Opens ParcelFileDescriptor + PdfRenderer off-thread with instant cancellation checks. */
+    fun openHandle(context: Context, uri: Uri, cancelled: AtomicBoolean): OpenedPdfHandle {
+      var tempFile: File? = null
+      var pfd: ParcelFileDescriptor? = null
+      var renderer: PdfRenderer? = null
+
+      try {
+        if (cancelled.get()) throw InterruptedException("Cancelled")
+
+        if (uri.scheme == "file") {
+          val filePath = uri.path
+          if (filePath != null) {
+            val file = File(filePath)
+            if (!file.exists() || !file.canRead()) {
+              error("File not found or permission denied.")
+            }
+            pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            try {
+              renderer = PdfRenderer(pfd)
+            } catch (se: SecurityException) {
+              throw IllegalStateException("This PDF is password-protected and cannot be opened.", se)
+            }
+          }
+        }
+
+        if (renderer == null) {
+          val directPfd = runCatching {
+            context.contentResolver.openFileDescriptor(uri, "r")
+          }.getOrNull()
+
+          if (directPfd != null) {
+            try {
+              renderer = PdfRenderer(directPfd)
+              pfd = directPfd
+            } catch (se: SecurityException) {
+              runCatching { directPfd.close() }
+              throw IllegalStateException("This PDF is password-protected and cannot be opened.", se)
+            } catch (_: Throwable) {
+              runCatching { directPfd.close() }
+            }
+          }
+        }
+
+        if (renderer == null) {
+          val copied = File.createTempFile("rh_pdf_", ".pdf", context.cacheDir)
+          tempFile = copied
+          context.contentResolver.openInputStream(uri)?.use { input ->
+            copied.outputStream().use { output ->
+              val buf = ByteArray(64 * 1024)
+              while (true) {
+                if (cancelled.get()) throw InterruptedException("Cancelled")
+                val read = input.read(buf)
+                if (read <= 0) break
+                output.write(buf, 0, read)
+              }
+            }
+          } ?: error("Cannot read PDF stream")
+          if (cancelled.get()) throw InterruptedException("Cancelled")
+          pfd = ParcelFileDescriptor.open(copied, ParcelFileDescriptor.MODE_READ_ONLY)
+          try {
+            renderer = PdfRenderer(pfd)
+          } catch (se: SecurityException) {
+            throw IllegalStateException("This PDF is password-protected and cannot be opened.", se)
+          }
+        }
+
+        if (cancelled.get()) throw InterruptedException("Cancelled")
+        val finalPfd = pfd ?: error("Cannot open PDF descriptor")
+        return OpenedPdfHandle(pfd = finalPfd, renderer = renderer, tempFile = tempFile)
+      } catch (t: Throwable) {
+        runCatching { renderer?.close() }
+        runCatching { pfd?.close() }
+        runCatching { tempFile?.delete() }
+        throw t
+      }
+    }
+
+    /**
+     * Stage 2: Probes & pre-renders the starting page at its exact aspect-fitted width
+     * (including Smart Dark Mode processing when darkMode == true) so Frame 1 is a 100% cache hit.
+     */
+    fun finalizeWithPreRender(
+      handle: OpenedPdfHandle,
+      initialPageHint: Int,
+      viewportWidthPx: Int,
+      viewportHeightPx: Int,
+      horizontalInsetPx: Int,
+      singlePageMode: Boolean,
+      zoom: Float,
+      darkMode: Boolean,
+      cancelled: AtomicBoolean,
+    ): PdfDocumentController {
+      try {
+        if (cancelled.get()) throw InterruptedException("Cancelled")
+        val count = handle.pageCount
+        var defaultSize = PdfPageSize(595, 842)
+        var firstBitmap: Bitmap? = null
+        val probeIdx = if (count > 0) initialPageHint.coerceIn(0, count - 1) else 0
+        var bucketW = bucketWidth(viewportWidthPx)
+
+        if (count > 0) {
+          handle.renderer.openPage(probeIdx).use { page ->
+            defaultSize = PdfPageSize(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
+            val targetW = fittedWidthPx(
+              viewportWidthPx = viewportWidthPx,
+              viewportHeightPx = viewportHeightPx,
+              aspectRatio = defaultSize.aspectRatio,
+              singlePageMode = singlePageMode,
+              horizontalInsetPx = horizontalInsetPx,
+              scale = zoom,
+            )
+            bucketW = bucketWidth(targetW)
+            firstBitmap = runCatching {
+              val bmp = rasterizeRawBitmap(page, defaultSize.aspectRatio, bucketW)
+              if (darkMode) PdfDarkModeProcessor.applyInPlace(bmp)
+              bmp.setHasAlpha(false)
+              bmp
+            }.getOrNull()
+          }
+        }
+
+        if (cancelled.get()) {
+          firstBitmap?.recycle()
+          throw InterruptedException("Cancelled")
+        }
+
+        return PdfDocumentController(
+          pfd = handle.pfd,
+          renderer = handle.renderer,
+          tempFile = handle.tempFile,
+          pageCount = count,
+          initialSize = defaultSize,
+          preRenderedPageIndex = probeIdx,
+          preRenderedWidthPx = bucketW,
+          preRenderedDarkMode = darkMode,
+          preRenderedBitmap = firstBitmap,
+        )
+      } catch (t: Throwable) {
+        handle.close()
+        throw t
+      }
+    }
+  }
+}

@@ -1,0 +1,1424 @@
+package com.rhreader.app.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.widget.EdgeEffect
+import android.widget.OverScroller
+import com.rhreader.app.pdf.PdfDocumentController
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Zero-dependency, 120Hz hardware-accelerated PDF canvas view.
+ * - Identical page width between Continuous & Single-Page Focus modes -> ZERO resize jump on toggle.
+ * - Smooth vertical glide on both entering AND leaving Single-Page mode (even on Page 1 & last page).
+ * - Zero-flash Dark/Light mode transition with instant visible-page priority re-render.
+ * - Exact safe-area focal-point elastic rubber-band pinch-to-zoom (0.88x..4.95x -> 1x..4.5x),
+ *   glitch-free 2->1 finger handoff (both pointers), and 1-finger post-pinch fling momentum.
+ * - Rapid Single-Page swipe snap commits cleanly on touch interrupt.
+ * - Native Android 12+ EdgeEffect overscroll stretch + auto-fading hairline scroll thumb.
+ */
+@SuppressLint("ViewConstructor")
+internal class PdfCanvasView(
+  context: Context,
+  private val controller: PdfDocumentController,
+  initialDarkMode: Boolean,
+  initialSinglePageMode: Boolean,
+  initialPage: Int,
+  initialZoom: Float,
+  private val onPageChanged: (Int) -> Unit,
+  private val onZoomChanged: (Float) -> Unit,
+  private val onSinglePageModeChanged: (Boolean) -> Unit,
+  private val onSingleTap: () -> Unit,
+) : View(context) {
+
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val pageGapPx = context.dpF(10f)
+  private val sideMarginPx = context.dpF(8f)
+  private val baseTopPadPx = context.dpF(8f)
+  private val baseBottomPadPx = context.dpF(40f)
+  private val shadowOffsetPx = context.dpF(2.5f)
+  private val basePageRadiusPx = context.dpF(4f)
+  private val scrollbarWidthPx = context.dpF(3f)
+  private val scrollbarMarginPx = context.dpF(4f)
+  private val scrollbarMinHeightPx = context.dpF(30f)
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+  private val minFlingVel = ViewConfiguration.get(context).scaledMinimumFlingVelocity.toFloat()
+  private val maxFlingVel = ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
+
+  private var darkMode = initialDarkMode
+  @Volatile private var singlePageMode = initialSinglePageMode
+  @Volatile private var currentPage = initialPage.coerceIn(0, (controller.pageCount - 1).coerceAtLeast(0))
+  private var zoom = initialZoom.coerceIn(1f, 4.5f)
+  private var renderScale = zoom
+
+  private var topInsetPx = 0
+  private var bottomInsetPx = 0
+  private var initialScrollPending = true
+
+  // Continuous-mode layout & scroll coordinates
+  private val pageTops = FloatArray(controller.pageCount)
+  private val pageHeights = FloatArray(controller.pageCount)
+  private var totalContentHeight = 0f
+  private var scrollYPos = 0f
+  private var panX = 0f
+  private var panY = 0f
+
+  // Single-page horizontal swipe drag & smooth mode-transition vertical glide
+  private var pagerDragX = 0f
+  private var pendingSnapPage = -1
+  private var modeGlideY = 0f
+  private var modeGlideFromY = 0f
+  private var modeGlideStartMs = 0L
+  private var modeGlideActive = false
+
+  // Preserved anchor when rubber-band pinching below 1.0x so spring-back lands on exact pixel
+  private var preRubberAnchorPage = -1
+  private var preRubberAnchorFrac = 0.5f
+
+  // Subtle auto-fading scrollbar thumb (Continuous mode, multi-page PDFs)
+  private var lastScrollActivityMs = 0L
+
+  // Gesture tracking
+  private val scroller = OverScroller(context).apply {
+    setFriction(ViewConfiguration.getScrollFriction() * 0.85f)
+  }
+  private var scrollerMode = SCROLLER_NONE
+  private var lastScrollX = 0
+  private var lastScrollY = 0
+  private var velocityTracker: VelocityTracker? = null
+  private var activePointerId = MotionEvent.INVALID_POINTER_ID
+  private var lastTouchX = 0f
+  private var lastTouchY = 0f
+  private var downX = 0f
+  private var downY = 0f
+  private var isDragging = false
+  private var hadMultiTouch = false
+  private var pannedAfterScale = false
+  private var isScaling = false
+  private var suppressAfterDoubleTap = false
+  private var stoppedFlingOnDown = false
+  private var prevScaleFocusX = 0f
+  private var prevScaleFocusY = 0f
+
+  // Smooth zoom animation (double-tap reset AND elastic rubber-band spring-back)
+  private var zoomAnimActive = false
+  private var zoomAnimStartMs = 0L
+  private var zoomAnimDurationMs = 190L
+  private var zoomAnimFromZoom = 1f
+  private var zoomAnimTargetZoom = 1f
+  private var zoomAnimFromPanX = 0f
+  private var zoomAnimTargetPanX = 0f
+  private var zoomAnimFromPanY = 0f
+  private var zoomAnimTargetPanY = 0f
+  private var zoomAnimAnchorPage = 0
+  private var zoomAnimAnchorFrac = 0.5f
+
+  // Native EdgeEffect stretch (API 31+) / glow (API 26-30)
+  private val topEdge = EdgeEffect(context)
+  private val bottomEdge = EdgeEffect(context)
+  private val leftEdge = EdgeEffect(context)
+  private val rightEdge = EdgeEffect(context)
+
+  // Pre-allocated Paints & RectFs (ZERO allocations in onDraw!)
+  private val cardPaint = Paint()
+  private val shadowPaint = Paint()
+  private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = context.dpF(1f).coerceAtLeast(1f)
+  }
+  private val scrollbarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+  }
+  private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+  private val spinnerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = context.dpF(2f)
+    color = 0x2EDC2626
+  }
+  private val spinnerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = context.dpF(2f)
+    strokeCap = Paint.Cap.ROUND
+    color = 0xFFDC2626.toInt()
+  }
+  private val errorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    textSize = context.dpF(12.5f)
+    textAlign = Paint.Align.CENTER
+  }
+  private val drawRect = RectF()
+  private val shadowRect = RectF()
+  private val pageClipPath = Path()
+  private val pageRevealMs = HashMap<Int, Long>(16)
+  private val spinnerRect = RectF()
+  private val scrollbarRect = RectF()
+
+  @Volatile private var visibleStartPage = currentPage
+  @Volatile private var visibleEndPage = currentPage
+
+  private val settleRenderRunnable = Runnable {
+    val clamped = zoom.coerceIn(1f, 4.5f)
+    if (renderScale != clamped) {
+      renderScale = clamped
+      triggerPrefetch()
+      invalidate()
+    }
+  }
+
+  private val scaleDetector =
+    ScaleGestureDetector(
+      context,
+      object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+          isScaling = true
+          hadMultiTouch = true
+          pannedAfterScale = false
+          pagerDragX = 0f
+          prevScaleFocusX = detector.focusX
+          prevScaleFocusY = detector.focusY
+          cancelFlingAndAnimations()
+          releaseAllEdges()
+          return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+          val factor = detector.scaleFactor
+          if (!factor.isFinite() || factor <= 0f) return false
+          val fx = detector.focusX
+          val fy = detector.focusY
+          val panDx = fx - prevScaleFocusX
+          val panDy = fy - prevScaleFocusY
+          prevScaleFocusX = fx
+          prevScaleFocusY = fy
+
+          val rawNext = zoom * factor
+          if (!singlePageMode && rawNext < 1f && preRubberAnchorPage < 0) {
+            captureContinuousAnchor(height * 0.5f)?.let { (pg, fr) ->
+              preRubberAnchorPage = pg
+              preRubberAnchorFrac = fr
+            }
+          } else if (rawNext >= 1f) {
+            preRubberAnchorPage = -1
+          }
+
+          val dampedNext = when {
+            rawNext < 1f -> (1f - (1f - rawNext) * 0.45f).coerceAtLeast(MIN_RUBBER_ZOOM)
+            rawNext > 4.5f -> (4.5f + (rawNext - 4.5f) * 0.35f).coerceAtMost(MAX_RUBBER_ZOOM)
+            else -> rawNext
+          }
+          applyZoomAndPan(
+            targetZoom = dampedNext,
+            focusX = fx,
+            focusY = fy,
+            panDx = panDx,
+            panDy = panDy,
+          )
+          return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+          isScaling = false
+          when {
+            zoom < 1.07f -> startSmoothZoomTo(1f, durationMs = 175L)
+            zoom > 4.5f -> startSmoothZoomTo(4.5f, durationMs = 175L)
+            else -> scheduleRenderScaleUpdate()
+          }
+        }
+      },
+    ).apply {
+      isQuickScaleEnabled = false
+    }
+
+  private val gestureDetector =
+    GestureDetector(
+      context,
+      object : GestureDetector.SimpleOnGestureListener() {
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+          if (!hadMultiTouch && !isDragging && !stoppedFlingOnDown) {
+            onSingleTap()
+          }
+          return true
+        }
+
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+          if (hadMultiTouch) return false
+          suppressAfterDoubleTap = true
+          cancelFlingAndAnimations()
+          if (zoom > 1.25f) {
+            startSmoothZoomTo(1f, durationMs = 190L)
+          } else {
+            val tappedPage =
+              if (!singlePageMode && controller.pageCount > 0 && width > 0 && height > 0) {
+                findPageAtY(scrollYPos + e.y)
+              } else {
+                currentPage
+              }
+            toggleSinglePageMode(focusPage = tappedPage)
+          }
+          return true
+        }
+      },
+    )
+
+  init {
+    pageRevealMs[currentPage] = 0L
+    applyThemeColors()
+    controller.onPageSizeRefined = { refinedIdx, _ ->
+      if (width > 0 && height > 0) {
+        onPageAspectRefined(refinedIdx)
+      }
+    }
+  }
+
+  private fun applyThemeColors() {
+    setBackgroundColor(if (darkMode) 0xFF06070A.toInt() else 0xFFE6E9EF.toInt())
+    cardPaint.color = if (darkMode) 0xFF0E1016.toInt() else Color.WHITE
+    shadowPaint.color = if (darkMode) 0x4A000000 else 0x180F172A
+    rimPaint.color = if (darkMode) 0x16FFFFFF else 0x120F172A
+    errorTextPaint.color = if (darkMode) 0xFF9CA3AF.toInt() else 0xFF4B5563.toInt()
+    val edgeColor = if (darkMode) 0x55EF4444 else 0x44DC2626
+    topEdge.color = edgeColor
+    bottomEdge.color = edgeColor
+    leftEdge.color = edgeColor
+    rightEdge.color = edgeColor
+  }
+
+  fun setSystemInsets(topPx: Int, bottomPx: Int) {
+    if (topInsetPx == topPx && bottomInsetPx == bottomPx) return
+    val deltaTop = topPx - topInsetPx
+    topInsetPx = topPx
+    bottomInsetPx = bottomPx
+    if (width > 0 && height > 0 && !singlePageMode) {
+      val anchor = captureContinuousAnchor(height * 0.5f)
+      rebuildContinuousLayout()
+      if (!initialScrollPending) {
+        scrollYPos = clampScrollY(
+          if (anchor != null) anchorToScrollY(anchor.first, anchor.second, height * 0.5f)
+          else scrollYPos + deltaTop,
+        )
+      }
+      invalidate()
+    }
+  }
+
+  /**
+   * Switches Dark <-> Light mode with ZERO resizing and ZERO spinner flash:
+   * prioritizes immediate off-thread re-render of visible pages while displaying the existing bitmap.
+   */
+  fun setDarkMode(dark: Boolean) {
+    if (darkMode == dark) return
+    darkMode = dark
+    pageRevealMs.clear()
+    applyThemeColors()
+    if (width > 0 && height > 0 && controller.pageCount > 0) {
+      val start = if (singlePageMode) currentPage.coerceIn(0, controller.pageCount - 1) else visibleStartPage.coerceIn(0, controller.pageCount - 1)
+      val end = if (singlePageMode) start else visibleEndPage.coerceIn(start, controller.pageCount - 1)
+      for (i in start..end) {
+        val reqW = renderWidthForPage(i, renderScale)
+        if (controller.getExactCachedPage(i, reqW, darkMode) == null) {
+          controller.requestPage(
+            pageIndex = i,
+            requestedWidthPx = reqW,
+            darkMode = darkMode,
+            isStillRelevant = { i in (visibleStartPage - 1)..(visibleEndPage + 1) },
+            onReady = { invalidate() },
+          )
+        }
+      }
+    }
+    triggerPrefetch()
+    invalidate()
+  }
+
+  fun jumpToPage(pageIndex: Int) {
+    if (controller.pageCount <= 0) return
+    val target = pageIndex.coerceIn(0, controller.pageCount - 1)
+    cancelFlingAndAnimations()
+    releaseAllEdges()
+    pagerDragX = 0f
+    panX = 0f
+    panY = 0f
+    currentPage = target
+    if (!singlePageMode && width > 0 && height > 0) {
+      val topMargin = topInsetPx + baseTopPadPx
+      scrollYPos = clampScrollY(pageTops[target] - topMargin)
+      initialScrollPending = false
+      noteScrollActivity()
+    }
+    onPageChanged(currentPage)
+    triggerPrefetch()
+    invalidate()
+  }
+
+  /**
+   * Toggles Single-Page View Mode with ZERO resizing and seamless visual handoff:
+   * - Entering glides the tapped/current page smoothly from its continuous screen Y into vertical center.
+   * - Leaving locks scrollYPos to the page's exact screen Y (gliding smoothly on edge pages 0 / last).
+   */
+  fun toggleSinglePageMode(focusPage: Int = currentPage) {
+    cancelFlingAndAnimations()
+    releaseAllEdges()
+
+    val pageIdx = focusPage.coerceIn(0, (controller.pageCount - 1).coerceAtLeast(0))
+    if (pageIdx != currentPage) {
+      currentPage = pageIdx
+      onPageChanged(pageIdx)
+    }
+    val hadLayout = width > 0 && height > 0 && controller.pageCount > 0
+    val prevContinuousScreenTop =
+      if (hadLayout && !singlePageMode) pageTops[pageIdx] - scrollYPos else 0f
+    val prevSingleScreenTop =
+      if (hadLayout && singlePageMode) singlePageCenteredTop(pageIdx, width, height) else 0f
+
+    zoom = 1f
+    renderScale = 1f
+    panX = 0f
+    panY = 0f
+    pagerDragX = 0f
+    preRubberAnchorPage = -1
+    singlePageMode = !singlePageMode
+    onZoomChanged(1f)
+    onSinglePageModeChanged(singlePageMode)
+
+    if (hadLayout) {
+      rebuildContinuousLayout()
+      if (!singlePageMode) {
+        val idealScrollY = pageTops[pageIdx] - prevSingleScreenTop
+        scrollYPos = clampScrollY(idealScrollY)
+        initialScrollPending = false
+        // On Page 0 or the last page where clamping occurs, smoothly glide the residual offset!
+        val actualScreenTop = pageTops[pageIdx] - scrollYPos
+        val residualY = prevSingleScreenTop - actualScreenTop
+        if (abs(residualY) > 2f && abs(residualY) < height * 0.9f) {
+          modeGlideFromY = residualY
+          modeGlideY = residualY
+          modeGlideStartMs = SystemClock.uptimeMillis()
+          modeGlideActive = true
+        }
+      } else {
+        val targetCenterTop = singlePageCenteredTop(pageIdx, width, height)
+        val deltaY = prevContinuousScreenTop - targetCenterTop
+        if (abs(deltaY) > 2f && abs(deltaY) < height * 0.9f) {
+          modeGlideFromY = deltaY
+          modeGlideY = deltaY
+          modeGlideStartMs = SystemClock.uptimeMillis()
+          modeGlideActive = true
+        }
+      }
+    }
+    triggerPrefetch()
+    invalidate()
+  }
+
+  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+    super.onSizeChanged(w, h, oldw, oldh)
+    if (w <= 0 || h <= 0 || controller.pageCount == 0) return
+    cancelFlingAndAnimations()
+    panX = 0f
+    panY = 0f
+    pagerDragX = 0f
+    rebuildContinuousLayout()
+    if (!singlePageMode) {
+      val topMargin = topInsetPx + baseTopPadPx
+      scrollYPos = clampScrollY(pageTops[currentPage] - topMargin)
+      initialScrollPending = false
+    }
+    triggerPrefetch()
+  }
+
+  private fun basePageWidthPx(): Float = (width - sideMarginPx * 2f).coerceAtLeast(180f)
+
+  /** Fits Single-Page mode inside the exact same [basePageWidthPx] so portrait PDFs never resize on toggle. */
+  private fun singlePageFittedSize(pageIndex: Int, vpW: Int, vpH: Int): Pair<Float, Float> {
+    val aspect = controller.getPageSize(pageIndex).aspectRatio
+    val contentW = (vpW - sideMarginPx * 2f).coerceAtLeast(180f)
+    val availH = (vpH - topInsetPx - bottomInsetPx - baseTopPadPx * 2f).coerceAtLeast(180f)
+    val fittedW = minOf(contentW, availH * aspect)
+    val fittedH = fittedW / aspect
+    return fittedW to fittedH
+  }
+
+  private fun singlePageCenterY(vpH: Int): Float {
+    val safeH = (vpH - topInsetPx - bottomInsetPx).toFloat().coerceAtLeast(1f)
+    return topInsetPx + safeH * 0.5f
+  }
+
+  private fun singlePageCenteredTop(pageIndex: Int, vpW: Int, vpH: Int): Float {
+    val (_, fittedH) = singlePageFittedSize(pageIndex, vpW, vpH)
+    return singlePageCenterY(vpH) - fittedH * 0.5f
+  }
+
+  private fun rebuildContinuousLayout() {
+    if (width <= 0 || controller.pageCount == 0) return
+    val scaledW = basePageWidthPx() * zoom
+    var y = topInsetPx + baseTopPadPx
+    for (i in 0 until controller.pageCount) {
+      val h = scaledW / controller.getPageSize(i).aspectRatio
+      pageTops[i] = y
+      pageHeights[i] = h
+      y += h + pageGapPx
+    }
+    totalContentHeight = (y - pageGapPx) + bottomInsetPx + baseBottomPadPx
+  }
+
+  private fun onPageAspectRefined(refinedIdx: Int) {
+    if (singlePageMode) {
+      clampPanInPlace()
+      invalidate()
+      return
+    }
+    val anchor = captureContinuousAnchor(height * 0.5f)
+    rebuildContinuousLayout()
+    if (anchor != null && !initialScrollPending) {
+      scrollYPos = clampScrollY(anchorToScrollY(anchor.first, anchor.second, height * 0.5f))
+    }
+    invalidate()
+  }
+
+  private fun captureContinuousAnchor(focusY: Float): Pair<Int, Float>? {
+    if (controller.pageCount == 0 || pageHeights[0] <= 0f) return null
+    val docY = scrollYPos + focusY
+    val idx = findPageAtY(docY)
+    val h = pageHeights[idx].coerceAtLeast(1f)
+    val frac = ((docY - pageTops[idx]) / h).coerceIn(-0.5f, 1.5f)
+    return idx to frac
+  }
+
+  private fun anchorToScrollY(pageIdx: Int, frac: Float, focusY: Float): Float {
+    val idx = pageIdx.coerceIn(0, controller.pageCount - 1)
+    return pageTops[idx] + frac * pageHeights[idx] - focusY
+  }
+
+  private fun maxScrollY(): Float = (totalContentHeight - height).coerceAtLeast(0f)
+
+  private fun clampScrollY(v: Float): Float = v.coerceIn(0f, maxScrollY())
+
+  private fun maxPanXForZoom(z: Float): Float {
+    if (z <= 1.02f || width <= 0 || height <= 0) return 0f
+    return if (singlePageMode) {
+      val (fittedW, _) = singlePageFittedSize(currentPage, width, height)
+      ((fittedW * z - width) * 0.5f).coerceAtLeast(0f)
+    } else {
+      ((basePageWidthPx() * z - width) * 0.5f).coerceAtLeast(0f)
+    }
+  }
+
+  private fun maxPanYForZoom(z: Float): Float {
+    if (z <= 1.02f || !singlePageMode || width <= 0 || height <= 0) return 0f
+    val (_, fittedH) = singlePageFittedSize(currentPage, width, height)
+    val safeH = (height - topInsetPx - bottomInsetPx).toFloat().coerceAtLeast(180f)
+    return ((fittedH * z - safeH) * 0.5f).coerceAtLeast(0f)
+  }
+
+  private fun clampPanInPlace() {
+    val mx = maxPanXForZoom(zoom)
+    val my = maxPanYForZoom(zoom)
+    panX = panX.coerceIn(-mx, mx)
+    panY = panY.coerceIn(-my, my)
+  }
+
+  private fun applyZoomAndPan(
+    targetZoom: Float,
+    focusX: Float,
+    focusY: Float,
+    panDx: Float,
+    panDy: Float,
+  ) {
+    val oldZoom = zoom
+    val zoomChanged = abs(targetZoom - oldZoom) >= 0.0005f
+    val scaleRatio = if (zoomChanged) targetZoom / oldZoom else 1f
+    val cxOff = focusX - width * 0.5f
+    val cyOff = focusY - singlePageCenterY(height)
+
+    if (singlePageMode) {
+      zoom = targetZoom
+      if (zoom <= 1.02f) {
+        panX = 0f
+        panY = 0f
+      } else {
+        val mx = maxPanXForZoom(zoom)
+        val my = maxPanYForZoom(zoom)
+        panX = ((panX - cxOff) * scaleRatio + cxOff + panDx).coerceIn(-mx, mx)
+        panY = ((panY - cyOff) * scaleRatio + cyOff + panDy).coerceIn(-my, my)
+      }
+    } else {
+      val anchor = if (zoomChanged) captureContinuousAnchor(focusY) else null
+      zoom = targetZoom
+      if (zoomChanged) {
+        rebuildContinuousLayout()
+        if (anchor != null) {
+          scrollYPos = clampScrollY(anchorToScrollY(anchor.first, anchor.second, focusY) - panDy)
+        }
+      } else if (panDy != 0f) {
+        scrollYPos = clampScrollY(scrollYPos - panDy)
+      }
+      if (zoom <= 1.02f) {
+        panX = 0f
+      } else {
+        val mx = maxPanXForZoom(zoom)
+        panX = ((panX - cxOff) * scaleRatio + cxOff + panDx).coerceIn(-mx, mx)
+      }
+      noteScrollActivity()
+    }
+
+    if (zoomChanged) {
+      onZoomChanged(zoom.coerceIn(1f, 4.5f))
+      if (zoom in 1f..4.5f) scheduleRenderScaleUpdate()
+    }
+    updateActiveContinuousPage()
+    invalidate()
+  }
+
+  private fun startSmoothZoomTo(targetZoom: Float, durationMs: Long = 190L) {
+    zoomAnimActive = true
+    zoomAnimStartMs = SystemClock.uptimeMillis()
+    zoomAnimDurationMs = durationMs
+    zoomAnimFromZoom = zoom
+    zoomAnimTargetZoom = targetZoom.coerceIn(1f, 4.5f)
+    zoomAnimFromPanX = panX
+    zoomAnimFromPanY = panY
+    val mx = maxPanXForZoom(zoomAnimTargetZoom)
+    val my = maxPanYForZoom(zoomAnimTargetZoom)
+    zoomAnimTargetPanX = if (zoomAnimTargetZoom <= 1.02f) 0f else panX.coerceIn(-mx, mx)
+    zoomAnimTargetPanY = if (zoomAnimTargetZoom <= 1.02f) 0f else panY.coerceIn(-my, my)
+    if (!singlePageMode) {
+      if (preRubberAnchorPage >= 0 && zoom < 1f) {
+        zoomAnimAnchorPage = preRubberAnchorPage
+        zoomAnimAnchorFrac = preRubberAnchorFrac
+        preRubberAnchorPage = -1
+      } else {
+        val anchor = captureContinuousAnchor(height * 0.5f)
+        zoomAnimAnchorPage = anchor?.first ?: currentPage
+        zoomAnimAnchorFrac = anchor?.second ?: 0.5f
+      }
+    }
+    postInvalidateOnAnimation()
+  }
+
+  private fun stepSmoothAnimations(): Boolean {
+    var active = false
+
+    if (modeGlideActive) {
+      val elapsed = (SystemClock.uptimeMillis() - modeGlideStartMs).coerceAtLeast(0L)
+      val t = (elapsed.toFloat() / 180f).coerceIn(0f, 1f)
+      val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+      modeGlideY = modeGlideFromY * (1f - eased)
+      if (t >= 1f) {
+        modeGlideY = 0f
+        modeGlideActive = false
+      } else {
+        active = true
+      }
+    }
+
+    if (zoomAnimActive) {
+      val elapsed = (SystemClock.uptimeMillis() - zoomAnimStartMs).coerceAtLeast(0L)
+      val t = (elapsed.toFloat() / zoomAnimDurationMs.toFloat()).coerceIn(0f, 1f)
+      val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+
+      zoom = zoomAnimFromZoom + (zoomAnimTargetZoom - zoomAnimFromZoom) * eased
+      panX = zoomAnimFromPanX + (zoomAnimTargetPanX - zoomAnimFromPanX) * eased
+      panY = zoomAnimFromPanY + (zoomAnimTargetPanY - zoomAnimFromPanY) * eased
+
+      if (!singlePageMode) {
+        rebuildContinuousLayout()
+        scrollYPos = clampScrollY(anchorToScrollY(zoomAnimAnchorPage, zoomAnimAnchorFrac, height * 0.5f))
+      }
+
+      if (t >= 1f) {
+        zoomAnimActive = false
+        zoom = zoomAnimTargetZoom
+        renderScale = zoomAnimTargetZoom
+        panX = zoomAnimTargetPanX
+        panY = zoomAnimTargetPanY
+        if (!singlePageMode) {
+          rebuildContinuousLayout()
+          scrollYPos = clampScrollY(anchorToScrollY(zoomAnimAnchorPage, zoomAnimAnchorFrac, height * 0.5f))
+        }
+        onZoomChanged(zoom)
+        updateActiveContinuousPage()
+        triggerPrefetch()
+      } else {
+        onZoomChanged(zoom.coerceIn(1f, 4.5f))
+        active = true
+      }
+    }
+
+    return active
+  }
+
+  private fun scheduleRenderScaleUpdate() {
+    mainHandler.removeCallbacks(settleRenderRunnable)
+    mainHandler.postDelayed(settleRenderRunnable, 110L)
+  }
+
+  private fun cancelFlingAndAnimations() {
+    // Commit any in-flight Single-Page snap before aborting so rapid gallery swipes never stick halfway.
+    if (scrollerMode == SCROLLER_PAGER_SNAP) {
+      val target = pendingSnapPage
+      pendingSnapPage = -1
+      pagerDragX = 0f
+      if (target in 0 until controller.pageCount && target != currentPage) {
+        currentPage = target
+        onPageChanged(currentPage)
+        triggerPrefetch()
+      }
+    }
+    if (!scroller.isFinished) scroller.abortAnimation()
+    scrollerMode = SCROLLER_NONE
+    zoomAnimActive = false
+    modeGlideActive = false
+    modeGlideY = 0f
+  }
+
+  private fun noteScrollActivity() {
+    lastScrollActivityMs = SystemClock.uptimeMillis()
+  }
+
+  private fun renderWidthForPage(pageIndex: Int, scale: Float = renderScale): Int {
+    if (width <= 0 || height <= 0) return 1024
+    val aspect = controller.getPageSize(pageIndex).aspectRatio
+    val availH = (height - topInsetPx - bottomInsetPx - (baseTopPadPx * 2f).roundToInt()).coerceAtLeast(180)
+    return PdfDocumentController.fittedWidthPx(
+      viewportWidthPx = width,
+      viewportHeightPx = availH,
+      aspectRatio = aspect,
+      singlePageMode = singlePageMode,
+      horizontalInsetPx = (sideMarginPx * 2f).roundToInt(),
+      scale = scale.coerceIn(1f, 4.5f),
+    )
+  }
+
+  private fun triggerPrefetch() {
+    if (width <= 0 || height <= 0 || controller.pageCount <= 1) return
+    controller.prefetchAround(
+      centerPage = currentPage,
+      widthProvider = { idx -> renderWidthForPage(idx, renderScale) },
+      singlePageMode = singlePageMode,
+      darkMode = darkMode,
+      onReady = { idx ->
+        if (idx in (visibleStartPage - 1)..(visibleEndPage + 1)) invalidate()
+      },
+    )
+  }
+
+  /** O(log N) binary search for the page intersecting [docY]. */
+  private fun findPageAtY(docY: Float): Int {
+    val n = controller.pageCount
+    if (n <= 1) return 0
+    if (docY <= pageTops[0]) return 0
+    if (docY >= pageTops[n - 1]) return n - 1
+    var lo = 0
+    var hi = n - 1
+    while (lo <= hi) {
+      val mid = (lo + hi) ushr 1
+      val top = pageTops[mid]
+      val bottom = top + pageHeights[mid] + pageGapPx
+      when {
+        docY < top -> hi = mid - 1
+        docY >= bottom -> lo = mid + 1
+        else -> return mid
+      }
+    }
+    return lo.coerceIn(0, n - 1)
+  }
+
+  private fun updateActiveContinuousPage() {
+    if (singlePageMode || controller.pageCount == 0 || height <= 0) return
+    val centerY = scrollYPos + height * 0.5f
+    val next = findPageAtY(centerY)
+    if (next != currentPage) {
+      currentPage = next
+      onPageChanged(next)
+      triggerPrefetch()
+    }
+  }
+
+  override fun computeScroll() {
+    var needsNextFrame = stepSmoothAnimations()
+
+    if (scroller.computeScrollOffset()) {
+      val cx = scroller.currX
+      val cy = scroller.currY
+      val dx = cx - lastScrollX
+      val dy = cy - lastScrollY
+      lastScrollX = cx
+      lastScrollY = cy
+
+      when (scrollerMode) {
+        SCROLLER_CONTINUOUS -> {
+          noteScrollActivity()
+          val maxY = maxScrollY()
+          val rawY = scrollYPos + dy
+          if (rawY < 0f && scrollYPos > 0f) {
+            scrollYPos = 0f
+            topEdge.onAbsorb(scroller.currVelocity.roundToInt().coerceAtLeast(150))
+          } else if (rawY > maxY && scrollYPos < maxY) {
+            scrollYPos = maxY
+            bottomEdge.onAbsorb(scroller.currVelocity.roundToInt().coerceAtLeast(150))
+          } else {
+            scrollYPos = rawY.coerceIn(0f, maxY)
+          }
+          if (zoom > 1.02f && dx != 0) {
+            val mx = maxPanXForZoom(zoom)
+            panX = (panX - dx).coerceIn(-mx, mx)
+          }
+          updateActiveContinuousPage()
+          val hitYEdge = (rawY < 0f || rawY > maxY)
+          val hitXEdge = zoom <= 1.02f || abs(panX) >= maxPanXForZoom(zoom) - 0.5f
+          if (hitYEdge && hitXEdge) {
+            scroller.abortAnimation()
+            scrollerMode = SCROLLER_NONE
+          } else {
+            needsNextFrame = true
+          }
+        }
+        SCROLLER_SINGLE_PAN -> {
+          val mx = maxPanXForZoom(zoom)
+          val my = maxPanYForZoom(zoom)
+          val nextX = (panX - dx).coerceIn(-mx, mx)
+          val nextY = (panY - dy).coerceIn(-my, my)
+          if (nextX == panX && nextY == panY && (dx != 0 || dy != 0)) {
+            scroller.abortAnimation()
+            scrollerMode = SCROLLER_NONE
+          } else {
+            panX = nextX
+            panY = nextY
+            needsNextFrame = true
+          }
+        }
+        SCROLLER_PAGER_SNAP -> {
+          pagerDragX = cx.toFloat()
+          if (scroller.isFinished) {
+            if (pendingSnapPage in 0 until controller.pageCount && pendingSnapPage != currentPage) {
+              currentPage = pendingSnapPage
+              performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              onPageChanged(currentPage)
+              triggerPrefetch()
+            }
+            pendingSnapPage = -1
+            pagerDragX = 0f
+            scrollerMode = SCROLLER_NONE
+          } else {
+            needsNextFrame = true
+          }
+        }
+      }
+    } else if (scrollerMode == SCROLLER_PAGER_SNAP) {
+      if (pendingSnapPage in 0 until controller.pageCount && pendingSnapPage != currentPage) {
+        currentPage = pendingSnapPage
+        onPageChanged(currentPage)
+        triggerPrefetch()
+      }
+      pendingSnapPage = -1
+      pagerDragX = 0f
+      scrollerMode = SCROLLER_NONE
+    }
+
+    if (needsNextFrame) {
+      postInvalidateOnAnimation()
+    }
+  }
+
+  override fun onDraw(canvas: Canvas) {
+    val w = width
+    val h = height
+    if (w <= 0 || h <= 0) return
+
+    if (controller.pageCount == 0) {
+      canvas.drawText("This PDF has no readable pages.", w * 0.5f, h * 0.5f, errorTextPaint)
+      return
+    }
+
+    if (initialScrollPending && !singlePageMode) {
+      rebuildContinuousLayout()
+      val topMargin = topInsetPx + baseTopPadPx
+      scrollYPos = clampScrollY(pageTops[currentPage] - topMargin)
+      initialScrollPending = false
+    }
+
+    var needsAnim = false
+
+    if (singlePageMode) {
+      visibleStartPage = (currentPage - 1).coerceAtLeast(0)
+      visibleEndPage = (currentPage + 1).coerceAtMost(controller.pageCount - 1)
+      val slideStep = w + pageGapPx
+
+      if (drawSinglePage(canvas, currentPage, pagerDragX, w, h)) needsAnim = true
+      if (pagerDragX > 1f && currentPage > 0) {
+        if (drawSinglePage(canvas, currentPage - 1, pagerDragX - slideStep, w, h)) needsAnim = true
+      } else if (pagerDragX < -1f && currentPage + 1 < controller.pageCount) {
+        if (drawSinglePage(canvas, currentPage + 1, pagerDragX + slideStep, w, h)) needsAnim = true
+      }
+    } else {
+      val firstIdx = findPageAtY(scrollYPos - pageGapPx - abs(modeGlideY))
+      val lastIdx = findPageAtY(scrollYPos + h + pageGapPx + abs(modeGlideY))
+      visibleStartPage = firstIdx
+      visibleEndPage = lastIdx
+
+      val scaledW = basePageWidthPx() * zoom
+      val leftX = (w - scaledW) * 0.5f + panX
+      val reqW = renderWidthForPage(currentPage, renderScale)
+
+      for (i in firstIdx..lastIdx) {
+        val top = pageTops[i] - scrollYPos + modeGlideY
+        val pageH = pageHeights[i]
+        drawRect.set(leftX, top, leftX + scaledW, top + pageH)
+        val cornerR = currentPageCornerRadius(zoom)
+        drawPageFrame(canvas, drawRect, cornerR)
+
+        // Zero-flash Dark/Light swap: display existing cached bitmap while new mode renders (~12ms).
+        val exactModeBmp = controller.getBestCachedPage(i, reqW, darkMode)
+        val bmp = exactModeBmp ?: controller.getBestCachedPage(i, reqW, !darkMode)
+        if (bmp != null) {
+          val fadeAlpha = computeRevealAlpha(i, exactModeBmp != null)
+          if (fadeAlpha < 255) needsAnim = true
+          drawRoundedBitmap(canvas, bmp, drawRect, cornerR, fadeAlpha)
+        } else if (controller.isPageFailed(i, reqW, darkMode)) {
+          canvas.drawText("Unable to render page ${i + 1}", drawRect.centerX(), drawRect.centerY(), errorTextPaint)
+        } else {
+          drawLoadingSpinner(canvas, drawRect.centerX(), drawRect.centerY())
+          needsAnim = true
+        }
+        if (cornerR > 0.5f) {
+          canvas.drawRoundRect(drawRect, cornerR, cornerR, rimPaint)
+        } else {
+          canvas.drawRect(drawRect, rimPaint)
+        }
+
+        if (controller.getExactCachedPage(i, reqW, darkMode) == null && !controller.isPageFailed(i, reqW, darkMode)) {
+          controller.requestPage(
+            pageIndex = i,
+            requestedWidthPx = reqW,
+            darkMode = darkMode,
+            isStillRelevant = { !singlePageMode && i in (visibleStartPage - 1)..(visibleEndPage + 1) },
+            onReady = { invalidate() },
+          )
+        }
+      }
+
+      if (drawFloatingScrollbar(canvas, w, h)) {
+        needsAnim = true
+      }
+    }
+
+    if (drawEdgeEffects(canvas, w, h)) {
+      needsAnim = true
+    }
+
+    if (needsAnim || zoomAnimActive || modeGlideActive || !scroller.isFinished) {
+      postInvalidateOnAnimation()
+    }
+  }
+
+  private fun drawFloatingScrollbar(canvas: Canvas, w: Int, h: Int): Boolean {
+    if (controller.pageCount <= 1 || lastScrollActivityMs == 0L) return false
+    val maxY = maxScrollY()
+    if (maxY <= 1f) return false
+
+    val elapsed = SystemClock.uptimeMillis() - lastScrollActivityMs
+    if (elapsed >= 1300L) return false
+    val alphaFactor = if (elapsed <= 1050L) 1f else (1f - (elapsed - 1050f) / 250f).coerceIn(0f, 1f)
+
+    val trackTop = topInsetPx + baseTopPadPx
+    val trackBottom = (h - bottomInsetPx - baseTopPadPx).coerceAtLeast(trackTop + 40f)
+    val trackH = trackBottom - trackTop
+    val thumbH = ((h.toFloat() / totalContentHeight.coerceAtLeast(h.toFloat())) * trackH)
+      .coerceIn(scrollbarMinHeightPx, trackH * 0.45f)
+    val progress = (scrollYPos / maxY).coerceIn(0f, 1f)
+    val thumbTop = trackTop + (trackH - thumbH) * progress
+
+    val baseAlpha = if (darkMode) 150 else 135
+    val a = (baseAlpha * alphaFactor).roundToInt().coerceIn(0, 255)
+    scrollbarPaint.color = (a shl 24) or (if (darkMode) 0x00EF4444 else 0x00DC2626)
+
+    val right = w - scrollbarMarginPx
+    val left = right - scrollbarWidthPx
+    scrollbarRect.set(left, thumbTop, right, thumbTop + thumbH)
+    canvas.drawRoundRect(scrollbarRect, scrollbarWidthPx, scrollbarWidthPx, scrollbarPaint)
+    return true
+  }
+
+  private fun currentPageCornerRadius(z: Float): Float {
+    if (z >= 1.4f) return 0f
+    val t = ((1.4f - z.coerceAtLeast(1f)) / 0.4f).coerceIn(0f, 1f)
+    return basePageRadiusPx * t
+  }
+
+  private fun computeRevealAlpha(pageIndex: Int, isTargetMode: Boolean): Int {
+    if (!isTargetMode) return 255
+    val now = SystemClock.uptimeMillis()
+    val start = pageRevealMs[pageIndex]
+    if (start == null) {
+      if (pageRevealMs.size >= 48) pageRevealMs.clear()
+      pageRevealMs[pageIndex] = now
+      return 210
+    }
+    val elapsed = now - start
+    if (elapsed >= 90L) return 255
+    return (210 + ((elapsed.toFloat() / 90f) * 45f).roundToInt()).coerceIn(210, 255)
+  }
+
+  private fun drawPageFrame(canvas: Canvas, rect: RectF, cornerR: Float) {
+    shadowRect.set(
+      rect.left,
+      rect.top + shadowOffsetPx,
+      rect.right,
+      rect.bottom + shadowOffsetPx,
+    )
+    if (cornerR > 0.5f) {
+      canvas.drawRoundRect(shadowRect, cornerR, cornerR, shadowPaint)
+      canvas.drawRoundRect(rect, cornerR, cornerR, cardPaint)
+    } else {
+      canvas.drawRect(shadowRect, shadowPaint)
+      canvas.drawRect(rect, cardPaint)
+    }
+  }
+
+  private fun drawRoundedBitmap(
+    canvas: Canvas,
+    bmp: android.graphics.Bitmap,
+    rect: RectF,
+    cornerR: Float,
+    alpha: Int,
+  ) {
+    bmpPaint.alpha = alpha
+    if (cornerR > 0.5f) {
+      val save = canvas.save()
+      pageClipPath.reset()
+      pageClipPath.addRoundRect(rect, cornerR, cornerR, Path.Direction.CW)
+      canvas.clipPath(pageClipPath)
+      canvas.drawBitmap(bmp, null, rect, bmpPaint)
+      canvas.restoreToCount(save)
+    } else {
+      canvas.drawBitmap(bmp, null, rect, bmpPaint)
+    }
+    bmpPaint.alpha = 255
+  }
+
+  private fun drawSinglePage(canvas: Canvas, pageIndex: Int, offsetX: Float, vpW: Int, vpH: Int): Boolean {
+    val (fittedW, fittedH) = singlePageFittedSize(pageIndex, vpW, vpH)
+    val isCurrent = pageIndex == currentPage
+    val z = if (isCurrent) zoom else 1f
+    val px = if (isCurrent) panX else 0f
+    val py = if (isCurrent) panY + modeGlideY else 0f
+
+    // Gallery-grade swipe depth: subtly scale down & dim outgoing page during horizontal swipe.
+    val dragFrac = if (isCurrent && z <= 1.02f && vpW > 0) (abs(pagerDragX) / vpW.toFloat()).coerceIn(0f, 1f) else 0f
+    val depthScale = 1f - 0.035f * dragFrac
+    val swipeAlpha = (255f - 41f * dragFrac).roundToInt().coerceIn(214, 255)
+
+    val scaledW = fittedW * z * depthScale
+    val scaledH = fittedH * z * depthScale
+    val left = (vpW - scaledW) * 0.5f + px + offsetX
+    val top = singlePageCenterY(vpH) - scaledH * 0.5f + py
+    drawRect.set(left, top, left + scaledW, top + scaledH)
+    val cornerR = currentPageCornerRadius(z)
+    drawPageFrame(canvas, drawRect, cornerR)
+
+    val reqW = renderWidthForPage(pageIndex, if (isCurrent) renderScale else 1f)
+    val exactModeBmp = controller.getBestCachedPage(pageIndex, reqW, darkMode)
+    val bmp = exactModeBmp ?: controller.getBestCachedPage(pageIndex, reqW, !darkMode)
+    var needsAnim = false
+
+    if (bmp != null) {
+      val fadeAlpha = computeRevealAlpha(pageIndex, exactModeBmp != null)
+      if (fadeAlpha < 255) needsAnim = true
+      val finalAlpha = (fadeAlpha * swipeAlpha) / 255
+      drawRoundedBitmap(canvas, bmp, drawRect, cornerR, finalAlpha)
+    } else if (controller.isPageFailed(pageIndex, reqW, darkMode)) {
+      canvas.drawText("Unable to render page ${pageIndex + 1}", drawRect.centerX(), drawRect.centerY(), errorTextPaint)
+    } else {
+      drawLoadingSpinner(canvas, drawRect.centerX(), drawRect.centerY())
+      needsAnim = true
+    }
+    if (cornerR > 0.5f) {
+      canvas.drawRoundRect(drawRect, cornerR, cornerR, rimPaint)
+    } else {
+      canvas.drawRect(drawRect, rimPaint)
+    }
+
+    if (controller.getExactCachedPage(pageIndex, reqW, darkMode) == null && !controller.isPageFailed(pageIndex, reqW, darkMode)) {
+      controller.requestPage(
+        pageIndex = pageIndex,
+        requestedWidthPx = reqW,
+        darkMode = darkMode,
+        isStillRelevant = { singlePageMode && abs(pageIndex - currentPage) <= 1 },
+        onReady = { invalidate() },
+      )
+    }
+    return needsAnim
+  }
+
+  private fun drawLoadingSpinner(canvas: Canvas, cx: Float, cy: Float) {
+    val r = context.dpF(11f)
+    spinnerRect.set(cx - r, cy - r, cx + r, cy + r)
+    val angle = ((SystemClock.uptimeMillis() % 800L) / 800f) * 360f
+    canvas.drawArc(spinnerRect, 0f, 360f, false, spinnerTrackPaint)
+    canvas.drawArc(spinnerRect, angle, 100f, false, spinnerArcPaint)
+  }
+
+  private fun drawEdgeEffects(canvas: Canvas, w: Int, h: Int): Boolean {
+    var active = false
+    if (!topEdge.isFinished) {
+      val save = canvas.save()
+      topEdge.setSize(w, h)
+      if (topEdge.draw(canvas)) active = true
+      canvas.restoreToCount(save)
+    }
+    if (!bottomEdge.isFinished) {
+      val save = canvas.save()
+      canvas.translate(-w.toFloat(), h.toFloat())
+      canvas.rotate(180f, w.toFloat(), 0f)
+      bottomEdge.setSize(w, h)
+      if (bottomEdge.draw(canvas)) active = true
+      canvas.restoreToCount(save)
+    }
+    if (!leftEdge.isFinished) {
+      val save = canvas.save()
+      canvas.rotate(270f)
+      canvas.translate(-h.toFloat(), 0f)
+      leftEdge.setSize(h, w)
+      if (leftEdge.draw(canvas)) active = true
+      canvas.restoreToCount(save)
+    }
+    if (!rightEdge.isFinished) {
+      val save = canvas.save()
+      canvas.rotate(90f)
+      canvas.translate(0f, -w.toFloat())
+      rightEdge.setSize(h, w)
+      if (rightEdge.draw(canvas)) active = true
+      canvas.restoreToCount(save)
+    }
+    return active
+  }
+
+  private fun edgeDistance(edge: EdgeEffect): Float =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) edge.distance else 0f
+
+  private fun pullEdge(edge: EdgeEffect, deltaDistance: Float, displacement: Float): Float =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      edge.onPullDistance(deltaDistance, displacement)
+    } else {
+      edge.onPull(deltaDistance, displacement)
+      deltaDistance
+    }
+
+  private fun releaseAllEdges() {
+    var changed = false
+    if (!topEdge.isFinished) { topEdge.onRelease(); changed = true }
+    if (!bottomEdge.isFinished) { bottomEdge.onRelease(); changed = true }
+    if (!leftEdge.isFinished) { leftEdge.onRelease(); changed = true }
+    if (!rightEdge.isFinished) { rightEdge.onRelease(); changed = true }
+    if (changed) postInvalidateOnAnimation()
+  }
+
+  @SuppressLint("ClickableViewAccessibility")
+  override fun onTouchEvent(event: MotionEvent): Boolean {
+    if (controller.pageCount == 0) return false
+
+    if (velocityTracker == null) velocityTracker = VelocityTracker.obtain()
+    velocityTracker?.addMovement(event)
+
+    // Initialize ACTION_DOWN BEFORE gestureDetector so onDoubleTap animations are NEVER killed!
+    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+      stoppedFlingOnDown = !scroller.isFinished && scrollerMode != SCROLLER_PAGER_SNAP
+      cancelFlingAndAnimations()
+      activePointerId = event.getPointerId(0)
+      downX = event.x
+      downY = event.y
+      lastTouchX = downX
+      lastTouchY = downY
+      isDragging = false
+      hadMultiTouch = false
+      pannedAfterScale = false
+      suppressAfterDoubleTap = false
+    }
+
+    scaleDetector.onTouchEvent(event)
+    gestureDetector.onTouchEvent(event)
+
+    if (suppressAfterDoubleTap) {
+      if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        suppressAfterDoubleTap = false
+        recycleVelocityTracker()
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+      }
+      return true
+    }
+
+    when (event.actionMasked) {
+      MotionEvent.ACTION_POINTER_DOWN -> {
+        hadMultiTouch = true
+        pannedAfterScale = false
+        velocityTracker?.clear()
+        releaseAllEdges()
+      }
+
+      MotionEvent.ACTION_MOVE -> {
+        if (isScaling || zoomAnimActive || event.pointerCount >= 2) {
+          if (event.pointerCount >= 2) hadMultiTouch = true
+          return true
+        }
+        val ptrIdx = event.findPointerIndex(activePointerId)
+        if (ptrIdx < 0) return true
+        val x = event.getX(ptrIdx)
+        val y = event.getY(ptrIdx)
+        val dx = x - lastTouchX
+        val dy = y - lastTouchY
+
+        if (!isDragging) {
+          val distSq = (x - downX) * (x - downX) + (y - downY) * (y - downY)
+          if (distSq > touchSlop * touchSlop) {
+            isDragging = true
+          }
+        }
+
+        if (isDragging) {
+          if (hadMultiTouch && abs(dx) + abs(dy) > 1.5f) {
+            pannedAfterScale = true
+          }
+          handleDragDelta(dx, dy, x, y)
+          lastTouchX = x
+          lastTouchY = y
+          invalidate()
+        }
+      }
+
+      MotionEvent.ACTION_POINTER_UP -> {
+        // ALWAYS re-sync remaining pointer coordinates so lifting EITHER finger never teleports!
+        val upIdx = event.actionIndex
+        val upId = event.getPointerId(upIdx)
+        val keepIdx = if (upId == activePointerId) {
+          if (upIdx == 0) 1 else 0
+        } else {
+          event.findPointerIndex(activePointerId).takeIf { it >= 0 && it != upIdx }
+            ?: (if (upIdx == 0) 1 else 0)
+        }
+        if (keepIdx in 0 until event.pointerCount) {
+          activePointerId = event.getPointerId(keepIdx)
+          lastTouchX = event.getX(keepIdx)
+          lastTouchY = event.getY(keepIdx)
+          downX = lastTouchX
+          downY = lastTouchY
+        }
+        velocityTracker?.clear()
+      }
+
+      MotionEvent.ACTION_UP -> {
+        handleRelease()
+        recycleVelocityTracker()
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+      }
+
+      MotionEvent.ACTION_CANCEL -> {
+        releaseAllEdges()
+        if (zoom < 1f) {
+          startSmoothZoomTo(1f, durationMs = 175L)
+        } else if (zoom > 4.5f) {
+          startSmoothZoomTo(4.5f, durationMs = 175L)
+        }
+        if (singlePageMode && pagerDragX != 0f) {
+          startPagerSnap(currentPage)
+        }
+        recycleVelocityTracker()
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        isDragging = false
+        hadMultiTouch = false
+        pannedAfterScale = false
+        suppressAfterDoubleTap = false
+      }
+    }
+    return true
+  }
+
+  private fun handleDragDelta(dx: Float, dy: Float, touchX: Float, touchY: Float) {
+    val w = width.toFloat().coerceAtLeast(1f)
+    val h = height.toFloat().coerceAtLeast(1f)
+
+    if (!singlePageMode) {
+      noteScrollActivity()
+      if (zoom > 1.02f) {
+        val mx = maxPanXForZoom(zoom)
+        panX = (panX + dx).coerceIn(-mx, mx)
+      }
+
+      var remDy = dy
+      if (edgeDistance(topEdge) > 0f && remDy < 0f) {
+        val released = pullEdge(topEdge, remDy / h, touchX / w) * h
+        remDy -= released
+      } else if (edgeDistance(bottomEdge) > 0f && remDy > 0f) {
+        val released = pullEdge(bottomEdge, -remDy / h, 1f - touchX / w) * h
+        remDy += released
+      }
+
+      val maxY = maxScrollY()
+      val nextY = scrollYPos - remDy
+      if (nextY < 0f) {
+        val over = -nextY
+        scrollYPos = 0f
+        pullEdge(topEdge, over / h, touchX / w)
+      } else if (nextY > maxY) {
+        val over = nextY - maxY
+        scrollYPos = maxY
+        pullEdge(bottomEdge, over / h, 1f - touchX / w)
+      } else {
+        scrollYPos = nextY
+      }
+      updateActiveContinuousPage()
+    } else if (zoom > 1.02f) {
+      val mx = maxPanXForZoom(zoom)
+      val my = maxPanYForZoom(zoom)
+      panX = (panX + dx).coerceIn(-mx, mx)
+      panY = (panY + dy).coerceIn(-my, my)
+    } else {
+      var remDx = dx
+      if (edgeDistance(leftEdge) > 0f && remDx < 0f) {
+        val released = pullEdge(leftEdge, remDx / w, 1f - touchY / h) * w
+        remDx -= released
+      } else if (edgeDistance(rightEdge) > 0f && remDx > 0f) {
+        val released = pullEdge(rightEdge, -remDx / w, touchY / h) * w
+        remDx += released
+      }
+
+      val nextDrag = pagerDragX + remDx
+      if (nextDrag > 0f && currentPage == 0) {
+        pagerDragX = 0f
+        pullEdge(leftEdge, nextDrag / w, 1f - touchY / h)
+      } else if (nextDrag < 0f && currentPage >= controller.pageCount - 1) {
+        pagerDragX = 0f
+        pullEdge(rightEdge, -nextDrag / w, touchY / h)
+      } else {
+        pagerDragX = nextDrag
+      }
+    }
+  }
+
+  private fun handleRelease() {
+    releaseAllEdges()
+
+    if (zoom < 1.07f && abs(zoom - 1f) > 0.001f && !zoomAnimActive) {
+      if (singlePageMode && pagerDragX != 0f) pagerDragX = 0f
+      startSmoothZoomTo(1f, durationMs = 175L)
+      return
+    }
+    if (zoom > 4.5f && !zoomAnimActive) {
+      if (singlePageMode && pagerDragX != 0f) pagerDragX = 0f
+      startSmoothZoomTo(4.5f, durationMs = 175L)
+      return
+    }
+    if (singlePageMode && pagerDragX != 0f && hadMultiTouch) {
+      startPagerSnap(currentPage)
+      return
+    }
+
+    val allowFling = isDragging && (!hadMultiTouch || pannedAfterScale)
+    if (!allowFling) return
+
+    val vt = velocityTracker ?: return
+    vt.computeCurrentVelocity(1000, maxFlingVel)
+    val vx = vt.getXVelocity(activePointerId)
+    val vy = vt.getYVelocity(activePointerId)
+
+    if (!singlePageMode) {
+      if (abs(vy) > minFlingVel || (zoom > 1.02f && abs(vx) > minFlingVel)) {
+        scrollerMode = SCROLLER_CONTINUOUS
+        lastScrollX = 0
+        lastScrollY = 0
+        val flingVx = if (zoom > 1.02f) (-vx).roundToInt() else 0
+        val flingVy = (-vy).roundToInt()
+        scroller.fling(
+          0,
+          0,
+          flingVx,
+          flingVy,
+          -100_000,
+          100_000,
+          -1_000_000,
+          1_000_000,
+        )
+        postInvalidateOnAnimation()
+      }
+    } else if (zoom > 1.02f) {
+      if (abs(vx) > minFlingVel || abs(vy) > minFlingVel) {
+        scrollerMode = SCROLLER_SINGLE_PAN
+        lastScrollX = 0
+        lastScrollY = 0
+        scroller.fling(
+          0,
+          0,
+          (-vx).roundToInt(),
+          (-vy).roundToInt(),
+          -100_000,
+          100_000,
+          -100_000,
+          100_000,
+        )
+        postInvalidateOnAnimation()
+      }
+    } else if (pagerDragX != 0f) {
+      val threshold = width * 0.24f
+      val target = when {
+        (vx < -420f || pagerDragX < -threshold) && currentPage + 1 < controller.pageCount -> currentPage + 1
+        (vx > 420f || pagerDragX > threshold) && currentPage > 0 -> currentPage - 1
+        else -> currentPage
+      }
+      startPagerSnap(target)
+    }
+  }
+
+  private fun startPagerSnap(targetPage: Int) {
+    val slideStep = (width + pageGapPx).roundToInt()
+    val targetOffset = when {
+      targetPage > currentPage -> -slideStep
+      targetPage < currentPage -> slideStep
+      else -> 0
+    }
+    pendingSnapPage = targetPage
+    scrollerMode = SCROLLER_PAGER_SNAP
+    val startX = pagerDragX.roundToInt()
+    lastScrollX = startX
+    lastScrollY = 0
+    scroller.startScroll(startX, 0, targetOffset - startX, 0, 210)
+    postInvalidateOnAnimation()
+  }
+
+  private fun recycleVelocityTracker() {
+    velocityTracker?.recycle()
+    velocityTracker = null
+  }
+
+  override fun onDetachedFromWindow() {
+    super.onDetachedFromWindow()
+    controller.onPageSizeRefined = null
+    pageRevealMs.clear()
+    mainHandler.removeCallbacks(settleRenderRunnable)
+    cancelFlingAndAnimations()
+    recycleVelocityTracker()
+  }
+
+  private companion object {
+    const val MIN_RUBBER_ZOOM = 0.88f
+    const val MAX_RUBBER_ZOOM = 4.95f
+    const val SCROLLER_NONE = 0
+    const val SCROLLER_CONTINUOUS = 1
+    const val SCROLLER_SINGLE_PAN = 2
+    const val SCROLLER_PAGER_SNAP = 3
+  }
+}
