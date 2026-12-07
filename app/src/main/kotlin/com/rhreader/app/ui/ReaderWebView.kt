@@ -225,7 +225,7 @@ internal class ReaderWebView(
     loadGeneration++
     val bgHex = when (readingMode) {
       ReadingMode.WHITE -> "#FFFFFF"
-      ReadingMode.PAPER -> "#F5EDE0"
+      ReadingMode.PAPER -> "#F3EFE8"
       ReadingMode.DARK -> "#101218"
     }
     setBackgroundColor(Color.parseColor(bgHex))
@@ -289,11 +289,11 @@ internal class ReaderWebView(
         onMatches(active, numberOfMatches)
       }
     }
-    findAllAsync(trimmed)
+    runCatching { findAllAsync(trimmed) }
   }
 
   fun findNextMatch(forward: Boolean) {
-    if (!destroyed) findNext(forward)
+    if (!destroyed) runCatching { findNext(forward) }
   }
 
   fun clearFindMatches() {
@@ -303,7 +303,7 @@ internal class ReaderWebView(
     activeFindQuery = null
     activeFindCallback = null
     setFindListener(null)
-    clearMatches()
+    runCatching { clearMatches() }
   }
 
   fun setDocumentTextZoom(percent: Int) {
@@ -322,7 +322,7 @@ internal class ReaderWebView(
     loadGeneration++
     removeCallbacks(null)
     setFindListener(null)
-    clearMatches()
+    runCatching { clearMatches() }
     setOnScrollChangeListener(null)
     stopLoading()
     loadUrl("about:blank")

@@ -67,7 +67,7 @@ class MainActivity : Activity() {
     }
 
   private val cacheCleanupRunnable = Runnable {
-    ioExecutor.execute { cleanupStaleCacheFiles() }
+    ioExecutor.execute { runCatching { cleanupStaleCacheFiles() } }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -213,17 +213,19 @@ class MainActivity : Activity() {
     val cb = backInvokedCallback ?: return
     val shouldIntercept = activeDoc != null || resolvingIncoming || (quickOpenView?.isSearchOpen() == true)
     if (shouldIntercept && !backCallbackRegistered) {
-      onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
-      backCallbackRegistered = true
+      runCatching {
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        backCallbackRegistered = true
+      }
     } else if (!shouldIntercept && backCallbackRegistered) {
-      onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb)
+      runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) }
       backCallbackRegistered = false
     }
   }
 
   private fun unregisterPredictiveBackIfNeeded() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backCallbackRegistered) {
-      backInvokedCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
+      backInvokedCallback?.let { cb -> runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) } }
       backCallbackRegistered = false
     }
   }
@@ -402,7 +404,7 @@ class MainActivity : Activity() {
   private fun refreshHomeRecents() {
     val queryLimit = if (maxSavedFiles > 0) (maxSavedFiles + 50) else 200
     database.listRecentDocumentsAsync(queryLimit) { list ->
-      if (!isDestroyed) {
+      if (!isDestroyed && !isFinishing) {
         quickOpenView?.setRecentDocuments(list)
       }
     }

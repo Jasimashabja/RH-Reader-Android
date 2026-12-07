@@ -1,8 +1,5 @@
 -dontwarn java.awt.**
 -dontwarn org.kxml2.**
--repackageclasses ''
--allowaccessmodification
--mergeinterfacesaggressively
 -renamesourcefileattribute RH
 
 # Preserve JNI class & method signature for librh_darkmode.so lookup
@@ -10,8 +7,7 @@
     public static native boolean applySmartDarkMode(android.graphics.Bitmap);
 }
 
-# Strip Kotlin compiler-generated parameter/expression null-check boilerplate & param-name strings
-# (keeps Intrinsics.checkNotNull intact so kotlin-stdlib internal null guards remain safe)
+# Strip Kotlin compiler-generated parameter/expression null-check boilerplate strings safely
 -assumenosideeffects class kotlin.jvm.internal.Intrinsics {
     public static void checkExpressionValueIsNotNull(java.lang.Object, java.lang.String);
     public static void checkNotNullExpressionValue(java.lang.Object, java.lang.String);

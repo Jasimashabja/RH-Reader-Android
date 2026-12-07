@@ -141,9 +141,10 @@ class PdfDarkModeProcessorTest {
       readingMode = ReadingMode.PAPER,
       isSlideDeck = false,
     )
-    assertTrue(docHtml.contains("#f5ede0"))
-    assertTrue(docHtml.contains("#241c16"))
+    assertTrue(docHtml.contains("#f3efe8"))
+    assertTrue(docHtml.contains("#22211f"))
     assertFalse(docHtml.contains("filter: invert("))
+    assertFalse(docHtml.contains("sepia("))
 
     val slideHtml = OoxmlHelper.wrapHtmlDocument(
       title = "Slides",
@@ -152,8 +153,8 @@ class PdfDarkModeProcessorTest {
       readingMode = ReadingMode.PAPER,
       isSlideDeck = true,
     )
-    assertTrue(slideHtml.contains("#e5dbcb"))
-    assertTrue(slideHtml.contains(".slide.slide-light { background: #f5ede0"))
+    assertTrue(slideHtml.contains("#ded7cc"))
+    assertTrue(slideHtml.contains(".slide.slide-light { background: #f3efe8"))
     assertFalse(slideHtml.contains("filter: invert("))
   }
 }

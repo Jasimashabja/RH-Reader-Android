@@ -60,45 +60,45 @@ private data class FormatInk(
 )
 
 private val LightLibraryPalette = LibraryPalette(
-  canvasBg = 0xFFF6F7F9.toInt(),
+  canvasBg = 0xFFF6F6F5.toInt(),
   surfaceBg = 0xFFFFFFFF.toInt(),
-  surfaceBorder = 0x14521224,
-  dividerColor = 0x12521224,
-  spotlightBorder = 0x267D0A29,
-  textPrimary = 0xFF210911.toInt(),
-  textSecondary = 0xFF6B4E58.toInt(),
-  textMuted = 0xFF967A84.toInt(),
-  controlBg = 0x0F6E0826,
-  controlBorder = 0x1C6E0826,
-  controlText = 0xFF6E0A26.toInt(),
-  activeChipBg = 0xFF7D0A29.toInt(),
-  activeChipText = 0xFFFFF6EC.toInt(),
-  ripple = 0x14521224,
-  progressTrack = 0x14521224,
+  surfaceBorder = 0x165C4D3C,
+  dividerColor = 0x145C4D3C,
+  spotlightBorder = 0x308C765C,
+  textPrimary = 0xFF221D18.toInt(),
+  textSecondary = 0xFF665C51.toInt(),
+  textMuted = 0xFF8E8274.toInt(),
+  controlBg = 0x168C765C,
+  controlBorder = 0x268C765C,
+  controlText = 0xFF4F4336.toInt(),
+  activeChipBg = 0xFFE5D8C5.toInt(),
+  activeChipText = 0xFF241E19.toInt(),
+  ripple = 0x165C4D3C,
+  progressTrack = 0x185C4D3C,
   pagePaperBg = 0xFFFFFFFF.toInt(),
-  pageFoldFill = 0x1A6E0826,
-  pageStroke = 0x20521224,
+  pageFoldFill = 0x1C8C765C,
+  pageStroke = 0x225C4D3C,
 )
 
 private val DarkLibraryPalette = LibraryPalette(
-  canvasBg = 0xFF0C080A.toInt(),
-  surfaceBg = 0xFF161013.toInt(),
-  surfaceBorder = 0x1AFFF0E0,
-  dividerColor = 0x14FFF0E0,
-  spotlightBorder = 0x36FFF0E0,
-  textPrimary = 0xFFFFF5EB.toInt(),
-  textSecondary = 0xFFBFA6AF.toInt(),
-  textMuted = 0xFF8C737C.toInt(),
-  controlBg = 0x18FFF0E0,
-  controlBorder = 0x26FFF0E0,
-  controlText = 0xFFF3DEC8.toInt(),
-  activeChipBg = 0xFFF3DEC8.toInt(),
-  activeChipText = 0xFF240813.toInt(),
-  ripple = 0x1EFFF0E0,
-  progressTrack = 0x1CFFF0E0,
-  pagePaperBg = 0xFF1F151A.toInt(),
-  pageFoldFill = 0x26FFF0E0,
-  pageStroke = 0x24FFF0E0,
+  canvasBg = 0xFF0E0D0C.toInt(),
+  surfaceBg = 0xFF181614.toInt(),
+  surfaceBorder = 0x1CE8DAC6,
+  dividerColor = 0x14E8DAC6,
+  spotlightBorder = 0x38E8DAC6,
+  textPrimary = 0xFFF2E8DA.toInt(),
+  textSecondary = 0xFFB8ACA0.toInt(),
+  textMuted = 0xFF8C8175.toInt(),
+  controlBg = 0x1AE8DAC6,
+  controlBorder = 0x28E8DAC6,
+  controlText = 0xFFE6D6C0.toInt(),
+  activeChipBg = 0xFFE6D6C0.toInt(),
+  activeChipText = 0xFF231D18.toInt(),
+  ripple = 0x1EE8DAC6,
+  progressTrack = 0x1EE8DAC6,
+  pagePaperBg = 0xFF211E1B.toInt(),
+  pageFoldFill = 0x26E8DAC6,
+  pageStroke = 0x24E8DAC6,
 )
 
 /**
@@ -191,7 +191,7 @@ internal class QuickOpenView(
   private val onSearchStateChanged: () -> Unit = {},
 ) : FrameLayout(context) {
 
-  private val creamOnBurgundy = 0xFFFFF6EC.toInt()
+  private val espressoOnBeige = 0xFF241E19.toInt()
   private val limitPresets = intArrayOf(5, 10, 20, 50, 0)
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -403,6 +403,7 @@ internal class QuickOpenView(
         val next = limitPresets[(curIdx + 1) % limitPresets.size]
         historyLimit = next
         updateLimitChipText()
+        showGlassToast(if (next <= 0) "Keeping all files" else "Keeping last $next files", durationMs = 1500L)
         onChangeHistoryLimit(next)
       }
     }
@@ -458,10 +459,10 @@ internal class QuickOpenView(
     addView(scrollView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
     // Floating Liquid-Glass "+ Open" thumb capsule at bottom-right
-    openFabIcon = VectorIconView(context, IconKind.PLUS, creamOnBurgundy)
+    openFabIcon = VectorIconView(context, IconKind.PLUS, espressoOnBeige)
     openFabLabel = TextView(context).apply {
       text = "Open"
-      setTextColor(creamOnBurgundy)
+      setTextColor(espressoOnBeige)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       letterSpacing = 0.01f
@@ -496,7 +497,7 @@ internal class QuickOpenView(
 
     // Non-blocking Liquid Glass feedback / Undo capsule (bottom-start so it never overlaps + Open)
     toastMessage = TextView(context).apply {
-      setTextColor(creamOnBurgundy)
+      setTextColor(espressoOnBeige)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
@@ -563,6 +564,7 @@ internal class QuickOpenView(
     searchExpanded = false
     hideKeyboard()
     clearSearchQuietly()
+    searchBar.animate().cancel()
     searchBar.visibility = GONE
     onSearchStateChanged()
     updateFabVisibility()
@@ -688,18 +690,24 @@ internal class QuickOpenView(
     searchInput.setHintTextColor(p.textMuted)
     searchClearBtn.setTint(p.textMuted)
 
-    val fabTop = if (dark) 0xEB8A1134.toInt() else 0xEB7D0A29.toInt()
-    val fabBot = if (dark) 0xF55E0821.toInt() else 0xF552061C.toInt()
-    val fabShadow = if (dark) 0xCC000000.toInt() else 0x664A081D
+    val fabTop = if (dark) 0xF2EADCC8.toInt() else 0xF2EDE3D4.toInt()
+    val fabBot = if (dark) 0xF5DAC7AD.toInt() else 0xF5DFD2BE.toInt()
+    val fabRimTop = if (dark) 0xCCFFFDF9.toInt() else 0xDEFFFFFF.toInt()
+    val fabRimBot = if (dark) 0x36241E19 else 0x386E5E4B
+    val fabShadow = if (dark) 0xCC000000.toInt() else 0x383A2F22
     openFab.background = withRipple(
-      liquidGlassPanel(fabTop, fabBot, context.dpF(24f), 0x66FFF2E2, 0x1AFFF2E2, 0x22FFF2E2, context.dpF(0.9f)),
-      0x33FFF0E0,
+      liquidGlassPanel(fabTop, fabBot, context.dpF(24f), fabRimTop, fabRimBot, 0x3CFFFFFF, context.dpF(0.9f)),
+      0x245C4D3C,
     )
     openFab.setTintedElevation(9f, fabShadow)
 
-    val toastTop = if (dark) 0xE3240C15.toInt() else 0xDE3D0B1D.toInt()
-    val toastBot = if (dark) 0xEE13070C.toInt() else 0xEA280713.toInt()
-    toastPill.background = liquidGlassPanel(toastTop, toastBot, context.dpF(20f), 0x52FFF2E2, 0x18FFF2E2, 0x18FFF2E2, context.dpF(0.85f))
+    val toastTop = if (dark) 0xE6221E1A.toInt() else 0xF2EDE4D6.toInt()
+    val toastBot = if (dark) 0xF0161310.toInt() else 0xF5E1D5C3.toInt()
+    val toastRimTop = if (dark) 0x52E8DAC6 else 0xCCFFFFFF.toInt()
+    val toastRimBot = if (dark) 0x1AE8DAC6 else 0x386E5E4B
+    toastMessage.setTextColor(if (dark) 0xFFF0E6D8.toInt() else 0xFF241E19.toInt())
+    toastActionBtn.setTextColor(if (dark) 0xFFE6D6C0.toInt() else 0xFF705B42.toInt())
+    toastPill.background = liquidGlassPanel(toastTop, toastBot, context.dpF(20f), toastRimTop, toastRimBot, if (dark) 0x16E8DAC6 else 0x38FFFFFF, context.dpF(0.85f))
     toastPill.setTintedElevation(8f, fabShadow)
 
     rebuildRecentsList()
@@ -757,9 +765,9 @@ internal class QuickOpenView(
   private fun formatInkFor(ext: String, dark: Boolean): FormatInk =
     when (ext.lowercase()) {
       "pdf" -> if (dark) {
-        FormatInk(0xFFF3DEC8.toInt(), 0xFFF3DEC8.toInt(), 0x2A9F1239)
+        FormatInk(0xFFE6D6C0.toInt(), 0xFFD9C5A9.toInt(), 0x28B89F80)
       } else {
-        FormatInk(0xFF7D0A29.toInt(), 0xFF8F0B2F.toInt(), 0x168F0B2F)
+        FormatInk(0xFF6B5640.toInt(), 0xFF9C8468.toInt(), 0x1E9C8468)
       }
       "docx", "doc" -> if (dark) {
         FormatInk(0xFFA8C7FA.toInt(), 0xFF7AA7F5.toInt(), 0x223B82F6)
@@ -846,7 +854,7 @@ internal class QuickOpenView(
 
     val hasDocs = recents.isNotEmpty()
     controlsRow.visibility = if (hasDocs) VISIBLE else GONE
-    clearAllBtn.visibility = if (hasDocs) VISIBLE else GONE
+    clearAllBtn.visibility = if (recents.size >= 2) VISIBLE else GONE
     searchToggleBtn.visibility = if (recents.size >= 3 || searchExpanded) VISIBLE else GONE
     librarySummaryText.text = if (recents.size == 1) "1 document" else "${recents.size} documents"
     updateFabVisibility()
@@ -970,7 +978,7 @@ internal class QuickOpenView(
     return LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
       background = withRipple(roundRect(p.surfaceBg, context.dpF(18f), p.spotlightBorder, stroke1), p.ripple)
-      setTintedElevation(3f, if (darkTheme) 0x80000000.toInt() else 0x1F521224)
+      setTintedElevation(3f, if (darkTheme) 0x80000000.toInt() else 0x1F3A2F22)
       isClickable = true
       isLongClickable = true
       attachPressScale(0.986f)
@@ -1282,13 +1290,13 @@ internal class QuickOpenView(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER
         setPadding(context.dp(22f), context.dp(13f), context.dp(24f), context.dp(13f))
-        val topFill = if (darkTheme) 0xEB8A1134.toInt() else 0xEB7D0A29.toInt()
-        val botFill = if (darkTheme) 0xF55E0821.toInt() else 0xF552061C.toInt()
+        val topFill = if (darkTheme) 0xF2EADCC8.toInt() else 0xF2EDE3D4.toInt()
+        val botFill = if (darkTheme) 0xF5DAC7AD.toInt() else 0xF5DFD2BE.toInt()
         background = withRipple(
-          liquidGlassPanel(topFill, botFill, context.dpF(24f), 0x5EFFF2E2, 0x1AFFF2E2, 0x20FFF2E2, context.dpF(0.9f)),
-          0x33FFF0E0,
+          liquidGlassPanel(topFill, botFill, context.dpF(24f), 0xCCFFFDF9.toInt(), 0x366E5E4B, 0x3CFFFFFF, context.dpF(0.9f)),
+          0x245C4D3C,
         )
-        setTintedElevation(8f, if (darkTheme) 0xCC000000.toInt() else 0x554A081D)
+        setTintedElevation(8f, if (darkTheme) 0xCC000000.toInt() else 0x343A2F22)
         isClickable = true
         attachPressScale(0.96f)
         setOnClickListener {
@@ -1297,12 +1305,12 @@ internal class QuickOpenView(
           onPickDocument()
         }
 
-        val icon = VectorIconView(context, IconKind.FOLDER_OPEN, creamOnBurgundy)
+        val icon = VectorIconView(context, IconKind.FOLDER_OPEN, espressoOnBeige)
         addView(icon, LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)))
 
         val lbl = TextView(context).apply {
           text = "Open Document"
-          setTextColor(creamOnBurgundy)
+          setTextColor(espressoOnBeige)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
           typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         }

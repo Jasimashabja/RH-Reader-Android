@@ -13,9 +13,13 @@ import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 data class PdfPageSize(
   val widthPt: Int,
@@ -75,8 +79,33 @@ class PdfDocumentController private constructor(
   private val sizeLock = Any()
   private val closed = AtomicBoolean(false)
 
-  /** Exclusively serializes native PdfRenderer calls and final close(). */
-  private val renderExecutor = Executors.newSingleThreadExecutor { r ->
+  private class PrioritizedRenderTask(
+    private val priority: Int,
+    private val seq: Long,
+    private val block: Runnable,
+  ) : Runnable, Comparable<PrioritizedRenderTask> {
+    override fun run() = block.run()
+    override fun compareTo(other: PrioritizedRenderTask): Int {
+      val byPriority = priority.compareTo(other.priority)
+      if (byPriority != 0) return byPriority
+      // LIFO within same priority so the latest visible/scrolled page renders first!
+      return other.seq.compareTo(seq)
+    }
+  }
+
+  private val taskSeq = AtomicLong(0L)
+
+  /**
+   * Exclusively serializes native PdfRenderer calls and final close() with Priority-LIFO scheduling:
+   * Close (-1) > Visible Pages (0, newest first) > Prefetch (1, newest first).
+   */
+  private val renderExecutor = ThreadPoolExecutor(
+    1,
+    1,
+    0L,
+    TimeUnit.MILLISECONDS,
+    PriorityBlockingQueue(),
+  ) { r ->
     Thread(r, "rh-pdf-render").apply {
       isDaemon = true
       priority = Thread.NORM_PRIORITY + 1
@@ -90,7 +119,14 @@ class PdfDocumentController private constructor(
 
   private val cachedWidthsByPage = HashMap<PageIndexMode, MutableSet<Int>>()
   private val indexLock = Any()
-  private val inFlight = ConcurrentHashMap<PageCacheKey, Boolean>()
+  private class InFlightRender(
+    @Volatile var isStillRelevant: () -> Boolean,
+    @Volatile var onReady: (Int) -> Unit,
+    val started: AtomicBoolean = AtomicBoolean(false),
+    val promoted: AtomicBoolean = AtomicBoolean(false),
+  )
+
+  private val inFlight = ConcurrentHashMap<PageCacheKey, InFlightRender>()
   private val failedKeys = ConcurrentHashMap<PageCacheKey, Boolean>()
   private val prefetchGen = AtomicInteger(0)
   private var pendingPrefetchRunnable: Runnable? = null
@@ -166,93 +202,117 @@ class PdfDocumentController private constructor(
     darkMode: Boolean,
     isStillRelevant: () -> Boolean,
     onReady: (Int) -> Unit,
+    highPriority: Boolean = true,
   ) {
     if (closed.get() || pageIndex !in 0 until pageCount) return
     val targetWidth = bucketWidth(requestedWidthPx)
     val key = PageCacheKey(pageIndex, targetWidth, darkMode)
     if (bitmapCache.get(key) != null) return
-    if (inFlight.putIfAbsent(key, true) != null) return
+
+    val candidate = InFlightRender(
+      isStillRelevant = isStillRelevant,
+      onReady = onReady,
+      promoted = AtomicBoolean(highPriority),
+    )
+    val existing = inFlight.putIfAbsent(key, candidate)
+    val entry: InFlightRender
+    if (existing != null) {
+      if (!highPriority || existing.started.get()) return
+      // Upgrade stale prefetch entry to live visible relevance & promote once to priority 0.
+      existing.isStillRelevant = isStillRelevant
+      existing.onReady = onReady
+      if (!existing.promoted.compareAndSet(false, true)) return
+      entry = existing
+    } else {
+      entry = candidate
+    }
 
     try {
-      renderExecutor.execute {
-        if (closed.get() || !isStillRelevant()) {
-          inFlight.remove(key)
-          return@execute
-        }
-        if (bitmapCache.get(key) != null) {
-          inFlight.remove(key)
-          mainHandler.post { onReady(pageIndex) }
-          return@execute
-        }
+      val taskPriority = if (highPriority) 0 else 1
+      renderExecutor.execute(
+        PrioritizedRenderTask(taskPriority, taskSeq.incrementAndGet(), Runnable {
+          if (!entry.started.compareAndSet(false, true)) {
+            return@Runnable
+          }
+          if (closed.get() || !entry.isStillRelevant()) {
+            inFlight.remove(key, entry)
+            return@Runnable
+          }
+          if (bitmapCache.get(key) != null) {
+            inFlight.remove(key, entry)
+            mainHandler.post { if (!closed.get()) entry.onReady(pageIndex) }
+            return@Runnable
+          }
 
-        var refinedSize: PdfPageSize? = null
-        val rawBitmap = try {
-          renderer.openPage(pageIndex).use { page ->
-            val realSize = PdfPageSize(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
-            synchronized(sizeLock) {
-              if (knownSizes[pageIndex] != realSize) {
-                knownSizes[pageIndex] = realSize
-                refinedSize = realSize
+          var refinedSize: PdfPageSize? = null
+          val rawBitmap = try {
+            renderer.openPage(pageIndex).use { page ->
+              val realSize = PdfPageSize(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
+              synchronized(sizeLock) {
+                if (knownSizes[pageIndex] != realSize) {
+                  knownSizes[pageIndex] = realSize
+                  refinedSize = realSize
+                }
               }
+              rasterizeWithOomFallback(page, realSize.aspectRatio, targetWidth)
             }
-            rasterizeWithOomFallback(page, realSize.aspectRatio, targetWidth)
+          } catch (_: Throwable) {
+            null
           }
-        } catch (_: Throwable) {
-          null
-        }
 
-        refinedSize?.let { real ->
-          mainHandler.post {
-            if (!closed.get()) onPageSizeRefined?.invoke(pageIndex, real)
-          }
-        }
-
-        if (rawBitmap == null) {
-          failedKeys[key] = true
-          inFlight.remove(key)
-          mainHandler.post { onReady(pageIndex) }
-          return@execute
-        }
-
-        failedKeys.remove(key)
-
-        if (!darkMode) {
-          finishAndCache(key, rawBitmap, onReady)
-        } else {
-          try {
-            darkModeExecutor.execute {
-              if (closed.get()) {
-                rawBitmap.recycle()
-                inFlight.remove(key)
-                return@execute
-              }
-              try {
-                PdfDarkModeProcessor.applyInPlace(rawBitmap)
-              } catch (_: Throwable) {
-                // Keep raw bitmap cleanly on unexpected pixel error.
-              }
-              if (closed.get()) {
-                rawBitmap.recycle()
-                inFlight.remove(key)
-                return@execute
-              }
-              finishAndCache(key, rawBitmap, onReady)
+          refinedSize?.let { real ->
+            mainHandler.post {
+              if (!closed.get()) onPageSizeRefined?.invoke(pageIndex, real)
             }
-          } catch (_: RejectedExecutionException) {
-            rawBitmap.recycle()
-            inFlight.remove(key)
           }
-        }
-      }
+
+          if (rawBitmap == null) {
+            failedKeys[key] = true
+            inFlight.remove(key, entry)
+            mainHandler.post { if (!closed.get()) entry.onReady(pageIndex) }
+            return@Runnable
+          }
+
+          failedKeys.remove(key)
+
+          if (!darkMode) {
+            finishAndCache(key, entry, rawBitmap)
+          } else {
+            try {
+              darkModeExecutor.execute {
+                if (closed.get()) {
+                  rawBitmap.recycle()
+                  inFlight.remove(key, entry)
+                  return@execute
+                }
+                try {
+                  PdfDarkModeProcessor.applyInPlace(rawBitmap)
+                } catch (_: Throwable) {
+                  // Keep raw bitmap cleanly on unexpected pixel error.
+                }
+                if (closed.get()) {
+                  rawBitmap.recycle()
+                  inFlight.remove(key, entry)
+                  return@execute
+                }
+                finishAndCache(key, entry, rawBitmap)
+              }
+            } catch (_: RejectedExecutionException) {
+              rawBitmap.recycle()
+              inFlight.remove(key, entry)
+            }
+          }
+        }),
+      )
     } catch (_: RejectedExecutionException) {
-      inFlight.remove(key)
+      inFlight.remove(key, entry)
     }
   }
 
-  private fun finishAndCache(key: PageCacheKey, bmp: Bitmap, onReady: (Int) -> Unit) {
+  private fun finishAndCache(key: PageCacheKey, entry: InFlightRender, bmp: Bitmap) {
     if (closed.get()) {
       bmp.recycle()
-      inFlight.remove(key)
+      inFlight.remove(key, entry)
       return
     }
     bmp.setHasAlpha(false)
@@ -266,9 +326,9 @@ class PdfDocumentController private constructor(
       // Bitmap exceeded cache budget and was immediately evicted; avoid infinite re-render loop.
       failedKeys[key] = true
     }
-    inFlight.remove(key)
+    inFlight.remove(key, entry)
     mainHandler.post {
-      if (!closed.get()) onReady(key.pageIndex)
+      if (!closed.get()) entry.onReady(key.pageIndex)
     }
   }
 
@@ -317,6 +377,7 @@ class PdfDocumentController private constructor(
             darkMode = darkMode,
             isStillRelevant = { !closed.get() && prefetchGen.get() == gen },
             onReady = onReady,
+            highPriority = false,
           )
         }
       }
@@ -342,20 +403,20 @@ class PdfDocumentController private constructor(
     pendingPrefetchRunnable?.let { mainHandler.removeCallbacks(it) }
     darkModeExecutor.shutdownNow()
     try {
-      renderExecutor.execute {
-        bitmapCache.evictAll()
-        synchronized(indexLock) { cachedWidthsByPage.clear() }
-        inFlight.clear()
-        failedKeys.clear()
-        runCatching { renderer.close() }
-        runCatching { pfd.close() }
-        runCatching { tempFile?.delete() }
-        renderExecutor.shutdown()
-      }
+      renderExecutor.execute(
+        PrioritizedRenderTask(-1, taskSeq.incrementAndGet(), Runnable {
+          bitmapCache.evictAll()
+          synchronized(indexLock) { cachedWidthsByPage.clear() }
+          inFlight.clear()
+          failedKeys.clear()
+          runCatching { renderer.close() }
+          runCatching { pfd.close() }
+          runCatching { tempFile?.delete() }
+          renderExecutor.shutdown()
+        }),
+      )
     } catch (_: RejectedExecutionException) {
-      runCatching { renderer.close() }
-      runCatching { pfd.close() }
-      runCatching { tempFile?.delete() }
+      // Executor was already shut down; cleanup was already queued on renderExecutor.
     }
   }
 

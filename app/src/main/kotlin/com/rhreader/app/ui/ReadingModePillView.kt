@@ -13,8 +13,8 @@ import com.rhreader.app.ReadingMode
 
 /**
  * Flagship top-right Liquid Glass 3-mode reading switcher (White | Paper | Dark).
- * Features a smooth sliding frosted-cream active capsule behind the row (zero Z-occlusion),
- * Canvas vector icons, tactile haptics, and layout-safe slide physics.
+ * Styled in refined Warm Beige / Champagne Sand liquid glass (Light & Paper) and
+ * Smoked Umber glass with a Warm Beige active capsule (Dark), with zero Z-occlusion.
  */
 internal class ReadingModePillView(
   context: Context,
@@ -72,7 +72,7 @@ internal class ReadingModePillView(
   }
 
   private fun createSegment(mode: ReadingMode, iconKind: IconKind, title: String): Segment {
-    val icon = VectorIconView(context, iconKind, 0xFFFFF6EC.toInt())
+    val icon = VectorIconView(context, iconKind, 0xFF251F1A.toInt())
     val label = TextView(context).apply {
       text = title
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
@@ -122,27 +122,27 @@ internal class ReadingModePillView(
     currentMode = mode
     val (topFill, botFill, topRim, botRim, sheen, shadow) = when (mode) {
       ReadingMode.WHITE -> GlassSpec(
-        topFill = 0xD94A0D23.toInt(),
-        botFill = 0xE82D0715.toInt(),
-        topRim = 0x6AFFF2E2,
-        botRim = 0x20FFF2E2,
-        sheen = 0x20FFF2E2,
-        shadow = 0x5E3A0718,
+        topFill = 0xEDEEE5D8.toInt(),
+        botFill = 0xF2E2D6C5.toInt(),
+        topRim = 0xCCFFFFFF.toInt(),
+        botRim = 0x366E5E4B,
+        sheen = 0x3EFFFFFF,
+        shadow = 0x303A2F22,
       )
       ReadingMode.PAPER -> GlassSpec(
-        topFill = 0xDC3D1E1A.toInt(),
-        botFill = 0xEA261210.toInt(),
-        topRim = 0x62FFF2DF,
-        botRim = 0x1EFFF2DF,
-        sheen = 0x1EFFF2DF,
-        shadow = 0x5A2E170F,
+        topFill = 0xEDE7DCCB.toInt(),
+        botFill = 0xF2DBCEBA.toInt(),
+        topRim = 0xB8FFFDF8.toInt(),
+        botRim = 0x3C6E5E4B,
+        sheen = 0x34FFFFFF,
+        shadow = 0x343A2F22,
       )
       ReadingMode.DARK -> GlassSpec(
-        topFill = 0xDE240C15.toInt(),
-        botFill = 0xEC13070C.toInt(),
-        topRim = 0x58FFF2E2,
-        botRim = 0x18FFF2E2,
-        sheen = 0x18FFF2E2,
+        topFill = 0xE2221E1A.toInt(),
+        botFill = 0xEE161310.toInt(),
+        topRim = 0x54E8DAC6,
+        botRim = 0x1AE8DAC6,
+        sheen = 0x16E8DAC6,
         shadow = 0xCC000000.toInt(),
       )
     }
@@ -154,35 +154,38 @@ internal class ReadingModePillView(
       topRim = topRim,
       bottomRim = botRim,
       sheenTop = sheen,
-      strokePx = context.dpF(0.85f).coerceAtLeast(1f),
+      strokePx = context.dpF(0.9f).coerceAtLeast(1f),
     )
     setTintedElevation(8f, shadow)
 
+    // Active sliding capsule: crisp alabaster ivory over warm beige (White/Paper),
+    // and warm champagne beige over smoked umber (Dark).
     val thumbTop = when (mode) {
-      ReadingMode.WHITE -> 0xFAFFFDFB.toInt()
-      ReadingMode.PAPER -> 0xFAF8EFE0.toInt()
-      ReadingMode.DARK -> 0xF5FFF4E8.toInt()
+      ReadingMode.WHITE -> 0xFDFFFDF9.toInt()
+      ReadingMode.PAPER -> 0xFDFBF8F2.toInt()
+      ReadingMode.DARK -> 0xF5E9DCC8.toInt()
     }
     val thumbBot = when (mode) {
-      ReadingMode.WHITE -> 0xF2F7EDE4.toInt()
-      ReadingMode.PAPER -> 0xF2EFE2CC.toInt()
-      ReadingMode.DARK -> 0xEEF0DFCE.toInt()
+      ReadingMode.WHITE -> 0xF7F6EFE5.toInt()
+      ReadingMode.PAPER -> 0xF7F1E9DC.toInt()
+      ReadingMode.DARK -> 0xEEDCCBB3.toInt()
     }
+    val thumbBotRim = if (mode == ReadingMode.DARK) 0x30221C16 else 0x246E5E4B
     activeThumb.background = liquidGlassPanel(
       topFill = thumbTop,
       bottomFill = thumbBot,
       radiusPx = context.dpF(16.5f),
       topRim = 0xFFFFFFFF.toInt(),
-      bottomRim = 0x24521224,
-      sheenTop = 0x33FFFFFF,
-      strokePx = context.dpF(0.7f).coerceAtLeast(1f),
+      bottomRim = thumbBotRim,
+      sheenTop = 0x38FFFFFF,
+      strokePx = context.dpF(0.75f).coerceAtLeast(1f),
     )
 
-    val activeInk = when (mode) {
-      ReadingMode.PAPER -> 0xFF331812.toInt()
-      else -> 0xFF3A0819.toInt()
+    val activeInk = 0xFF231D18.toInt()
+    val inactiveInk = when (mode) {
+      ReadingMode.DARK -> 0xC8E5D7C3.toInt()
+      else -> 0xFF685C50.toInt()
     }
-    val inactiveInk = 0xCCFFF2E2.toInt()
 
     for (seg in segments) {
       val active = seg.mode == mode
@@ -205,7 +208,10 @@ internal class ReadingModePillView(
     val activeSeg = segments.firstOrNull { it.mode == currentMode } ?: return
     val targetW = activeSeg.container.width
     val targetH = activeSeg.container.height
-    if (targetW <= 0 || targetH <= 0) return
+    if (targetW <= 0 || targetH <= 0) {
+      isSlidingThumb = false
+      return
+    }
 
     val targetX = activeSeg.container.left.toFloat()
     val lp = activeThumb.layoutParams
@@ -229,6 +235,20 @@ internal class ReadingModePillView(
       activeThumb.translationX = targetX
     }
     thumbInitialized = true
+  }
+
+  override fun onVisibilityChanged(changedView: View, visibility: Int) {
+    super.onVisibilityChanged(changedView, visibility)
+    if (visibility != VISIBLE) {
+      activeThumb.animate().cancel()
+      isSlidingThumb = false
+    }
+  }
+
+  override fun onDetachedFromWindow() {
+    super.onDetachedFromWindow()
+    activeThumb.animate().cancel()
+    isSlidingThumb = false
   }
 
   private data class GlassSpec(

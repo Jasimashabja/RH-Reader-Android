@@ -59,7 +59,8 @@ internal class PdfCanvasView(
   private val sideMarginPx = context.dpF(8f)
   private val baseTopPadPx = context.dpF(8f)
   private val baseBottomPadPx = context.dpF(40f)
-  private val shadowOffsetPx = context.dpF(2.5f)
+  private val shadowOffsetPx = context.dpF(2.0f)
+  private val ambientSpreadPx = context.dpF(2.5f)
   private val basePageRadiusPx = context.dpF(4f)
   private val scrubberTouchZonePx = context.dpF(28f)
   private var isScrubbingFastBar = false
@@ -83,7 +84,6 @@ internal class PdfCanvasView(
   private val maxFlingVel = ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
 
   private var readingMode = initialReadingMode
-  private var pageRotationDeg = 0
   private val darkMode: Boolean get() = readingMode == ReadingMode.DARK
   @Volatile private var singlePageMode = initialSinglePageMode
   @Volatile private var currentPage = initialPage.coerceIn(0, (controller.pageCount - 1).coerceAtLeast(0))
@@ -161,6 +161,7 @@ internal class PdfCanvasView(
   // Pre-allocated Paints & RectFs (ZERO allocations in onDraw!)
   private val cardPaint = Paint()
   private val shadowPaint = Paint()
+  private val ambientShadowPaint = Paint()
   private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = context.dpF(1f).coerceAtLeast(1f)
@@ -169,35 +170,46 @@ internal class PdfCanvasView(
     style = Paint.Style.FILL
   }
   private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-  // Archival book-paper optical filter: maps #FFFFFF -> #F5EDE0 warm ivory and #000000 -> #18130E matte espresso.
+  // Calibrated Matte Cotton Paper optical matrix (14.04:1 WCAG AAA contrast, zero yellow cast):
+  // Combines 88% print-ink desaturation with #FFFFFF -> #F3EFE8 cotton stone & #000000 -> #22211F matte charcoal.
   private val paperColorFilter = ColorMatrixColorFilter(
     ColorMatrix(
       floatArrayOf(
-        0.8667f, 0f, 0f, 0f, 24f,
-        0f, 0.8549f, 0f, 0f, 19f,
-        0f, 0f, 0.8235f, 0f, 14f,
+        0.74216f, 0.07034f, 0.00710f, 0f, 34.0f,
+        0.02061f, 0.78023f, 0.00700f, 0f, 33.0f,
+        0.02011f, 0.06765f, 0.70048f, 0f, 31.0f,
         0f, 0f, 0f, 1f, 0f,
       ),
     ),
   )
+  private val paperBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = context.dpF(1f).coerceAtLeast(1f)
+    color = 0x55FFFDF9
+  }
+  private val paperEdgeShadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = context.dpF(3.5f)
+    color = 0x0A2E261E
+  }
   private val spinnerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = context.dpF(2f)
-    color = 0x2E8F0B2F
+    color = 0x339C8468
   }
   private val spinnerArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = context.dpF(2f)
     strokeCap = Paint.Cap.ROUND
-    color = 0xFF8F0B2F.toInt()
+    color = 0xFF9C8468.toInt()
   }
   private val errorTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     textSize = context.dpF(12.5f)
     textAlign = Paint.Align.CENTER
   }
   private val drawRect = RectF()
-  private val rotatedDrawRect = RectF()
   private val shadowRect = RectF()
+  private val ambientShadowRect = RectF()
   private val pageClipPath = Path()
   private val pageRevealMs = HashMap<Int, Long>(16)
   private val spinnerRect = RectF()
@@ -338,30 +350,34 @@ internal class PdfCanvasView(
       ReadingMode.WHITE -> {
         setBackgroundColor(0xFFECEDF0.toInt())
         cardPaint.color = Color.WHITE
-        shadowPaint.color = 0x160F172A
+        shadowPaint.color = 0x140F172A
+        ambientShadowPaint.color = 0x0A0F172A
         rimPaint.color = 0x120F172A
         errorTextPaint.color = 0xFF4B5563.toInt()
-        val edgeColor = 0x448F0B2F
+        val edgeColor = 0x449C8468
         topEdge.color = edgeColor; bottomEdge.color = edgeColor
         leftEdge.color = edgeColor; rightEdge.color = edgeColor
       }
       ReadingMode.PAPER -> {
-        setBackgroundColor(0xFFE5DBCB.toInt())
-        cardPaint.color = 0xFFF5EDE0.toInt()
-        shadowPaint.color = 0x203E2A14
-        rimPaint.color = 0x1C6E5233
-        errorTextPaint.color = 0xFF5C4B3E.toInt()
-        val edgeColor = 0x4A6E242E
+        // Calm architectural sandstone desk with crisp natural cotton sheet (#F3EFE8)
+        setBackgroundColor(0xFFDED7CC.toInt())
+        cardPaint.color = 0xFFF3EFE8.toInt()
+        shadowPaint.color = 0x1E30261C
+        ambientShadowPaint.color = 0x0E30261C
+        rimPaint.color = 0x22685B4C
+        errorTextPaint.color = 0xFF5A5248.toInt()
+        val edgeColor = 0x448C765C
         topEdge.color = edgeColor; bottomEdge.color = edgeColor
         leftEdge.color = edgeColor; rightEdge.color = edgeColor
       }
       ReadingMode.DARK -> {
-        setBackgroundColor(0xFF0A0709.toInt())
+        setBackgroundColor(0xFF0D0C0B.toInt())
         cardPaint.color = 0xFF0E1016.toInt()
-        shadowPaint.color = 0x4A000000
-        rimPaint.color = 0x16FFFFFF
-        errorTextPaint.color = 0xFF9CA3AF.toInt()
-        val edgeColor = 0x55F3DEC8
+        shadowPaint.color = 0x42000000
+        ambientShadowPaint.color = 0x20000000
+        rimPaint.color = 0x18E8DAC6
+        errorTextPaint.color = 0xFFB8AEA0.toInt()
+        val edgeColor = 0x55E5D6C0
         topEdge.color = edgeColor; bottomEdge.color = edgeColor
         leftEdge.color = edgeColor; rightEdge.color = edgeColor
       }
@@ -540,38 +556,9 @@ internal class PdfCanvasView(
 
   private fun basePageWidthPx(): Float = (width - sideMarginPx * 2f).coerceAtLeast(180f)
 
-  fun rotatePages90(): Int {
-    pageRotationDeg = (pageRotationDeg + 90) % 360
-    isScrubbingFastBar = false
-    cancelFlingAndAnimations()
-    releaseAllEdges()
-    zoom = 1f
-    renderScale = 1f
-    panX = 0f
-    panY = 0f
-    pagerDragX = 0f
-    onZoomChanged(1f)
-    if (width > 0 && height > 0 && controller.pageCount > 0) {
-      rebuildContinuousLayout()
-      if (!singlePageMode) {
-        val topMargin = topInsetPx + baseTopPadPx
-        scrollYPos = clampScrollY(pageTops[currentPage] - topMargin)
-        initialScrollPending = false
-      }
-      triggerPrefetch()
-    }
-    invalidate()
-    return pageRotationDeg
-  }
-
-  private fun effectiveAspectRatio(pageIndex: Int): Float {
-    val raw = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
-    return if (pageRotationDeg % 180 != 0) (1f / raw).coerceIn(0.08f, 12.0f) else raw
-  }
-
   /** Fits Single-Page mode inside the exact same [basePageWidthPx] so portrait PDFs never resize on toggle. */
   private fun singlePageFittedSize(pageIndex: Int, vpW: Int, vpH: Int): Pair<Float, Float> {
-    val aspect = effectiveAspectRatio(pageIndex)
+    val aspect = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
     val contentW = (vpW - sideMarginPx * 2f).coerceAtLeast(180f)
     val availH = (vpH - topInsetPx - bottomInsetPx - baseTopPadPx * 2f).coerceAtLeast(180f)
     val fittedW = minOf(contentW, availH * aspect)
@@ -594,7 +581,7 @@ internal class PdfCanvasView(
     val scaledW = basePageWidthPx() * zoom
     var pagesTotalH = 0f
     for (i in 0 until controller.pageCount) {
-      val h = scaledW / effectiveAspectRatio(i)
+      val h = scaledW / controller.getPageSize(i).aspectRatio.coerceIn(0.08f, 12.0f)
       pageHeights[i] = h
       pagesTotalH += h + if (i > 0) pageGapPx else 0f
     }
@@ -828,22 +815,16 @@ internal class PdfCanvasView(
 
   private fun renderWidthForPage(pageIndex: Int, scale: Float = renderScale): Int {
     if (width <= 0 || height <= 0) return 1024
-    val effAspect = effectiveAspectRatio(pageIndex)
+    val aspect = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
     val availH = (height - topInsetPx - bottomInsetPx - (baseTopPadPx * 2f).roundToInt()).coerceAtLeast(180)
-    val fittedVisualW = PdfDocumentController.fittedWidthPx(
+    return PdfDocumentController.fittedWidthPx(
       viewportWidthPx = width,
       viewportHeightPx = availH,
-      aspectRatio = effAspect,
+      aspectRatio = aspect,
       singlePageMode = singlePageMode,
       horizontalInsetPx = (sideMarginPx * 2f).roundToInt(),
       scale = scale.coerceIn(1f, 4.5f),
     )
-    if (pageRotationDeg % 180 != 0) {
-      // When rotated 90/270 deg, the bitmap's width spans the visual height (fittedVisualW / effAspect).
-      val visualH = fittedVisualW.toFloat() / effAspect
-      return maxOf(fittedVisualW, visualH.roundToInt()).coerceAtLeast(240)
-    }
-    return fittedVisualW
   }
 
   private fun triggerPrefetch() {
@@ -1096,7 +1077,7 @@ internal class PdfCanvasView(
 
     val baseAlpha = if (isScrubbingFastBar) 235 else if (darkMode) 170 else 155
     val a = (baseAlpha * alphaFactor).roundToInt().coerceIn(0, 255)
-    val sbRgb = when (readingMode) { ReadingMode.DARK -> 0x00F3DEC8; ReadingMode.PAPER -> 0x006E2822; ReadingMode.WHITE -> 0x008F0B2F }
+    val sbRgb = when (readingMode) { ReadingMode.DARK -> 0x00E6D6C0; ReadingMode.PAPER -> 0x008C765C; ReadingMode.WHITE -> 0x009C8468 }
     scrollbarPaint.color = (a shl 24) or sbRgb
 
     val activeBarW = if (isScrubbingFastBar) scrollbarWidthPx * 1.65f else scrollbarWidthPx
@@ -1128,16 +1109,25 @@ internal class PdfCanvasView(
   }
 
   private fun drawPageFrame(canvas: Canvas, rect: RectF, cornerR: Float) {
+    ambientShadowRect.set(
+      rect.left - ambientSpreadPx * 0.5f,
+      rect.top + shadowOffsetPx,
+      rect.right + ambientSpreadPx * 0.5f,
+      rect.bottom + shadowOffsetPx + ambientSpreadPx,
+    )
     shadowRect.set(
       rect.left,
-      rect.top + shadowOffsetPx,
+      rect.top + shadowOffsetPx * 0.75f,
       rect.right,
       rect.bottom + shadowOffsetPx,
     )
     if (cornerR > 0.5f) {
+      val ambR = cornerR + ambientSpreadPx * 0.4f
+      canvas.drawRoundRect(ambientShadowRect, ambR, ambR, ambientShadowPaint)
       canvas.drawRoundRect(shadowRect, cornerR, cornerR, shadowPaint)
       canvas.drawRoundRect(rect, cornerR, cornerR, cardPaint)
     } else {
+      canvas.drawRect(ambientShadowRect, ambientShadowPaint)
       canvas.drawRect(shadowRect, shadowPaint)
       canvas.drawRect(rect, cardPaint)
     }
@@ -1153,31 +1143,25 @@ internal class PdfCanvasView(
   ) {
     bmpPaint.alpha = alpha
     bmpPaint.colorFilter = if (applyPaperEffect) paperColorFilter else null
-    val needSave = cornerR > 0.5f || pageRotationDeg != 0
-    val save = if (needSave) canvas.save() else 0
+    val save = if (cornerR > 0.5f) canvas.save() else 0
     if (cornerR > 0.5f) {
       pageClipPath.reset()
       pageClipPath.addRoundRect(rect, cornerR, cornerR, Path.Direction.CW)
       canvas.clipPath(pageClipPath)
     }
-    if (pageRotationDeg != 0) {
-      val cx = rect.centerX()
-      val cy = rect.centerY()
-      canvas.rotate(pageRotationDeg.toFloat(), cx, cy)
-      val drawW = if (pageRotationDeg % 180 != 0) rect.height() else rect.width()
-      val drawH = if (pageRotationDeg % 180 != 0) rect.width() else rect.height()
-      rotatedDrawRect.set(cx - drawW * 0.5f, cy - drawH * 0.5f, cx + drawW * 0.5f, cy + drawH * 0.5f)
-      canvas.drawBitmap(bmp, null, rotatedDrawRect, bmpPaint)
-      if (applyPaperEffect) {
-        canvas.drawRect(rotatedDrawRect, paperGrainPaint)
-      }
-    } else {
-      canvas.drawBitmap(bmp, null, rect, bmpPaint)
-      if (applyPaperEffect) {
-        canvas.drawRect(rect, paperGrainPaint)
-      }
+    canvas.drawBitmap(bmp, null, rect, bmpPaint)
+    if (applyPaperEffect) {
+      // Physically anchor cotton-rag paper fibers via Canvas transform (zero shared-shader DisplayList mutation).
+      val grainScale = zoom.coerceIn(1f, 3f)
+      val grainSave = canvas.save()
+      canvas.translate(rect.left, rect.top)
+      canvas.scale(grainScale, grainScale)
+      canvas.drawRect(0f, 0f, rect.width() / grainScale, rect.height() / grainScale, paperGrainPaint)
+      canvas.restoreToCount(grainSave)
+      canvas.drawRect(rect, paperEdgeShadePaint)
+      canvas.drawLine(rect.left, rect.top + 1f, rect.right, rect.top + 1f, paperBevelPaint)
     }
-    if (needSave) {
+    if (cornerR > 0.5f) {
       canvas.restoreToCount(save)
     }
     bmpPaint.colorFilter = null
@@ -1273,9 +1257,13 @@ internal class PdfCanvasView(
     val top = (scrubTouchY - bubbleH * 0.5f).coerceIn(minTop, maxTop)
     scrubBubbleRect.set(left, top, right, top + bubbleH)
 
-    scrubBubbleBgPaint.color = when (readingMode) { ReadingMode.DARK -> 0xE31C0A11.toInt(); ReadingMode.PAPER -> 0xE33B1D19.toInt(); ReadingMode.WHITE -> 0xDF3D0B1D.toInt() }
-    scrubBubbleRimPaint.color = if (darkMode) 0x48FFF0E0 else 0x52FFF0E0
-    scrubBubbleTextPaint.color = 0xFFFFF5EB.toInt()
+    scrubBubbleBgPaint.color = when (readingMode) {
+      ReadingMode.DARK -> 0xE6201C18.toInt()
+      ReadingMode.PAPER -> 0xF0E6DBCA.toInt()
+      ReadingMode.WHITE -> 0xF0EDE4D6.toInt()
+    }
+    scrubBubbleRimPaint.color = if (darkMode) 0x54E8DAC6 else 0x486E5E4B
+    scrubBubbleTextPaint.color = if (darkMode) 0xFFF0E6D8.toInt() else 0xFF241E19.toInt()
 
     val r = bubbleH * 0.5f
     canvas.drawRoundRect(scrubBubbleRect, r, r, scrubBubbleBgPaint)
@@ -1687,24 +1675,44 @@ internal class PdfCanvasView(
     const val SCROLLER_SINGLE_PAN = 2
     const val SCROLLER_PAGER_SNAP = 3
 
-    // Process-wide shared 16 KB procedural cotton-rag fiber grain (zero per-document allocation).
+    // Process-wide shared 64 KB seamless 128x128 cold-press cotton-rag fiber grain (neutral stone, zero yellow specks).
     val paperGrainPaint: Paint by lazy {
-      val sz = 64
+      val sz = 128
       val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-      val px = IntArray(sz * sz)
-      var s = 0x5EED1234
-      for (i in px.indices) {
+      val raw = IntArray(sz * sz)
+      var s = 0x7A4D19E5
+      for (i in raw.indices) {
         s = s * 1664525 + 1013904223
-        val n = (s ushr 24) and 0xFF
-        val warm = (n and 0x0F)
-        val r = (180 + warm * 4).coerceAtMost(255)
-        val g = (158 + warm * 4).coerceAtMost(242)
-        val b = (128 + warm * 3).coerceAtMost(218)
-        val a = if ((n and 0x3F) < 26) 9 else 4
-        px[i] = (a shl 24) or (r shl 16) or (g shl 8) or b
+        raw[i] = (s ushr 24) and 0xFF
+      }
+      val px = IntArray(sz * sz)
+      for (y in 0 until sz) {
+        val yPrev = ((y - 1) and 127) * sz
+        val yCur = y * sz
+        val yNext = ((y + 1) and 127) * sz
+        for (x in 0 until sz) {
+          val xPrev = (x - 1) and 127
+          val xNext = (x + 1) and 127
+          // Soft horizontal cotton filament smoothing + fine isotropic tooth
+          val fine = raw[yCur + x]
+          val horizFiber = (raw[yCur + xPrev] + fine * 2 + raw[yCur + xNext]) ushr 2
+          val vertFiber = (raw[yPrev + x] + fine * 2 + raw[yNext + x]) ushr 2
+          val blend = (horizFiber * 5 + vertFiber * 3 + fine * 2) / 10
+          if (blend >= 134) {
+            // Subtle pale cotton fiber catchlight
+            val a = ((blend - 134) / 15).coerceIn(1, 9)
+            px[yCur + x] = (a shl 24) or 0x00FAF7F2
+          } else if (blend <= 120) {
+            // Subtle neutral mineral micro-tooth (no yellow!)
+            val a = ((120 - blend) / 14).coerceIn(1, 10)
+            px[yCur + x] = (a shl 24) or 0x004B463F
+          } else {
+            px[yCur + x] = 0
+          }
+        }
       }
       bmp.setPixels(px, 0, sz, 0, 0, sz, sz)
-      Paint().apply {
+      Paint(Paint.FILTER_BITMAP_FLAG).apply {
         shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
       }
     }

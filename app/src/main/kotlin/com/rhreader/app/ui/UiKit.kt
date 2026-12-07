@@ -181,7 +181,7 @@ internal fun liquidGlassPanel(
 internal class SpinnerView(
   context: Context,
   strokeDp: Float = 2.2f,
-  color: Int = 0xFF8F0B2F.toInt(),
+  color: Int = 0xFF9C8468.toInt(),
 ) : View(context) {
   private val strokePx = context.dpF(strokeDp)
   private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -222,7 +222,7 @@ internal class SpinnerView(
   }
 }
 
-internal enum class IconKind { FOLDER_OPEN, TRASH, SEARCH, CLOSE, SUN, PAPER, MOON, PLUS, ARROW_RIGHT, BOOKMARK, BOOKMARK_FILLED, ROTATE, SHARE, CHEVRON_UP, CHEVRON_DOWN }
+internal enum class IconKind { FOLDER_OPEN, TRASH, SEARCH, CLOSE, SUN, PAPER, MOON, PLUS, ARROW_RIGHT, BOOKMARK, BOOKMARK_FILLED, SHARE, CHEVRON_UP, CHEVRON_DOWN }
 
 /** Crisp Canvas-drawn geometric vector icons (1.8px architectural stroke, zero XML bloat). */
 internal class VectorIconView(
@@ -238,7 +238,6 @@ internal class VectorIconView(
     color = tintColor
   }
   private val path = Path()
-  private val rotateArcRect = RectF(5.2f, 5.2f, 18.8f, 18.8f)
 
   fun setKind(nextKind: IconKind) {
     if (kind != nextKind) {
@@ -372,15 +371,6 @@ internal class VectorIconView(
         canvas.drawPath(path, paint)
         paint.style = Paint.Style.STROKE
       }
-      IconKind.ROTATE -> {
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 1.85f
-        canvas.drawArc(rotateArcRect, -40f, 285f, false, paint)
-        path.moveTo(16.6f, 4.4f)
-        path.lineTo(19.2f, 8.2f)
-        path.lineTo(14.8f, 8.8f)
-        canvas.drawPath(path, paint)
-      }
       IconKind.SHARE -> {
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.85f
@@ -465,8 +455,8 @@ internal class PageSkeletonView(
 
   fun applyTheme(dark: Boolean) {
     isDark = dark
-    cardPaint.color = if (dark) 0xFF151013.toInt() else 0xFFFFFFFF.toInt()
-    rimPaint.color = if (dark) 0x1EFFF0E0 else 0x166E0826
+    cardPaint.color = if (dark) 0xFF171513.toInt() else 0xFFFFFFFF.toInt()
+    rimPaint.color = if (dark) 0x1EE8DAC6 else 0x185C4D3C
     invalidate()
   }
 
@@ -489,7 +479,7 @@ internal class PageSkeletonView(
       if (y + lineH > h * 0.86f) break
       val wave = 0.5f + 0.5f * kotlin.math.sin((phase - idx * 0.09f) * 6.2831853f)
       val baseAlpha = if (isDark) (18 + (wave * 18).toInt()) else (14 + (wave * 16).toInt())
-      linePaint.color = (baseAlpha shl 24) or (if (isDark) 0x00FFF0E0 else 0x00521224)
+      linePaint.color = (baseAlpha shl 24) or (if (isDark) 0x00E8DAC6 else 0x005C4D3C)
       val curH = if (idx == 0) lineH * 1.35f else lineH
       lineRect.set(padX, y, padX + usableW * wf, y + curH)
       canvas.drawRoundRect(lineRect, lineCornerPx, lineCornerPx, linePaint)

@@ -60,7 +60,7 @@ private class BookmarkTicksView(context: Context) : View(context) {
 
 /**
  * Unified floating bottom-docked Liquid Glass Navigation & Tools Sheet:
- * - Row 1 (drag handle + title bar): Document filename + quiet Bookmark / Rotate / Share icons
+ * - Row 1 (drag handle + title bar): Document filename + quiet Bookmark / Share icons
  * - Row 2 (primary bar): Single-line tabular counter + Scroll/Single or A-/100%/A+ switcher
  * - PDF mode: Scrubber with bookmark ticks, 1-gesture scrub-release, saved bookmark chips, numeric jump
  * - Office / Markdown / Text mode: Native zero-dep Find-in-Document with live match stepping
@@ -72,7 +72,6 @@ internal class JumpToPageOverlayView(
   private val onJumpToPage: (Int) -> Unit,
   private val onToggleSinglePageMode: () -> Unit,
   private val onToggleBookmark: (pageZeroBased: Int) -> List<Int>,
-  private val onRotatePdf: () -> Unit,
   private val onShareDocument: () -> Unit,
   private val onFindQuery: (query: String, onResult: (active: Int, total: Int) -> Unit) -> Unit,
   private val onFindStep: (forward: Boolean) -> Unit,
@@ -81,9 +80,9 @@ internal class JumpToPageOverlayView(
   private val onAdjustTextZoom: (deltaPercent: Int) -> Int,
 ) : FrameLayout(context) {
 
-  private val accentBurgundy = 0xFF7D0A29.toInt()
-  private val accentCream = 0xFFF4E0CC.toInt()
-  private val creamOnBurgundy = 0xFFFFF6EC.toInt()
+  private val accentSand = 0xFF9C8468.toInt()
+  private val accentBeige = 0xFFE6D6C0.toInt()
+  private val espressoOnBeige = 0xFF241E19.toInt()
   private val dismissThresholdPx = context.dpF(56f)
 
   private val sheet: LinearLayout
@@ -92,8 +91,6 @@ internal class JumpToPageOverlayView(
   private val docTitleView: TextView
   private val bookmarkBtn: FrameLayout
   private val bookmarkIcon: VectorIconView
-  private val rotateBtn: FrameLayout
-  private val rotateIcon: VectorIconView
   private val shareBtn: FrameLayout
   private val shareIcon: VectorIconView
 
@@ -211,7 +208,7 @@ internal class JumpToPageOverlayView(
     )
     sheet.addView(dragZone, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-    // Row 1: Quiet document filename on left + subtle utility icons (Bookmark / Rotate / Share) on right
+    // Row 1: Quiet document filename on left + subtle utility icons (Bookmark / Share) on right
     val titleToolsRow = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -243,28 +240,6 @@ internal class JumpToPageOverlayView(
       }
     }
     titleToolsRow.addView(bookmarkBtn, LinearLayout.LayoutParams(context.dp(32f), context.dp(32f)))
-
-    rotateIcon = VectorIconView(context, IconKind.ROTATE)
-    rotateBtn = FrameLayout(context).apply {
-      isClickable = true
-      contentDescription = "Rotate 90 degrees"
-      attachPressScale(0.9f)
-      addView(rotateIcon, LayoutParams(context.dp(16.5f), context.dp(16.5f), Gravity.CENTER))
-      setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        rotateIcon.animate().cancel()
-        rotateIcon.rotation = 0f
-        rotateIcon.animate().rotation(90f).setDuration(200L).setInterpolator(SnappyOutInterpolator)
-          .withEndAction { rotateIcon.rotation = 0f }.start()
-        onRotatePdf()
-      }
-    }
-    titleToolsRow.addView(
-      rotateBtn,
-      LinearLayout.LayoutParams(context.dp(32f), context.dp(32f)).apply {
-        marginStart = context.dp(2f)
-      },
-    )
 
     shareIcon = VectorIconView(context, IconKind.SHARE)
     shareBtn = FrameLayout(context).apply {
@@ -538,7 +513,7 @@ internal class JumpToPageOverlayView(
       attachPressScale(0.94f)
       setOnClickListener { submit() }
     }
-    goIcon = VectorIconView(context, IconKind.ARROW_RIGHT, creamOnBurgundy)
+    goIcon = VectorIconView(context, IconKind.ARROW_RIGHT, espressoOnBeige)
     goButton.addView(goIcon, LayoutParams(context.dp(18f), context.dp(18f), Gravity.CENTER))
     pdfActionRow.addView(
       goButton,
@@ -732,15 +707,14 @@ internal class JumpToPageOverlayView(
 
     setTitleText(documentTitle)
 
+    val multiPage = totalPages > 1
     bookmarkBtn.visibility = VISIBLE
-    rotateBtn.visibility = VISIBLE
     shareBtn.visibility = if (canShare) VISIBLE else GONE
-    segmentTrack.visibility = VISIBLE
+    segmentTrack.visibility = if (multiPage) VISIBLE else GONE
     textScaleGroup.visibility = GONE
     pdfSection.visibility = VISIBLE
     docFindSection.visibility = GONE
 
-    val multiPage = totalPages > 1
     scrubContainer.visibility = if (multiPage) VISIBLE else GONE
     pdfActionRow.visibility = if (multiPage) VISIBLE else GONE
 
@@ -783,7 +757,6 @@ internal class JumpToPageOverlayView(
     setTitleText(documentTitle)
 
     bookmarkBtn.visibility = GONE
-    rotateBtn.visibility = GONE
     shareBtn.visibility = if (canShare) VISIBLE else GONE
     segmentTrack.visibility = if (isSlideDeck) VISIBLE else GONE
     textScaleGroup.visibility = if (isSlideDeck) GONE else VISIBLE
@@ -823,26 +796,26 @@ internal class JumpToPageOverlayView(
     val stroke1 = context.dp(1f).coerceAtLeast(1)
 
     val topFill = when (mode) {
-      ReadingMode.DARK -> 0xEB1D0D15.toInt()
-      ReadingMode.PAPER -> 0xF4FBF4E8.toInt()
-      ReadingMode.WHITE -> 0xF5FFFFFF.toInt()
+      ReadingMode.DARK -> 0xEE1F1C18.toInt()
+      ReadingMode.PAPER -> 0xF5F7F3EC.toInt()
+      ReadingMode.WHITE -> 0xF5FCF9F5.toInt()
     }
     val botFill = when (mode) {
-      ReadingMode.DARK -> 0xF212080D.toInt()
-      ReadingMode.PAPER -> 0xF8F0E5D2.toInt()
-      ReadingMode.WHITE -> 0xFAF6F7F9.toInt()
+      ReadingMode.DARK -> 0xF5151310.toInt()
+      ReadingMode.PAPER -> 0xFAEDE6DA.toInt()
+      ReadingMode.WHITE -> 0xFAF2ECE3.toInt()
     }
-    val topRim = if (isDark) 0x48FFF0E0 else 0xFFFFFFFF.toInt()
+    val topRim = if (isDark) 0x4CE8DAC6 else 0xFFFFFFFF.toInt()
     val botRim = when (mode) {
-      ReadingMode.DARK -> 0x16FFF0E0
-      ReadingMode.PAPER -> 0x246E5233
-      ReadingMode.WHITE -> 0x1C3A0A1B
+      ReadingMode.DARK -> 0x18E8DAC6
+      ReadingMode.PAPER -> 0x2A6E5E4B
+      ReadingMode.WHITE -> 0x246E5E4B
     }
-    val sheen = if (isDark) 0x12FFF0E0 else 0x28FFFFFF
+    val sheen = if (isDark) 0x12E8DAC6 else 0x2CFFFFFF
     val shadow = when (mode) {
       ReadingMode.DARK -> 0xCC000000.toInt()
-      ReadingMode.PAPER -> 0x363E2A14
-      ReadingMode.WHITE -> 0x2C1E1B24
+      ReadingMode.PAPER -> 0x303A2F22
+      ReadingMode.WHITE -> 0x2A3A2F22
     }
 
     sheet.background = liquidGlassPanel(topFill, botFill, context.dpF(24f), topRim, botRim, sheen, context.dpF(1f))
@@ -850,63 +823,61 @@ internal class JumpToPageOverlayView(
 
     handleBar.background = roundRect(
       when (mode) {
-        ReadingMode.DARK -> 0x36FFF0E0
-        ReadingMode.PAPER -> 0x2C6E5233
-        ReadingMode.WHITE -> 0x243A0A1B
+        ReadingMode.DARK -> 0x3AE8DAC6
+        ReadingMode.PAPER -> 0x2E6E5E4B
+        ReadingMode.WHITE -> 0x286E5E4B
       },
       context.dpF(2f),
     )
     docTitleView.setTextColor(
       when (mode) {
-        ReadingMode.DARK -> 0x99FFF0E0.toInt()
-        ReadingMode.PAPER -> 0xFF7B6452.toInt()
-        ReadingMode.WHITE -> 0xFF6B7280.toInt()
+        ReadingMode.DARK -> 0xA6E8DAC6.toInt()
+        ReadingMode.PAPER -> 0xFF6B6256.toInt()
+        ReadingMode.WHITE -> 0xFF6E6256.toInt()
       },
     )
 
-    val accent = if (isPaper) 0xFF6B212A.toInt() else accentBurgundy
+    val accent = if (isPaper) 0xFF8C765C.toInt() else accentSand
     val fieldBg = when (mode) {
-      ReadingMode.DARK -> 0xFF24111A.toInt()
-      ReadingMode.PAPER -> 0xFFEBDFCC.toInt()
-      ReadingMode.WHITE -> 0xFFF2F3F6.toInt()
+      ReadingMode.DARK -> 0xFF28231E.toInt()
+      ReadingMode.PAPER -> 0xFFE9E2D6.toInt()
+      ReadingMode.WHITE -> 0xFFEEE7DC.toInt()
     }
     val fieldBorder = when (mode) {
-      ReadingMode.DARK -> 0x22FFF0E0
-      ReadingMode.PAPER -> 0x206E5233
-      ReadingMode.WHITE -> 0x140F172A
+      ReadingMode.DARK -> 0x24E8DAC6
+      ReadingMode.PAPER -> 0x226E5E4B
+      ReadingMode.WHITE -> 0x1C6E5E4B
     }
     val primaryText = when (mode) {
-      ReadingMode.DARK -> 0xFFFFF5EB.toInt()
-      ReadingMode.PAPER -> 0xFF241A13.toInt()
-      ReadingMode.WHITE -> 0xFF181014.toInt()
+      ReadingMode.DARK -> 0xFFF2E8DA.toInt()
+      ReadingMode.PAPER -> 0xFF22211F.toInt()
+      ReadingMode.WHITE -> 0xFF241E19.toInt()
     }
     val secondaryText = when (mode) {
-      ReadingMode.DARK -> 0xB8FFF0E0.toInt()
-      ReadingMode.PAPER -> 0xFF6B5443.toInt()
-      ReadingMode.WHITE -> 0xFF5A6270.toInt()
+      ReadingMode.DARK -> 0xBBE5D7C3.toInt()
+      ReadingMode.PAPER -> 0xFF635A4F.toInt()
+      ReadingMode.WHITE -> 0xFF685C50.toInt()
     }
     val hintText = when (mode) {
-      ReadingMode.DARK -> 0x99FFF0E0.toInt()
-      ReadingMode.PAPER -> 0x806B5443.toInt()
-      ReadingMode.WHITE -> 0x7A6B7280
+      ReadingMode.DARK -> 0x8CE5D7C3.toInt()
+      ReadingMode.PAPER -> 0x80635A4F.toInt()
+      ReadingMode.WHITE -> 0x80685C50.toInt()
     }
-    val iconRipple = if (isDark) 0x24FFF0E0 else 0x160F172A
+    val iconRipple = if (isDark) 0x24E8DAC6 else 0x1A6E5E4B
     val trackBg = when (mode) {
-      ReadingMode.DARK -> 0x22FFF0E0
-      ReadingMode.PAPER -> 0x226E5233
-      ReadingMode.WHITE -> 0x180F172A
+      ReadingMode.DARK -> 0x24E8DAC6
+      ReadingMode.PAPER -> 0x246E5E4B
+      ReadingMode.WHITE -> 0x206E5E4B
     }
-    val fillCol = if (isDark) accentCream else accent
+    val fillCol = if (isDark) accentBeige else accent
     val thumbFill = when (mode) {
-      ReadingMode.DARK -> accentCream
-      ReadingMode.PAPER -> 0xFFFCF7EE.toInt()
-      ReadingMode.WHITE -> 0xFFFFFFFF.toInt()
+      ReadingMode.DARK -> accentBeige
+      ReadingMode.PAPER -> 0xFFFCF9F4.toInt()
+      ReadingMode.WHITE -> 0xFFFFFDF9.toInt()
     }
 
     bookmarkBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(16f)), iconRipple)
-    rotateBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(16f)), iconRipple)
     shareBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(16f)), iconRipple)
-    rotateIcon.setTint(secondaryText)
     shareIcon.setTint(secondaryText)
 
     inputField.background = roundRect(fieldBg, context.dpF(13f), fieldBorder, stroke1)
@@ -929,36 +900,41 @@ internal class JumpToPageOverlayView(
     scrubFill.background = roundRect(fillCol, context.dpF(3f))
     scrubThumb.background = roundRect(thumbFill, thumbSizePx * 0.5f, accent, context.dp(2.5f).coerceAtLeast(2))
 
-    val goFill = if (isDark) accentCream else accent
-    val goTint = if (isDark) 0xFF2A0815.toInt() else creamOnBurgundy
-    goButton.background = withRipple(roundRect(goFill, context.dpF(13f)), if (isDark) 0x266E0826 else 0x33FFF0E0)
-    goIcon.setTint(goTint)
+    // Tactile Warm Beige Go button with crisp espresso arrow
+    val goFill = when (mode) {
+      ReadingMode.DARK -> accentBeige
+      ReadingMode.PAPER -> 0xFFDFD2BE.toInt()
+      ReadingMode.WHITE -> 0xFFE5D8C5.toInt()
+    }
+    val goBorder = if (isDark) 0 else 0x2C6E5E4B
+    goButton.background = withRipple(roundRect(goFill, context.dpF(13f), goBorder, stroke1), if (isDark) 0x24241E19 else 0x226E5E4B)
+    goIcon.setTint(espressoOnBeige)
 
     val chipBg = when (mode) {
-      ReadingMode.DARK -> 0x20FFF0E0
-      ReadingMode.PAPER -> 0x146B212A
-      ReadingMode.WHITE -> 0x127D0A29
+      ReadingMode.DARK -> 0x22E8DAC6
+      ReadingMode.PAPER -> 0x1A6E5E4B
+      ReadingMode.WHITE -> 0x186E5E4B
     }
     val chipBorder = when (mode) {
-      ReadingMode.DARK -> 0x30FFF0E0
-      ReadingMode.PAPER -> 0x286B212A
-      ReadingMode.WHITE -> 0x227D0A29
+      ReadingMode.DARK -> 0x34E8DAC6
+      ReadingMode.PAPER -> 0x2E6E5E4B
+      ReadingMode.WHITE -> 0x286E5E4B
     }
-    val chipText = if (isDark) 0xFFFFF0E0.toInt() else accent
+    val chipText = if (isDark) 0xFFF0E6D8.toInt() else 0xFF4A3F34.toInt()
     returnChip.setTextColor(chipText)
-    returnChip.background = withRipple(roundRect(chipBg, context.dpF(13f), chipBorder, stroke1), if (isDark) 0x24FFF0E0 else 0x1A7D0A29)
+    returnChip.background = withRipple(roundRect(chipBg, context.dpF(13f), chipBorder, stroke1), iconRipple)
 
     val segBg = when (mode) {
-      ReadingMode.DARK -> 0x1EFFF0E0
-      ReadingMode.PAPER -> 0x166E5233
-      ReadingMode.WHITE -> 0x100F172A
+      ReadingMode.DARK -> 0x1EE8DAC6
+      ReadingMode.PAPER -> 0x1A6E5E4B
+      ReadingMode.WHITE -> 0x166E5E4B
     }
     segmentTrack.background = roundRect(segBg, context.dpF(12f))
     textScaleGroup.background = roundRect(segBg, context.dpF(12f))
     val pillBtnBg = when (mode) {
-      ReadingMode.DARK -> 0x24FFF0E0
-      ReadingMode.PAPER -> 0xFFFCF7EE.toInt()
-      ReadingMode.WHITE -> 0xFFFFFFFF.toInt()
+      ReadingMode.DARK -> 0x26E8DAC6
+      ReadingMode.PAPER -> 0xFFFCF9F4.toInt()
+      ReadingMode.WHITE -> 0xFFFFFDF9.toInt()
     }
     textMinusBtn.setTextColor(primaryText)
     textMinusBtn.background = withRipple(roundRect(pillBtnBg, context.dpF(9f)), iconRipple)
@@ -974,9 +950,9 @@ internal class JumpToPageOverlayView(
   private fun updateBookmarkUi() {
     val isDark = currentMode == ReadingMode.DARK
     val isPaper = currentMode == ReadingMode.PAPER
-    val accent = if (isDark) accentCream else if (isPaper) 0xFF6B212A.toInt() else accentBurgundy
+    val accent = if (isDark) accentBeige else if (isPaper) 0xFF8C765C.toInt() else accentSand
     val muted = when (currentMode) {
-      ReadingMode.DARK -> 0xB8FFF0E0.toInt()
+      ReadingMode.DARK -> 0xBBE5D7C3.toInt()
       ReadingMode.PAPER -> 0xFF6B5443.toInt()
       ReadingMode.WHITE -> 0xFF5A6270.toInt()
     }
@@ -984,7 +960,7 @@ internal class JumpToPageOverlayView(
     bookmarkIcon.setKind(if (isBookmarked) IconKind.BOOKMARK_FILLED else IconKind.BOOKMARK)
     bookmarkIcon.setTint(if (isBookmarked) accent else muted)
 
-    val tickCol = if (isDark) 0xCCFFF2E2.toInt() else 0xCC7D0A29.toInt()
+    val tickCol = if (isDark) 0xCCE8DAC6.toInt() else 0xCC8C765C.toInt()
     bookmarkTicks.setData(totalPages, currentBookmarks, tickCol)
 
     bookmarksRow.removeAllViews()
@@ -994,18 +970,18 @@ internal class JumpToPageOverlayView(
     }
 
     val chipBg = when (currentMode) {
-      ReadingMode.DARK -> 0x20FFF0E0
-      ReadingMode.PAPER -> 0x146B212A
-      ReadingMode.WHITE -> 0x107D0A29
+      ReadingMode.DARK -> 0x22E8DAC6
+      ReadingMode.PAPER -> 0x1A6E5E4B
+      ReadingMode.WHITE -> 0x186E5E4B
     }
     val chipBorder = when (currentMode) {
-      ReadingMode.DARK -> 0x32FFF0E0
-      ReadingMode.PAPER -> 0x2A6B212A
-      ReadingMode.WHITE -> 0x247D0A29
+      ReadingMode.DARK -> 0x34E8DAC6
+      ReadingMode.PAPER -> 0x2E6E5E4B
+      ReadingMode.WHITE -> 0x286E5E4B
     }
     val activeBg = accent
-    val activeText = if (isDark) 0xFF280814.toInt() else creamOnBurgundy
-    val idleText = if (isDark) 0xFFFFF0E0.toInt() else accent
+    val activeText = if (isDark) 0xFF231D18.toInt() else 0xFFFFFDF9.toInt()
+    val idleText = if (isDark) 0xFFF0E6D8.toInt() else 0xFF4A3F34.toInt()
     val stroke1 = context.dp(1f).coerceAtLeast(1)
     val gap = context.dp(6f)
 
@@ -1026,7 +1002,7 @@ internal class JumpToPageOverlayView(
             if (isCur) Color.TRANSPARENT else chipBorder,
             stroke1,
           ),
-          if (isDark) 0x24FFF0E0 else 0x1A7D0A29,
+          if (isDark) 0x24E8DAC6 else 0x1A6E5E4B,
         )
         isClickable = true
         isLongClickable = true
@@ -1056,17 +1032,17 @@ internal class JumpToPageOverlayView(
     val isDark = currentMode == ReadingMode.DARK
     val isPaper = currentMode == ReadingMode.PAPER
     val activeBg = when (currentMode) {
-      ReadingMode.DARK -> accentCream
+      ReadingMode.DARK -> accentBeige
       ReadingMode.PAPER -> 0xFFFCF7EE.toInt()
       ReadingMode.WHITE -> 0xFFFFFFFF.toInt()
     }
     val activeText = when (currentMode) {
-      ReadingMode.DARK -> 0xFF280814.toInt()
+      ReadingMode.DARK -> 0xFF231D18.toInt()
       ReadingMode.PAPER -> 0xFF241A13.toInt()
       ReadingMode.WHITE -> 0xFF181014.toInt()
     }
     val inactiveText = when (currentMode) {
-      ReadingMode.DARK -> 0xB8FFF0E0.toInt()
+      ReadingMode.DARK -> 0xBBE5D7C3.toInt()
       ReadingMode.PAPER -> 0xFF6B5443.toInt()
       ReadingMode.WHITE -> 0xFF6B7280.toInt()
     }
@@ -1093,12 +1069,12 @@ internal class JumpToPageOverlayView(
 
   private fun updateCounterText() {
     val primary = when (currentMode) {
-      ReadingMode.DARK -> 0xFFFFF5EB.toInt()
+      ReadingMode.DARK -> 0xFFF2E8DA.toInt()
       ReadingMode.PAPER -> 0xFF241A13.toInt()
       ReadingMode.WHITE -> 0xFF181014.toInt()
     }
     val secondary = when (currentMode) {
-      ReadingMode.DARK -> 0x99FFF0E0.toInt()
+      ReadingMode.DARK -> 0x9CE5D7C3.toInt()
       ReadingMode.PAPER -> 0xFF7B6452.toInt()
       ReadingMode.WHITE -> 0xFF6B7280.toInt()
     }

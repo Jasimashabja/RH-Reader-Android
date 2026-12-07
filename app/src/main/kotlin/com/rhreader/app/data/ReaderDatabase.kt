@@ -257,13 +257,13 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             else -> null
         }
         return SavedDocumentState(
-            uriKey = c.getString(0),
-            displayName = c.getString(1),
-            extension = c.getString(2),
-            pageIndex = c.getInt(3),
-            totalPages = c.getInt(4),
-            scrollY = c.getInt(5),
-            zoom = c.getFloat(6).coerceAtLeast(1f),
+            uriKey = c.getString(0) ?: "",
+            displayName = c.getString(1) ?: "Document",
+            extension = c.getString(2) ?: "pdf",
+            pageIndex = c.getInt(3).coerceAtLeast(0),
+            totalPages = c.getInt(4).coerceAtLeast(0),
+            scrollY = c.getInt(5).coerceAtLeast(0),
+            zoom = c.getFloat(6).let { if (it.isFinite()) it.coerceIn(1f, 4.5f) else 1f },
             darkMode = c.getInt(7) != 0,
             singlePageMode = c.getInt(8) != 0,
             lastOpenedMs = c.getLong(9),

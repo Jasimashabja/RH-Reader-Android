@@ -16,22 +16,17 @@ target_compile_options(rh_darkmode PRIVATE
     -ffunction-sections
     -fdata-sections
     -fvisibility=hidden
-    -fno-asynchronous-unwind-tables
-    -fno-unwind-tables
-    -fno-ident
     -fmerge-all-constants
     -Wall
     -Wextra
 )
 
-# 16 KB ELF page alignment (Android 15/16 compliant, strictly W^X R+E / R+W) + aggressive size stripping.
+# Standard 16 KB ELF page alignment (Android 15/16 compliant with clean separate W^X segments).
 target_link_options(rh_darkmode PRIVATE
     -Wl,-z,max-page-size=16384
     -Wl,-z,common-page-size=16384
-    -Wl,-z,noseparate-code
     -Wl,--gc-sections
     -Wl,--strip-all
-    -Wl,--build-id=none
     -Wl,--as-needed
 )
 

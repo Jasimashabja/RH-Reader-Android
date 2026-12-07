@@ -144,7 +144,7 @@ internal class ReaderView(
       val label = TextView(context).apply {
         text = displayName
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setTextColor(if (darkMode) 0xFFD6C2CA.toInt() else 0xFF5A404A.toInt())
+        setTextColor(if (darkMode) 0xFFD8CFC2.toInt() else 0xFF4B5563.toInt())
         maxLines = 2
         gravity = Gravity.CENTER
       }
@@ -199,9 +199,6 @@ internal class ReaderView(
       },
       onToggleBookmark = { pageZeroBased ->
         toggleBookmark(pageZeroBased)
-      },
-      onRotatePdf = {
-        pdfCanvasView?.rotatePages90()
       },
       onShareDocument = {
         shareCurrentDocument()
@@ -301,8 +298,8 @@ internal class ReaderView(
   private fun canvasBgFor(mode: ReadingMode): Int =
     when (mode) {
       ReadingMode.WHITE -> 0xFFECEDF0.toInt()
-      ReadingMode.PAPER -> 0xFFE5DBCB.toInt()
-      ReadingMode.DARK -> 0xFF0A0709.toInt()
+      ReadingMode.PAPER -> 0xFFDED7CC.toInt()
+      ReadingMode.DARK -> 0xFF0D0C0B.toInt()
     }
 
   fun applyReadingMode(mode: ReadingMode) {
@@ -312,8 +309,8 @@ internal class ReaderView(
     setBackgroundColor(canvasBgFor(mode))
     loadingLabel?.setTextColor(
       when (mode) {
-        ReadingMode.DARK -> 0xFFD6C2CA.toInt()
-        ReadingMode.PAPER -> 0xFF5C4B3E.toInt()
+        ReadingMode.DARK -> 0xFFD8CFC2.toInt()
+        ReadingMode.PAPER -> 0xFF5A5248.toInt()
         ReadingMode.WHITE -> 0xFF4B5563.toInt()
       },
     )
@@ -331,11 +328,13 @@ internal class ReaderView(
     if (compiled != null && activeWeb != null) {
       val gen = htmlRenderGen.incrementAndGet()
       ioExecutor.execute {
-        if (cancelled.get() || htmlRenderGen.get() != gen) return@execute
-        val nextHtml = compiled.render(mode, singlePageMode)
-        mainHandler.post {
-          if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == mode) {
-            activeWeb.loadDocumentHtml(nextHtml, mode, initialScrollY = 0, horizontalMode = singlePageMode && compiled.isSlideDeck)
+        runCatching {
+          if (cancelled.get() || htmlRenderGen.get() != gen) return@runCatching
+          val nextHtml = compiled.render(mode, singlePageMode)
+          mainHandler.post {
+            if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == mode) {
+              activeWeb.loadDocumentHtml(nextHtml, mode, initialScrollY = 0, horizontalMode = singlePageMode && compiled.isSlideDeck)
+            }
           }
         }
       }
@@ -350,7 +349,10 @@ internal class ReaderView(
 
   /** Commits any pending reading position/bookmarks to FIFO SQLite immediately before Home queries recents. */
   fun flushPendingSave() {
-    flushPendingSave()
+    mainHandler.removeCallbacks(saveStateRunnable)
+    buildCurrentSnapshot()?.let { snap ->
+      database.enqueueUpsert(snap, maxSavedFiles)
+    }
   }
 
   fun onHostStop() {
@@ -366,10 +368,7 @@ internal class ReaderView(
     activeFutures.clear()
     mainHandler.removeCallbacks(hideHudRunnable)
     mainHandler.removeCallbacks(hideThemeToggleRunnable)
-    mainHandler.removeCallbacks(saveStateRunnable)
-    buildCurrentSnapshot()?.let { snap ->
-      database.enqueueUpsert(snap, maxSavedFiles)
-    }
+    flushPendingSave()
     setContentBlur(false)
     pdfController?.closeAsync()
     pdfController = null
@@ -531,8 +530,10 @@ internal class ReaderView(
       onSingleTap = { toggleHudOnTap() },
     )
     canvasView.setSystemInsets(topInsetPx, bottomInsetPx)
+    canvasView.alpha = 0f
     pdfCanvasView = canvasView
     addView(canvasView, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    canvasView.animate().alpha(1f).setDuration(95L).setInterpolator(SnappyOutInterpolator).start()
 
     updatePdfHud()
     pulseHud(force = true)
@@ -585,7 +586,9 @@ internal class ReaderView(
       topMargin = topInsetPx
       bottomMargin = bottomInsetPx
     }
+    wv.alpha = 0f
     addView(wv, 0, lp)
+    wv.animate().alpha(1f).setDuration(110L).setInterpolator(SnappyOutInterpolator).start()
 
     val htmlToLoad = if (readingMode == initialOpenMode && !singlePageMode) firstHtml else compiled.render(readingMode, singlePageMode)
     wv.loadDocumentHtml(htmlToLoad, readingMode, restoredScrollY, horizontalMode = singlePageMode && compiled.isSlideDeck)
@@ -618,11 +621,13 @@ internal class ReaderView(
     schedulePersistIfChanged()
     val gen = htmlRenderGen.incrementAndGet()
     ioExecutor.execute {
-      if (cancelled.get() || htmlRenderGen.get() != gen) return@execute
-      val nextHtml = compiled.render(targetMode, nextSingle)
-      mainHandler.post {
-        if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == targetMode && singlePageMode == nextSingle) {
-          webView?.loadDocumentHtml(nextHtml, targetMode, initialScrollY = 0, horizontalMode = nextSingle)
+      runCatching {
+        if (cancelled.get() || htmlRenderGen.get() != gen) return@runCatching
+        val nextHtml = compiled.render(targetMode, nextSingle)
+        mainHandler.post {
+          if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == targetMode && singlePageMode == nextSingle) {
+            webView?.loadDocumentHtml(nextHtml, targetMode, initialScrollY = 0, horizontalMode = nextSingle)
+          }
         }
       }
     }
@@ -850,7 +855,7 @@ internal class ReaderView(
     val secondaryText = if (darkMode) 0xFF9CA3AF.toInt() else 0xFF4B5563.toInt()
     val removeBg = if (darkMode) 0x18FFFFFF else 0x120F172A
     val removeBorder = if (darkMode) 0x28FFFFFF else 0x220F172A
-    val removeText = if (darkMode) 0xFFF3DEC8.toInt() else 0xFF8F0B2F.toInt()
+    val removeText = if (darkMode) 0xFFE8DAC6.toInt() else 0xFF6B5C4C.toInt()
     val stroke1 = context.dp(1f).coerceAtLeast(1)
 
     val container = LinearLayout(context).apply {
@@ -888,11 +893,11 @@ internal class ReaderView(
 
       val backBtn = TextView(context).apply {
         text = "Back"
-        setTextColor(0xFFFFF5EB.toInt())
+        setTextColor(if (darkMode) 0xFF231C16.toInt() else 0xFF26201B.toInt())
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         setPadding(context.dp(20f), context.dp(10f), context.dp(20f), context.dp(10f))
-        background = withRipple(roundRect(0xFF8F0B2F.toInt(), context.dpF(12f)), 0x33FFF0E0)
+        background = withRipple(roundRect(if (darkMode) 0xFFE6D6C0.toInt() else 0xFFE7DCCA.toInt(), context.dpF(12f), 0x265C4D3C, stroke1), 0x245C4D3C)
         setOnClickListener { onBack() }
       }
       btnRow.addView(backBtn)
@@ -926,6 +931,7 @@ internal class ReaderView(
   }
 
   private companion object {
+    const val MAX_OOXML_FILE_BYTES = 128L * 1024L * 1024L
     val ioExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
       Thread(r, "rh-reader-io").apply { isDaemon = true }
     }
@@ -948,8 +954,12 @@ internal class ReaderView(
           val src = File(localPath)
           if (src.exists() && src.canRead()) src.inputStream() else error("File is unavailable.")
         } else {
-          context.contentResolver.openInputStream(uri)
-            ?: error("Permission expired or file is unavailable.")
+          try {
+            context.contentResolver.openInputStream(uri)
+              ?: error("Permission expired or file is unavailable.")
+          } catch (se: SecurityException) {
+            throw IllegalStateException("Permission expired. Please re-open this file from Open Document.", se)
+          }
         }
         return stream.use { input ->
           if (cancelled.get()) throw InterruptedException("Cancelled")
@@ -973,21 +983,31 @@ internal class ReaderView(
         }
       }
 
-      // Seekable temp file for content:// DOCX/PPTX/XLSX, deleted immediately after compile.
+      // Seekable temp file for content:// DOCX/PPTX/XLSX (bounded to 128 MB), deleted immediately after compile.
       val tempFile = File.createTempFile("rh_doc_", ".$safeExt", context.cacheDir)
       try {
-        context.contentResolver.openInputStream(uri)?.use { input ->
+        val rawStream = try {
+          context.contentResolver.openInputStream(uri)
+        } catch (se: SecurityException) {
+          throw IllegalStateException("Permission expired. Please re-open this file from Open Document.", se)
+        } ?: error("Permission expired or file is unavailable.")
+        rawStream.use { input ->
           tempFile.outputStream().use { output ->
             val buf = ByteArray(64 * 1024)
+            var copiedBytes = 0L
             while (true) {
               if (cancelled.get()) throw InterruptedException("Cancelled")
               val read = input.read(buf)
               if (read < 0) break
               if (read == 0) continue
+              copiedBytes += read
+              if (copiedBytes > MAX_OOXML_FILE_BYTES) {
+                error("This document exceeds the 128 MB mobile viewer limit.")
+              }
               output.write(buf, 0, read)
             }
           }
-        } ?: error("Permission expired or file is unavailable.")
+        }
 
         if (cancelled.get()) throw InterruptedException("Cancelled")
         return compileOoxml(tempFile).copy(title = title)
