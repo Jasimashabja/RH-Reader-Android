@@ -3,6 +3,7 @@ package com.rhreader.app
 import com.rhreader.app.ReadingMode
 import com.rhreader.app.converter.OoxmlHelper
 import com.rhreader.app.pdf.NativeDarkMode
+import com.rhreader.app.pdf.PdfContentCrop
 import com.rhreader.app.pdf.PdfDarkModeProcessor
 import com.rhreader.app.pdf.PdfDocumentController
 import org.junit.Assert.assertEquals
@@ -141,10 +142,13 @@ class PdfDarkModeProcessorTest {
       readingMode = ReadingMode.PAPER,
       isSlideDeck = false,
     )
-    assertTrue(docHtml.contains("#f3efe8"))
-    assertTrue(docHtml.contains("#22211f"))
+    assertTrue(docHtml.contains("#f4ede0"))
+    assertTrue(docHtml.contains("#26211d"))
+    assertTrue(docHtml.contains("#efe5d9"))
+    assertTrue(docHtml.contains("Georgia"))
     assertFalse(docHtml.contains("filter: invert("))
     assertFalse(docHtml.contains("sepia("))
+    assertTrue(docHtml.contains("feTurbulence"))
 
     val slideHtml = OoxmlHelper.wrapHtmlDocument(
       title = "Slides",
@@ -153,8 +157,39 @@ class PdfDarkModeProcessorTest {
       readingMode = ReadingMode.PAPER,
       isSlideDeck = true,
     )
-    assertTrue(slideHtml.contains("#ded7cc"))
-    assertTrue(slideHtml.contains(".slide.slide-light { background: #f3efe8"))
+    assertTrue(slideHtml.contains("#ebe2d4"))
+    assertTrue(slideHtml.contains(".slide.slide-light { background: #f4ede0"))
     assertFalse(slideHtml.contains("filter: invert("))
+  }
+
+  @Test
+  fun paperModeLutMapsWhiteToF4EDE0BlackTo26211DAndDeepensMidtonesWithGamma118() {
+    val mappedWhite = PdfDarkModeProcessor.mapPaperPixel(0xFFFFFFFF.toInt())
+    assertEquals(0xFFF4EDE0.toInt(), mappedWhite)
+
+    val mappedBlack = PdfDarkModeProcessor.mapPaperPixel(0xFF000000.toInt())
+    assertEquals(0xFF26211D.toInt(), mappedBlack)
+
+    // Mid-gray 128 deepens below linear (141,135,127) due to gamma 1.18 ink boost
+    val mappedMid = PdfDarkModeProcessor.mapPaperPixel(0xFF808080.toInt())
+    val mr = (mappedMid ushr 16) and 0xFF
+    val mg = (mappedMid ushr 8) and 0xFF
+    val mb = mappedMid and 0xFF
+    assertTrue("Gamma 1.18 should deepen anti-aliased stroke R=$mr", mr in 126..132)
+    assertTrue("Gamma 1.18 should deepen anti-aliased stroke G=$mg", mg in 120..126)
+    assertTrue("Gamma 1.18 should deepen anti-aliased stroke B=$mb", mb in 112..118)
+  }
+
+  @Test
+  fun pdfContentCropComputesSafeFractionsAndCroppedFlag() {
+    val uncropped = PdfContentCrop()
+    assertFalse(uncropped.isCropped)
+    assertEquals(1f, uncropped.widthFrac, 0.001f)
+    assertEquals(1f, uncropped.heightFrac, 0.001f)
+
+    val trimmed = PdfContentCrop(leftFrac = 0.10f, topFrac = 0.08f, rightFrac = 0.90f, bottomFrac = 0.92f)
+    assertTrue(trimmed.isCropped)
+    assertEquals(0.80f, trimmed.widthFrac, 0.001f)
+    assertEquals(0.84f, trimmed.heightFrac, 0.001f)
   }
 }

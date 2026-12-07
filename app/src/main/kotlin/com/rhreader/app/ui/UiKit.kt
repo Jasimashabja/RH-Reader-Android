@@ -3,6 +3,8 @@ package com.rhreader.app.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -22,7 +24,9 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.animation.Interpolator
 import android.view.animation.PathInterpolator
+import kotlin.math.cos
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 internal val SnappyOutInterpolator: Interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
 
@@ -59,10 +63,100 @@ internal fun withRipple(content: Drawable, rippleColor: Int): Drawable =
   RippleDrawable(ColorStateList.valueOf(rippleColor), content, null)
 
 /**
+ * Velvety warm natural-paper canvas background (#FAF7F4 -> #ECE6DE in Light,
+ * warm obsidian #141210 -> #0A0908 in Dark) layered with a subtle process-shared procedural fiber grain.
+ */
+internal class NaturalPaperBackgroundDrawable(
+  private val topColor: Int,
+  private val bottomColor: Int,
+  private val darkMode: Boolean,
+) : Drawable() {
+  private val gradPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val boundsRect = RectF()
+
+  override fun onBoundsChange(bounds: Rect) {
+    super.onBoundsChange(bounds)
+    val w = bounds.width().toFloat()
+    val h = bounds.height().toFloat()
+    if (w <= 0f || h <= 0f) return
+    boundsRect.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat())
+    gradPaint.shader = LinearGradient(
+      0f, boundsRect.top, 0f, boundsRect.bottom,
+      topColor, bottomColor,
+      Shader.TileMode.CLAMP,
+    )
+  }
+
+  override fun draw(canvas: Canvas) {
+    if (boundsRect.width() <= 0f || boundsRect.height() <= 0f) return
+    canvas.drawRect(boundsRect, gradPaint)
+    canvas.drawRect(boundsRect, if (darkMode) darkGrainPaint else lightGrainPaint)
+  }
+
+  override fun setAlpha(alpha: Int) {
+    gradPaint.alpha = alpha
+    invalidateSelf()
+  }
+
+  override fun setColorFilter(colorFilter: ColorFilter?) {
+    gradPaint.colorFilter = colorFilter
+    invalidateSelf()
+  }
+
+  @Deprecated("Deprecated in Java")
+  override fun getOpacity(): Int = PixelFormat.OPAQUE
+
+  private companion object {
+    val lightGrainPaint: Paint by lazy { buildGrainPaint(dark = false) }
+    val darkGrainPaint: Paint by lazy { buildGrainPaint(dark = true) }
+
+    fun buildGrainPaint(dark: Boolean): Paint {
+      val sz = 128
+      val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+      val raw = IntArray(sz * sz)
+      var s = if (dark) 0x3B91C421 else 0x6F2A9153
+      for (i in raw.indices) {
+        s = s * 1664525 + 1013904223
+        raw[i] = (s ushr 24) and 0xFF
+      }
+      val px = IntArray(sz * sz)
+      for (y in 0 until sz) {
+        val yPrev = ((y - 1) and 127) * sz
+        val yCur = y * sz
+        val yNext = ((y + 1) and 127) * sz
+        for (x in 0 until sz) {
+          val xPrev = (x - 1) and 127
+          val xNext = (x + 1) and 127
+          val fine = raw[yCur + x]
+          val hAvg = (raw[yCur + xPrev] + fine * 2 + raw[yCur + xNext]) ushr 2
+          val vAvg = (raw[yPrev + x] + fine * 2 + raw[yNext + x]) ushr 2
+          val blend = (hAvg * 5 + vAvg * 3 + fine * 2) / 10
+          px[yCur + x] = when {
+            blend >= 136 -> {
+              val a = ((blend - 136) / 18).coerceIn(1, if (dark) 6 else 8)
+              (a shl 24) or (if (dark) 0x00F5EFE6 else 0x00FFFDF9)
+            }
+            blend <= 118 -> {
+              val a = ((118 - blend) / 16).coerceIn(1, if (dark) 7 else 9)
+              (a shl 24) or (if (dark) 0x00000000 else 0x005C4F43)
+            }
+            else -> 0
+          }
+        }
+      }
+      bmp.setPixels(px, 0, sz, 0, 0, sz, sz)
+      return Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+      }
+    }
+  }
+}
+
+/**
  * Handcrafted multi-layer Liquid Glass drawable rendered directly on GPU Canvas:
- * - Translucent vertical glass body gradient (subtle top warmth into deep smoked surface)
- * - Soft upper specular refraction sheen clipped cleanly inside the pill/card curvature
- * - Anti-aliased sub-pixel hairline rim (bright catchlight on top fading to subtle bottom edge)
+ * - Translucent vertical glass body gradient
+ * - Soft upper specular refraction sheen + subtle lower inner bounce-light
+ * - Anti-aliased sub-pixel hairline rim
  */
 internal class LiquidGlassDrawable(
   private val topFill: Int,
@@ -177,11 +271,11 @@ internal fun liquidGlassPanel(
   strokePx: Float = 1.5f,
 ): Drawable = LiquidGlassDrawable(topFill, bottomFill, topRim, bottomRim, sheenTop, radiusPx, strokePx)
 
-/** Ultra-lightweight 120Hz Choreographer-synced burgundy loading ring. */
+/** Ultra-lightweight 120Hz Choreographer-synced loading ring. */
 internal class SpinnerView(
   context: Context,
   strokeDp: Float = 2.2f,
-  color: Int = 0xFF9C8468.toInt(),
+  color: Int = 0xFF6D1226.toInt(),
 ) : View(context) {
   private val strokePx = context.dpF(strokeDp)
   private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -222,7 +316,28 @@ internal class SpinnerView(
   }
 }
 
-internal enum class IconKind { FOLDER_OPEN, TRASH, SEARCH, CLOSE, SUN, PAPER, MOON, PLUS, ARROW_RIGHT, BOOKMARK, BOOKMARK_FILLED, SHARE, CHEVRON_UP, CHEVRON_DOWN }
+internal enum class IconKind {
+  FOLDER_OPEN,
+  TRASH,
+  SEARCH,
+  CLOSE,
+  SUN,
+  PAPER,
+  MOON,
+  PLUS,
+  ARROW_RIGHT,
+  BOOKMARK,
+  BOOKMARK_FILLED,
+  SHARE,
+  CHEVRON_UP,
+  CHEVRON_DOWN,
+  SETTINGS,
+  CLOCK,
+  CLOCK_FILLED,
+  STAR,
+  STAR_FILLED,
+  MORE_VERT,
+}
 
 /** Crisp Canvas-drawn geometric vector icons (1.8px architectural stroke, zero XML bloat). */
 internal class VectorIconView(
@@ -236,6 +351,12 @@ internal class VectorIconView(
     strokeCap = Paint.Cap.ROUND
     strokeJoin = Paint.Join.ROUND
     color = tintColor
+  }
+  private val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeCap = Paint.Cap.ROUND
+    strokeJoin = Paint.Join.ROUND
+    color = 0xFFFFFDF9.toInt()
   }
   private val path = Path()
 
@@ -253,6 +374,21 @@ internal class VectorIconView(
     }
   }
 
+  private fun buildStarPath() {
+    val cx = 12f
+    val cy = 12.2f
+    val outerR = 8.2f
+    val innerR = 3.65f
+    for (i in 0 until 10) {
+      val angle = Math.toRadians((-90.0 + i * 36.0))
+      val r = if (i % 2 == 0) outerR else innerR
+      val x = cx + (r * cos(angle)).toFloat()
+      val y = cy + (r * sin(angle)).toFloat()
+      if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
+  }
+
   override fun onDraw(canvas: Canvas) {
     val s = minOf(width, height).toFloat() / 24f
     if (s <= 0f) return
@@ -263,10 +399,11 @@ internal class VectorIconView(
     canvas.translate(ox, oy)
     canvas.scale(s, s)
     path.reset()
+    paint.style = Paint.Style.STROKE
 
     when (kind) {
       IconKind.FOLDER_OPEN -> {
-        paint.strokeWidth = 1.85f
+        paint.strokeWidth = 1.8f
         path.moveTo(3.5f, 6.5f)
         path.lineTo(9.5f, 6.5f)
         path.lineTo(11.5f, 8.8f)
@@ -312,7 +449,6 @@ internal class VectorIconView(
       }
       IconKind.PAPER -> {
         paint.strokeWidth = 1.75f
-        // Refined open-book glyph representing warm physical book paper
         path.moveTo(12f, 6.6f)
         path.cubicTo(10.0f, 5.2f, 6.6f, 5.0f, 4.0f, 6.0f)
         path.lineTo(4.0f, 17.6f)
@@ -335,12 +471,11 @@ internal class VectorIconView(
         canvas.drawPath(path, paint)
       }
       IconKind.PLUS -> {
-        paint.strokeWidth = 2.05f
+        paint.strokeWidth = 2.15f
         canvas.drawLine(12f, 5.5f, 12f, 18.5f, paint)
         canvas.drawLine(5.5f, 12f, 18.5f, 12f, paint)
       }
       IconKind.ARROW_RIGHT -> {
-        paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2.0f
         canvas.drawLine(5.5f, 12f, 18.2f, 12f, paint)
         path.moveTo(13.2f, 7.0f)
@@ -349,7 +484,6 @@ internal class VectorIconView(
         canvas.drawPath(path, paint)
       }
       IconKind.BOOKMARK -> {
-        paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.85f
         path.moveTo(6.8f, 4.5f)
         path.lineTo(17.2f, 4.5f)
@@ -369,10 +503,8 @@ internal class VectorIconView(
         path.lineTo(6.8f, 19.6f)
         path.close()
         canvas.drawPath(path, paint)
-        paint.style = Paint.Style.STROKE
       }
       IconKind.SHARE -> {
-        paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.85f
         canvas.drawLine(12f, 14.5f, 12f, 4.8f, paint)
         path.moveTo(8.2f, 8.4f)
@@ -387,7 +519,6 @@ internal class VectorIconView(
         canvas.drawPath(path, paint)
       }
       IconKind.CHEVRON_UP -> {
-        paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.95f
         path.moveTo(6.5f, 14.8f)
         path.lineTo(12f, 9.2f)
@@ -395,14 +526,61 @@ internal class VectorIconView(
         canvas.drawPath(path, paint)
       }
       IconKind.CHEVRON_DOWN -> {
-        paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1.95f
         path.moveTo(6.5f, 9.2f)
         path.lineTo(12f, 14.8f)
         path.lineTo(17.5f, 9.2f)
         canvas.drawPath(path, paint)
       }
+      IconKind.SETTINGS -> {
+        paint.strokeWidth = 1.75f
+        canvas.drawCircle(12f, 12f, 3.0f, paint)
+        canvas.drawCircle(12f, 12f, 6.2f, paint)
+        for (i in 0 until 8) {
+          val rad = Math.toRadians(i * 45.0)
+          val x1 = 12f + (6.6f * cos(rad)).toFloat()
+          val y1 = 12f + (6.6f * sin(rad)).toFloat()
+          val x2 = 12f + (8.9f * cos(rad)).toFloat()
+          val y2 = 12f + (8.9f * sin(rad)).toFloat()
+          canvas.drawLine(x1, y1, x2, y2, paint)
+        }
+      }
+      IconKind.CLOCK -> {
+        paint.strokeWidth = 1.8f
+        canvas.drawCircle(12f, 12f, 8.0f, paint)
+        path.moveTo(12f, 7.6f)
+        path.lineTo(12f, 12.2f)
+        path.lineTo(15.4f, 14.0f)
+        canvas.drawPath(path, paint)
+      }
+      IconKind.CLOCK_FILLED -> {
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(12f, 12f, 8.4f, paint)
+        cutPaint.strokeWidth = 1.85f
+        path.moveTo(12f, 7.5f)
+        path.lineTo(12f, 12.2f)
+        path.lineTo(15.5f, 14.2f)
+        canvas.drawPath(path, cutPaint)
+      }
+      IconKind.STAR -> {
+        paint.strokeWidth = 1.75f
+        buildStarPath()
+        canvas.drawPath(path, paint)
+      }
+      IconKind.STAR_FILLED -> {
+        paint.style = Paint.Style.FILL_AND_STROKE
+        paint.strokeWidth = 1.0f
+        buildStarPath()
+        canvas.drawPath(path, paint)
+      }
+      IconKind.MORE_VERT -> {
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(12f, 6.5f, 1.45f, paint)
+        canvas.drawCircle(12f, 12.0f, 1.45f, paint)
+        canvas.drawCircle(12f, 17.5f, 1.45f, paint)
+      }
     }
+    paint.style = Paint.Style.STROKE
     canvas.restore()
   }
 }

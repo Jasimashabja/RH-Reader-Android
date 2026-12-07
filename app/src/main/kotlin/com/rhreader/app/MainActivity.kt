@@ -1,6 +1,7 @@
 package com.rhreader.app
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
@@ -11,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -19,6 +21,7 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import com.rhreader.app.data.ReaderDatabase
+import com.rhreader.app.pdf.PdfThumbnailCache
 import com.rhreader.app.ui.QuickOpenView
 import com.rhreader.app.ui.ReaderView
 import com.rhreader.app.ui.SpinnerView
@@ -49,6 +52,7 @@ class MainActivity : Activity() {
   private var appDarkMode = false
   private var readerSystemBarsDark = false
   private var maxSavedFiles = 0
+  private var volumeKeysEnabled = true
   private var activeDoc: ActiveDocument? = null
   private var resolvingIncoming = false
   private var intentConsumed = false
@@ -73,6 +77,7 @@ class MainActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     maxSavedFiles = loadHistoryLimit()
+    volumeKeysEnabled = loadVolumeKeysEnabled()
     appDarkMode = false
 
     if (savedInstanceState != null) {
@@ -183,6 +188,25 @@ class MainActivity : Activity() {
     }
   }
 
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (volumeKeysEnabled &&
+      (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+    ) {
+      val activeReader = readerView
+      if (activeReader != null && activeReader.canHandleVolumeKeys()) {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+          activeReader.handleVolumeKey(event.keyCode)
+          return true
+        }
+        if (event.action == KeyEvent.ACTION_UP) {
+          // Consume ACTION_UP too so Android never triggers a stray volume HUD or beep on release.
+          return true
+        }
+      }
+    }
+    return super.dispatchKeyEvent(event)
+  }
+
   @Deprecated("Fallback for API 26-32; API 33+ uses OnBackInvokedDispatcher")
   override fun onBackPressed() {
     if (!handleBackAction()) {
@@ -202,7 +226,7 @@ class MainActivity : Activity() {
       closeReaderAndShowHome()
       return true
     }
-    if (quickOpenView?.dismissSearchIfOpen() == true) {
+    if (quickOpenView?.handleBackIfActive() == true) {
       return true
     }
     return false
@@ -211,7 +235,7 @@ class MainActivity : Activity() {
   private fun syncPredictiveBackRegistration() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     val cb = backInvokedCallback ?: return
-    val shouldIntercept = activeDoc != null || resolvingIncoming || (quickOpenView?.isSearchOpen() == true)
+    val shouldIntercept = activeDoc != null || resolvingIncoming || (quickOpenView?.hasBackStackState() == true)
     if (shouldIntercept && !backCallbackRegistered) {
       runCatching {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
@@ -344,6 +368,7 @@ class MainActivity : Activity() {
         context = this,
         initialDarkMode = appDarkMode,
         initialHistoryLimit = maxSavedFiles,
+        initialVolumeKeysEnabled = volumeKeysEnabled,
         onPickDocument = {
           launchedFromExternalApp = false
           launchDocumentPicker()
@@ -362,17 +387,20 @@ class MainActivity : Activity() {
             )
           }
         },
-        onTogglePin = { item ->
-          database.setPinnedAsync(item.uriKey, !item.pinned) { refreshHomeRecents() }
+        onTogglePinBatch = { uriKeys, nextPinned ->
+          database.setPinnedBatchAsync(uriKeys, nextPinned) { refreshHomeRecents() }
         },
-        onDeleteRecent = { item ->
-          database.deleteStateAsync(item.uriKey) { refreshHomeRecents() }
+        onShareRecent = { item ->
+          shareSavedDocument(item)
         },
-        onRestoreRecent = { item ->
-          database.enqueueUpsert(item, maxSavedFiles)
-          refreshHomeRecents()
+        onDeleteBatch = { uriKeys ->
+          database.deleteStatesBatchAsync(uriKeys) { refreshHomeRecents() }
+        },
+        onRestoreBatch = { items ->
+          database.enqueueUpsertBatch(items, maxSavedFiles) { refreshHomeRecents() }
         },
         onClearAllRecent = {
+          PdfThumbnailCache.clearAllAsync(this)
           database.clearAllAsync { refreshHomeRecents() }
         },
         onChangeHistoryLimit = { nextLimit ->
@@ -390,7 +418,11 @@ class MainActivity : Activity() {
           applySystemBarContrast(nextDark)
           quickOpenView?.applyTheme(nextDark)
         },
-        onSearchStateChanged = { syncPredictiveBackRegistration() },
+        onToggleVolumeKeys = { enabled ->
+          volumeKeysEnabled = enabled
+          saveVolumeKeysEnabled(enabled)
+        },
+        onNavStateChanged = { syncPredictiveBackRegistration() },
       ).also { v ->
         v.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
         quickOpenView = v
@@ -503,6 +535,37 @@ class MainActivity : Activity() {
       .start()
   }
 
+  private fun shareSavedDocument(item: com.rhreader.app.data.SavedDocumentState) {
+    runCatching {
+      val parsed = Uri.parse(item.uriKey)
+      if (parsed.scheme == "file") return
+      val mime = when (item.extension.lowercase()) {
+        "pdf" -> "application/pdf"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "xlsx", "xlsm" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        "doc" -> "application/msword"
+        "ppt" -> "application/vnd.ms-powerpoint"
+        "xls" -> "application/vnd.ms-excel"
+        "md", "markdown" -> "text/markdown"
+        "csv" -> "text/csv"
+        "rtf" -> "application/rtf"
+        else -> "text/plain"
+      }
+      val sendIntent = Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, parsed)
+        putExtra(Intent.EXTRA_SUBJECT, item.displayName)
+        clipData = ClipData.newUri(contentResolver, item.displayName, parsed)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      val chooser = Intent.createChooser(sendIntent, "Share ${item.displayName}").apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      startActivity(chooser)
+    }
+  }
+
   private fun launchDocumentPicker() {
     runCatching {
       val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -546,6 +609,13 @@ class MainActivity : Activity() {
 
   private fun saveHistoryLimit(limit: Int) {
     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putInt(PREF_MAX_SAVED_FILES, limit.coerceAtLeast(0)).apply()
+  }
+
+  private fun loadVolumeKeysEnabled(): Boolean =
+    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(PREF_VOLUME_KEYS, true)
+
+  private fun saveVolumeKeysEnabled(enabled: Boolean) {
+    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(PREF_VOLUME_KEYS, enabled).apply()
   }
 
   private fun extractUriFromIntent(incoming: Intent?): Uri? {
@@ -697,6 +767,7 @@ class MainActivity : Activity() {
     const val STATE_ACTIVE_NAME = "rh_active_name"
     const val PREFS_NAME = "rh_reader_prefs"
     const val PREF_MAX_SAVED_FILES = "max_saved_files"
+    const val PREF_VOLUME_KEYS = "volume_keys_turn_pages"
     const val STATE_ACTIVE_EXT = "rh_active_ext"
     const val STATE_INTENT_CONSUMED = "rh_intent_consumed"
     const val STATE_EXTERNAL_LAUNCH = "rh_external_launch"

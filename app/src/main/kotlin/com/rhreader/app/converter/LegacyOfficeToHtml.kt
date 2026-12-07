@@ -66,7 +66,7 @@ object LegacyOfficeToHtml {
             }
         }
 
-        val css = "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.6; color: #181a1f; background: #ffffff; overflow-wrap: break-word; } h1, h2, h3, h4 { color: #0f172a; margin: 14px 0 6px 0; } h1 { font-size: 22px; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; } h2 { font-size: 18px; } h3 { font-size: 16px; } p { margin: 0 0 8px 0; white-space: pre-wrap; } hr { border: none; border-top: 1px solid #cbd5e1; margin: 16px 0; } ul, ol { margin: 4px 0 10px 0; padding-left: 22px; } li { margin: 3px 0; } a { color: #1d4ed8; text-decoration: underline; } pre, code { font-family: monospace; font-size: 13.5px; background: #f8fafc; } pre { padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; white-space: pre-wrap; overflow-wrap: break-word; } pre.plain { background: transparent; border: none; padding: 0; font-size: 14px; line-height: 1.48; } blockquote { border-left: 3px solid #9C8468; border-radius: 0 6px 6px 0; margin: 8px 0; padding: 6px 12px; color: #475569; background: #f8fafc; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; } table { border-collapse: collapse; width: 100%; font-size: 13.5px; } th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; } th { background: #f1f5f9; font-weight: 700; } .slide-wrap { margin-bottom: 16px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .legacy-slide { width: 100%; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px; background: #ffffff; box-shadow: 0 4px 14px rgba(0,0,0,0.08); overflow-y: auto; } .legacy-slide h1 { font-size: 18px; color: #1e3a5f; }"
+        val css = "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.6; color: #181a1f; background: #ffffff; overflow-wrap: break-word; } h1, h2, h3, h4 { color: #0f172a; margin: 14px 0 6px 0; } h1 { font-size: 22px; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; } h2 { font-size: 18px; } h3 { font-size: 16px; } p { margin: 0 0 8px 0; white-space: pre-wrap; } hr { border: none; border-top: 1px solid #cbd5e1; margin: 16px 0; } ul, ol { margin: 4px 0 10px 0; padding-left: 22px; } li { margin: 3px 0; } a { color: #1d4ed8; text-decoration: underline; } pre, code { font-family: ui-monospace, monospace; font-size: 13.5px; background: #f8fafc; } .ck { color: #2b4c7e; font-weight: 600; } .cs { color: #9a3412; } .cn { color: #854d0e; } .cc { color: #64748b; font-style: italic; } pre { padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; white-space: pre-wrap; overflow-wrap: break-word; } pre.plain { background: transparent; border: none; padding: 0; font-size: 14px; line-height: 1.48; } blockquote { border-left: 3px solid #9C8468; border-radius: 0 6px 6px 0; margin: 8px 0; padding: 6px 12px; color: #475569; background: #f8fafc; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; } table { border-collapse: collapse; width: 100%; font-size: 13.5px; } th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; } th { background: #f1f5f9; font-weight: 700; } .slide-wrap { margin-bottom: 16px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .legacy-slide { width: 100%; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px; background: #ffffff; box-shadow: 0 4px 14px rgba(0,0,0,0.08); overflow-y: auto; } .legacy-slide h1 { font-size: 18px; color: #1e3a5f; }"
 
         return CompiledHtml(title = title, css = css, bodyHtml = bodyHtml, isSlideDeck = detectedSlideDeck)
     }
@@ -157,6 +157,7 @@ object LegacyOfficeToHtml {
         val sb = StringBuilder(md.length + 256)
         val lines = md.replace("\r\n", "\n").split('\n')
         var inCode = false
+        var inBlockComment = false
         var listTag: String? = null
         var i = 0
 
@@ -173,11 +174,14 @@ object LegacyOfficeToHtml {
                 closeList()
                 sb.append(if (inCode) "</pre>" else "<pre>")
                 inCode = !inCode
+                inBlockComment = false
                 i++
                 continue
             }
             if (inCode) {
-                sb.append(htmlEscape(line)).append('\n')
+                val (highlighted, nextBlockState) = highlightCodeLine(line, inBlockComment)
+                inBlockComment = nextBlockState
+                sb.append(highlighted).append('\n')
                 i++
                 continue
             }
@@ -260,6 +264,139 @@ object LegacyOfficeToHtml {
         closeList()
         if (inCode) sb.append("</pre>")
         return sb.toString()
+    }
+
+    private val codeKeywords = setOf(
+        "auto", "break", "case", "char", "class", "const", "continue", "def", "default", "do",
+        "double", "elif", "else", "enum", "extern", "false", "final", "float", "for", "from",
+        "fun", "function", "goto", "if", "import", "in", "int", "interface", "let", "long",
+        "null", "object", "override", "package", "private", "protected", "public", "register",
+        "return", "short", "signed", "sizeof", "static", "struct", "switch", "this", "throw",
+        "true", "try", "typedef", "union", "unsigned", "val", "var", "void", "volatile", "when", "while",
+    )
+
+    private val cPreprocessorPrefixes = listOf(
+        "#include", "#define", "#ifdef", "#ifndef", "#endif", "#pragma", "#if", "#else", "#elif", "#undef",
+    )
+
+    private fun highlightCodeLine(line: String, startInBlockComment: Boolean): Pair<String, Boolean> {
+        if (line.isEmpty()) return "" to startInBlockComment
+        val sb = StringBuilder(line.length + 32)
+        var i = 0
+        val n = line.length
+        var inBlock = startInBlockComment
+        var seenNonWs = false
+
+        while (i < n) {
+            if (inBlock) {
+                val end = line.indexOf("*/", i)
+                if (end >= 0) {
+                    sb.append("<span class=\"cc\">").append(htmlEscape(line.substring(i, end + 2))).append("</span>")
+                    i = end + 2
+                    inBlock = false
+                    seenNonWs = true
+                } else {
+                    sb.append("<span class=\"cc\">").append(htmlEscape(line.substring(i))).append("</span>")
+                    return sb.toString() to true
+                }
+                continue
+            }
+
+            val c = line[i]
+            when {
+                // C/Java/Kotlin/JS single-line comment
+                (c == '/' && i + 1 < n && line[i + 1] == '/') -> {
+                    sb.append("<span class=\"cc\">").append(htmlEscape(line.substring(i))).append("</span>")
+                    return sb.toString() to false
+                }
+                // C preprocessor directive (e.g. #include, #define) vs Python/Shell comment (even when indented)
+                c == '#' -> {
+                    val tail = line.substring(i)
+                    val isDirective = !seenNonWs && cPreprocessorPrefixes.any { pref ->
+                        tail.startsWith(pref) && (tail.length == pref.length || !tail[pref.length].isLetterOrDigit())
+                    }
+                    val cls = if (isDirective) "ck" else "cc"
+                    sb.append("<span class=\"").append(cls).append("\">").append(htmlEscape(tail)).append("</span>")
+                    return sb.toString() to false
+                }
+                // Block comment: /* ... */ (supports multi-line spans!)
+                c == '/' && i + 1 < n && line[i + 1] == '*' -> {
+                    val end = line.indexOf("*/", i + 2)
+                    if (end >= 0) {
+                        sb.append("<span class=\"cc\">").append(htmlEscape(line.substring(i, end + 2))).append("</span>")
+                        i = end + 2
+                        seenNonWs = true
+                    } else {
+                        sb.append("<span class=\"cc\">").append(htmlEscape(line.substring(i))).append("</span>")
+                        return sb.toString() to true
+                    }
+                }
+                // Double-quoted string literal
+                c == '"' -> {
+                    seenNonWs = true
+                    var j = i + 1
+                    while (j < n) {
+                        val ch = line[j]
+                        if (ch == '\\' && j + 1 < n) { j += 2; continue }
+                        j++
+                        if (ch == '"') break
+                    }
+                    sb.append("<span class=\"cs\">").append(htmlEscape(line.substring(i, j))).append("</span>")
+                    i = j
+                }
+                // Single-quoted char/string literal ONLY when closed on the same line (protects Rust lifetimes like 'a)
+                c == '\'' -> {
+                    seenNonWs = true
+                    var j = i + 1
+                    var closed = false
+                    while (j < n) {
+                        val ch = line[j]
+                        if (ch == '\\' && j + 1 < n) { j += 2; continue }
+                        j++
+                        if (ch == '\'') { closed = true; break }
+                    }
+                    if (closed) {
+                        sb.append("<span class=\"cs\">").append(htmlEscape(line.substring(i, j))).append("</span>")
+                        i = j
+                    } else {
+                        sb.append("&#39;")
+                        i++
+                    }
+                }
+                // Numeric literal
+                c.isDigit() -> {
+                    seenNonWs = true
+                    var j = i + 1
+                    while (j < n && (line[j].isLetterOrDigit() || line[j] == '.' || line[j] == '_')) j++
+                    sb.append("<span class=\"cn\">").append(htmlEscape(line.substring(i, j))).append("</span>")
+                    i = j
+                }
+                // Identifier / keyword
+                c.isLetter() || c == '_' -> {
+                    seenNonWs = true
+                    var j = i + 1
+                    while (j < n && (line[j].isLetterOrDigit() || line[j] == '_')) j++
+                    val word = line.substring(i, j)
+                    if (word in codeKeywords) {
+                        sb.append("<span class=\"ck\">").append(word).append("</span>")
+                    } else {
+                        sb.append(word)
+                    }
+                    i = j
+                }
+                else -> {
+                    if (!c.isWhitespace()) seenNonWs = true
+                    when (c) {
+                        '&' -> sb.append("&amp;")
+                        '<' -> sb.append("&lt;")
+                        '>' -> sb.append("&gt;")
+                        else -> sb.append(c)
+                    }
+                    i++
+                }
+            }
+        }
+        return sb.toString() to false
     }
 
     private fun splitMdTableRow(row: String): List<String> {

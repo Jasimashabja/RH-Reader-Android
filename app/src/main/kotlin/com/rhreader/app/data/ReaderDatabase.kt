@@ -114,11 +114,48 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun setPinnedAsync(uriKey: String, pinned: Boolean, onDone: (() -> Unit)? = null) {
+    fun setPinnedBatchAsync(uriKeys: List<String>, pinned: Boolean, onDone: (() -> Unit)? = null) {
+        if (uriKeys.isEmpty()) {
+            if (onDone != null) mainHandler.post(onDone)
+            return
+        }
         dbExecutor.execute {
             runCatching {
+                val db = writableDatabase
                 val cv = ContentValues(1).apply { put("pinned", if (pinned) 1 else 0) }
-                writableDatabase.update("document_state", cv, "uri_key = ?", arrayOf(uriKey))
+                db.beginTransaction()
+                try {
+                    for (key in uriKeys) {
+                        db.update("document_state", cv, "uri_key = ?", arrayOf(key))
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            if (onDone != null) mainHandler.post(onDone)
+        }
+    }
+
+    fun enqueueUpsertBatch(states: List<SavedDocumentState>, maxSavedFiles: Int = 0, onDone: (() -> Unit)? = null) {
+        if (states.isEmpty()) {
+            if (onDone != null) mainHandler.post(onDone)
+            return
+        }
+        dbExecutor.execute {
+            runCatching {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    for (state in states) {
+                        val existingPinned = getPinnedFlag(state.uriKey)
+                        upsertState(state.copy(pinned = state.pinned || existingPinned))
+                    }
+                    if (maxSavedFiles > 0) trimToLimit(maxSavedFiles)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
             }
             if (onDone != null) mainHandler.post(onDone)
         }
@@ -160,6 +197,28 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
     fun deleteStateAsync(uriKey: String, onDone: (() -> Unit)? = null) {
         dbExecutor.execute {
             runCatching { deleteState(uriKey) }
+            if (onDone != null) mainHandler.post(onDone)
+        }
+    }
+
+    fun deleteStatesBatchAsync(uriKeys: List<String>, onDone: (() -> Unit)? = null) {
+        if (uriKeys.isEmpty()) {
+            if (onDone != null) mainHandler.post(onDone)
+            return
+        }
+        dbExecutor.execute {
+            runCatching {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    for (key in uriKeys) {
+                        db.delete("document_state", "uri_key = ?", arrayOf(key))
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
             if (onDone != null) mainHandler.post(onDone)
         }
     }

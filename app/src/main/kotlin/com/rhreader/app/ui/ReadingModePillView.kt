@@ -120,71 +120,61 @@ internal class ReadingModePillView(
 
   private fun applyModeAppearance(mode: ReadingMode, animateThumb: Boolean) {
     currentMode = mode
-    val (topFill, botFill, topRim, botRim, sheen, shadow) = when (mode) {
-      ReadingMode.WHITE -> GlassSpec(
-        topFill = 0xEDEEE5D8.toInt(),
-        botFill = 0xF2E2D6C5.toInt(),
-        topRim = 0xCCFFFFFF.toInt(),
-        botRim = 0x366E5E4B,
-        sheen = 0x3EFFFFFF,
-        shadow = 0x303A2F22,
+    if (mode == ReadingMode.PAPER) {
+      // Flat, borderless, unshaded Paper Mode switcher: subtle warm earthen highlight, zero drop-shadow distraction.
+      background = roundRect(0xE8F4EDE0.toInt(), context.dpF(18f))
+      elevation = 0f
+      activeThumb.background = roundRect(0xFFE6DCCB.toInt(), context.dpF(15f))
+    } else {
+      val (topFill, botFill, topRim, botRim, sheen, shadow) = when (mode) {
+        ReadingMode.WHITE -> GlassSpec(
+          topFill = 0xEDEEE5D8.toInt(),
+          botFill = 0xF2E2D6C5.toInt(),
+          topRim = 0xCCFFFFFF.toInt(),
+          botRim = 0x366E5E4B,
+          sheen = 0x3EFFFFFF,
+          shadow = 0x303A2F22,
+        )
+        else -> GlassSpec(
+          topFill = 0xE2221E1A.toInt(),
+          botFill = 0xEE161310.toInt(),
+          topRim = 0x54E8DAC6,
+          botRim = 0x1AE8DAC6,
+          sheen = 0x16E8DAC6,
+          shadow = 0xCC000000.toInt(),
+        )
+      }
+
+      background = liquidGlassPanel(
+        topFill = topFill,
+        bottomFill = botFill,
+        radiusPx = context.dpF(20f),
+        topRim = topRim,
+        bottomRim = botRim,
+        sheenTop = sheen,
+        strokePx = context.dpF(0.9f).coerceAtLeast(1f),
       )
-      ReadingMode.PAPER -> GlassSpec(
-        topFill = 0xEDE7DCCB.toInt(),
-        botFill = 0xF2DBCEBA.toInt(),
-        topRim = 0xB8FFFDF8.toInt(),
-        botRim = 0x3C6E5E4B,
-        sheen = 0x34FFFFFF,
-        shadow = 0x343A2F22,
-      )
-      ReadingMode.DARK -> GlassSpec(
-        topFill = 0xE2221E1A.toInt(),
-        botFill = 0xEE161310.toInt(),
-        topRim = 0x54E8DAC6,
-        botRim = 0x1AE8DAC6,
-        sheen = 0x16E8DAC6,
-        shadow = 0xCC000000.toInt(),
+      setTintedElevation(8f, shadow)
+
+      val thumbTop = if (mode == ReadingMode.WHITE) 0xFDFFFDF9.toInt() else 0xF5E9DCC8.toInt()
+      val thumbBot = if (mode == ReadingMode.WHITE) 0xF7F6EFE5.toInt() else 0xEEDCCBB3.toInt()
+      val thumbBotRim = if (mode == ReadingMode.DARK) 0x30221C16 else 0x246E5E4B
+      activeThumb.background = liquidGlassPanel(
+        topFill = thumbTop,
+        bottomFill = thumbBot,
+        radiusPx = context.dpF(16.5f),
+        topRim = 0xFFFFFFFF.toInt(),
+        bottomRim = thumbBotRim,
+        sheenTop = 0x38FFFFFF,
+        strokePx = context.dpF(0.75f).coerceAtLeast(1f),
       )
     }
 
-    background = liquidGlassPanel(
-      topFill = topFill,
-      bottomFill = botFill,
-      radiusPx = context.dpF(20f),
-      topRim = topRim,
-      bottomRim = botRim,
-      sheenTop = sheen,
-      strokePx = context.dpF(0.9f).coerceAtLeast(1f),
-    )
-    setTintedElevation(8f, shadow)
-
-    // Active sliding capsule: crisp alabaster ivory over warm beige (White/Paper),
-    // and warm champagne beige over smoked umber (Dark).
-    val thumbTop = when (mode) {
-      ReadingMode.WHITE -> 0xFDFFFDF9.toInt()
-      ReadingMode.PAPER -> 0xFDFBF8F2.toInt()
-      ReadingMode.DARK -> 0xF5E9DCC8.toInt()
-    }
-    val thumbBot = when (mode) {
-      ReadingMode.WHITE -> 0xF7F6EFE5.toInt()
-      ReadingMode.PAPER -> 0xF7F1E9DC.toInt()
-      ReadingMode.DARK -> 0xEEDCCBB3.toInt()
-    }
-    val thumbBotRim = if (mode == ReadingMode.DARK) 0x30221C16 else 0x246E5E4B
-    activeThumb.background = liquidGlassPanel(
-      topFill = thumbTop,
-      bottomFill = thumbBot,
-      radiusPx = context.dpF(16.5f),
-      topRim = 0xFFFFFFFF.toInt(),
-      bottomRim = thumbBotRim,
-      sheenTop = 0x38FFFFFF,
-      strokePx = context.dpF(0.75f).coerceAtLeast(1f),
-    )
-
-    val activeInk = 0xFF231D18.toInt()
+    val activeInk = if (mode == ReadingMode.PAPER) 0xFF26211D.toInt() else 0xFF231D18.toInt()
     val inactiveInk = when (mode) {
       ReadingMode.DARK -> 0xC8E5D7C3.toInt()
-      else -> 0xFF685C50.toInt()
+      ReadingMode.PAPER -> 0xFF7D7165.toInt()
+      ReadingMode.WHITE -> 0xFF685C50.toInt()
     }
 
     for (seg in segments) {

@@ -1,18 +1,16 @@
 package com.rhreader.app.ui
 
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -25,189 +23,151 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import com.rhreader.app.R
 import com.rhreader.app.data.SavedDocumentState
+import com.rhreader.app.pdf.PdfThumbnailCache
 import java.util.Calendar
 import kotlin.math.roundToInt
 
-private data class LibraryPalette(
-  val canvasBg: Int,
-  val surfaceBg: Int,
-  val surfaceBorder: Int,
-  val dividerColor: Int,
-  val spotlightBorder: Int,
+private enum class HomeTab { RECENTS, STARRED, FOLDERS, SETTINGS }
+
+private enum class StatusFilter { ALL, READING, UNREAD, STARRED, RECENT }
+
+private enum class SortOrder(val label: String) {
+  RECENT("Recent"),
+  TITLE("Title"),
+  PROGRESS("Progress"),
+}
+
+private data class PaperHomePalette(
+  val bgTop: Int,
+  val bgBot: Int,
+  val cardSurface: Int,
+  val cardBorder: Int,
+  val cardShadow: Int,
+  val divider: Int,
+  val chipInactiveBg: Int,
+  val chipInactiveBorder: Int,
+  val chipInactiveText: Int,
+  val garnetAccent: Int,
+  val garnetDark: Int,
+  val garnetLight: Int,
   val textPrimary: Int,
   val textSecondary: Int,
   val textMuted: Int,
-  val controlBg: Int,
-  val controlBorder: Int,
-  val controlText: Int,
-  val activeChipBg: Int,
-  val activeChipText: Int,
+  val iconTint: Int,
   val ripple: Int,
   val progressTrack: Int,
-  val pagePaperBg: Int,
-  val pageFoldFill: Int,
-  val pageStroke: Int,
+  val dockTop: Int,
+  val dockBot: Int,
+  val dockRimTop: Int,
+  val dockRimBot: Int,
+  val dockSheen: Int,
+  val dockShadow: Int,
+  val dockInactive: Int,
+  val dockActiveBg: Int,
 )
 
-private data class FormatInk(
-  val ink: Int,
-  val bar: Int,
-  val tintFill: Int,
+private val LightPaperPalette = PaperHomePalette(
+  bgTop = 0xFFFAF7F4.toInt(),
+  bgBot = 0xFFECE6DE.toInt(),
+  cardSurface = 0xFFFFFDF9.toInt(),
+  cardBorder = 0x165C4B3B,
+  cardShadow = 0x2638291E,
+  divider = 0x145C4B3B,
+  chipInactiveBg = 0xFFFCF9F4.toInt(),
+  chipInactiveBorder = 0x22685646,
+  chipInactiveText = 0xFF4A423C.toInt(),
+  garnetAccent = 0xFF6D1226.toInt(),
+  garnetDark = 0xFF560D1D.toInt(),
+  garnetLight = 0xFF881932.toInt(),
+  textPrimary = 0xFF1C1917.toInt(),
+  textSecondary = 0xFF57534E.toInt(),
+  textMuted = 0xFF78716C.toInt(),
+  iconTint = 0xFF292524.toInt(),
+  ripple = 0x166D1226,
+  progressTrack = 0x1E6D1226,
+  dockTop = 0xEBFAF6F1.toInt(),
+  dockBot = 0xF2EFE8DE.toInt(),
+  dockRimTop = 0xE8FFFFFF.toInt(),
+  dockRimBot = 0x285C4B3B,
+  dockSheen = 0x42FFFFFF,
+  dockShadow = 0x3438291E,
+  dockInactive = 0xFF635B54.toInt(),
+  dockActiveBg = 0x166D1226,
 )
 
-private val LightLibraryPalette = LibraryPalette(
-  canvasBg = 0xFFF6F6F5.toInt(),
-  surfaceBg = 0xFFFFFFFF.toInt(),
-  surfaceBorder = 0x165C4D3C,
-  dividerColor = 0x145C4D3C,
-  spotlightBorder = 0x308C765C,
-  textPrimary = 0xFF221D18.toInt(),
-  textSecondary = 0xFF665C51.toInt(),
-  textMuted = 0xFF8E8274.toInt(),
-  controlBg = 0x168C765C,
-  controlBorder = 0x268C765C,
-  controlText = 0xFF4F4336.toInt(),
-  activeChipBg = 0xFFE5D8C5.toInt(),
-  activeChipText = 0xFF241E19.toInt(),
-  ripple = 0x165C4D3C,
-  progressTrack = 0x185C4D3C,
-  pagePaperBg = 0xFFFFFFFF.toInt(),
-  pageFoldFill = 0x1C8C765C,
-  pageStroke = 0x225C4D3C,
+private val DarkPaperPalette = PaperHomePalette(
+  bgTop = 0xFF151311.toInt(),
+  bgBot = 0xFF0C0B0A.toInt(),
+  cardSurface = 0xFF1D1A18.toInt(),
+  cardBorder = 0x1CF2E7D8,
+  cardShadow = 0xB8000000.toInt(),
+  divider = 0x14F2E7D8,
+  chipInactiveBg = 0xFF221E1C.toInt(),
+  chipInactiveBorder = 0x24F2E7D8,
+  chipInactiveText = 0xFFD6CBC0.toInt(),
+  garnetAccent = 0xFF9C203B.toInt(),
+  garnetDark = 0xFF75152A.toInt(),
+  garnetLight = 0xFFB82B49.toInt(),
+  textPrimary = 0xFFF5EFE6.toInt(),
+  textSecondary = 0xFFB8AEA2.toInt(),
+  textMuted = 0xFF8A8076.toInt(),
+  iconTint = 0xFFE8DFD3.toInt(),
+  ripple = 0x24F2E7D8,
+  progressTrack = 0x28F2E7D8,
+  dockTop = 0xE6231F1C.toInt(),
+  dockBot = 0xF2171412.toInt(),
+  dockRimTop = 0x48F2E7D8,
+  dockRimBot = 0x16F2E7D8,
+  dockSheen = 0x18F2E7D8,
+  dockShadow = 0xCC000000.toInt(),
+  dockInactive = 0xFFA69B90.toInt(),
+  dockActiveBg = 0x309C203B,
 )
-
-private val DarkLibraryPalette = LibraryPalette(
-  canvasBg = 0xFF0E0D0C.toInt(),
-  surfaceBg = 0xFF181614.toInt(),
-  surfaceBorder = 0x1CE8DAC6,
-  dividerColor = 0x14E8DAC6,
-  spotlightBorder = 0x38E8DAC6,
-  textPrimary = 0xFFF2E8DA.toInt(),
-  textSecondary = 0xFFB8ACA0.toInt(),
-  textMuted = 0xFF8C8175.toInt(),
-  controlBg = 0x1AE8DAC6,
-  controlBorder = 0x28E8DAC6,
-  controlText = 0xFFE6D6C0.toInt(),
-  activeChipBg = 0xFFE6D6C0.toInt(),
-  activeChipText = 0xFF231D18.toInt(),
-  ripple = 0x1EE8DAC6,
-  progressTrack = 0x1EE8DAC6,
-  pagePaperBg = 0xFF211E1B.toInt(),
-  pageFoldFill = 0x26E8DAC6,
-  pageStroke = 0x24E8DAC6,
-)
-
-/**
- * Handcrafted portrait page-sheet icon with a subtle folded top-right dog-ear and tinted format band.
- */
-private class MiniPageBadgeView(
-  context: Context,
-  private val label: String,
-  paperBg: Int,
-  foldFill: Int,
-  strokeColor: Int,
-  inkColor: Int,
-  tintBand: Int,
-  textSp: Float = 9.0f,
-) : View(context) {
-  private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = paperBg }
-  private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = tintBand }
-  private val foldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = foldFill }
-  private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    style = Paint.Style.STROKE
-    strokeWidth = context.dpF(1f).coerceAtLeast(1f)
-    color = strokeColor
-  }
-  private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = inkColor
-    textAlign = Paint.Align.CENTER
-    textSize = context.dpF(textSp)
-    typeface = Typeface.create("sans-serif", Typeface.BOLD)
-    letterSpacing = 0.04f
-  }
-  private val sheetPath = Path()
-  private val foldPath = Path()
-  private val bandRect = RectF()
-  private val r = context.dpF(5f)
-
-  override fun onDraw(canvas: Canvas) {
-    val w = width.toFloat()
-    val h = height.toFloat()
-    if (w <= 4f || h <= 4f) return
-    val pad = strokePaint.strokeWidth * 0.5f + 0.5f
-    val fold = w * 0.27f
-
-    sheetPath.reset()
-    sheetPath.moveTo(pad + r, pad)
-    sheetPath.lineTo(w - pad - fold, pad)
-    sheetPath.lineTo(w - pad, pad + fold)
-    sheetPath.lineTo(w - pad, h - pad - r)
-    sheetPath.quadTo(w - pad, h - pad, w - pad - r, h - pad)
-    sheetPath.lineTo(pad + r, h - pad)
-    sheetPath.quadTo(pad, h - pad, pad, h - pad - r)
-    sheetPath.lineTo(pad, pad + r)
-    sheetPath.quadTo(pad, pad, pad + r, pad)
-    sheetPath.close()
-
-    canvas.drawPath(sheetPath, fillPaint)
-
-    val bandH = h * 0.37f
-    bandRect.set(pad + 1f, h - pad - bandH, w - pad - 1f, h - pad - 1f)
-    canvas.save()
-    canvas.clipPath(sheetPath)
-    canvas.drawRect(bandRect, bandPaint)
-    canvas.restore()
-
-    foldPath.reset()
-    foldPath.moveTo(w - pad - fold, pad)
-    foldPath.lineTo(w - pad - fold, pad + fold)
-    foldPath.lineTo(w - pad, pad + fold)
-    foldPath.close()
-    canvas.drawPath(foldPath, foldPaint)
-
-    canvas.drawPath(sheetPath, strokePaint)
-
-    val textY = bandRect.centerY() - (textPaint.descent() + textPaint.ascent()) * 0.5f
-    canvas.drawText(label, w * 0.5f, textY, textPaint)
-  }
-}
 
 internal class QuickOpenView(
   context: Context,
   initialDarkMode: Boolean,
   initialHistoryLimit: Int,
+  initialVolumeKeysEnabled: Boolean = true,
   private val onPickDocument: () -> Unit,
   private val onOpenRecent: (SavedDocumentState) -> Unit,
-  private val onTogglePin: (SavedDocumentState) -> Unit,
-  private val onDeleteRecent: (SavedDocumentState) -> Unit,
-  private val onRestoreRecent: (SavedDocumentState) -> Unit,
+  private val onTogglePinBatch: (uriKeys: List<String>, nextPinned: Boolean) -> Unit,
+  private val onShareRecent: (SavedDocumentState) -> Unit,
+  private val onDeleteBatch: (uriKeys: List<String>) -> Unit,
+  private val onRestoreBatch: (items: List<SavedDocumentState>) -> Unit,
   private val onClearAllRecent: () -> Unit,
   private val onChangeHistoryLimit: (Int) -> Unit,
   private val onToggleTheme: () -> Unit,
-  private val onSearchStateChanged: () -> Unit = {},
+  private val onToggleVolumeKeys: (Boolean) -> Unit = {},
+  private val onNavStateChanged: () -> Unit = {},
 ) : FrameLayout(context) {
 
-  private val espressoOnBeige = 0xFF241E19.toInt()
   private val limitPresets = intArrayOf(5, 10, 20, 50, 0)
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var darkTheme = initialDarkMode
   private var historyLimit = initialHistoryLimit
+  private var volumeKeysEnabled = initialVolumeKeysEnabled
   private var recents: List<SavedDocumentState> = emptyList()
+  private var duplicateGroups: Map<String, List<SavedDocumentState>> = emptyMap()
+  private var activeTab = HomeTab.RECENTS
+  private var statusFilter = StatusFilter.ALL
+  private var formatFilter = "All"
+  private var sortOrder = SortOrder.RECENT
   private var searchExpanded = false
   private var searchQuery = ""
-  private var activeFilter = "All"
   private var topInsetPx = 0
   private var bottomInsetPx = 0
   private var imeBottomPx = 0
   private var updatingSearchInternally = false
   private var lastListBuildMs = 0L
   private var hasAnimatedInitialList = false
-  private var pendingUndoItem: SavedDocumentState? = null
+  private var pendingUndoItems: List<SavedDocumentState> = emptyList()
   private var toastShown = false
 
   private val hideToastRunnable = Runnable { setToastVisible(false) }
@@ -217,25 +177,37 @@ internal class QuickOpenView(
   private val brandTitle: TextView
   private val searchToggleBtn: FrameLayout
   private val searchToggleIcon: VectorIconView
-  private val themeBtn: FrameLayout
-  private val themeIcon: VectorIconView
-  private val controlsRow: LinearLayout
-  private val librarySummaryText: TextView
-  private val limitChipBtn: TextView
-  private val clearAllBtn: TextView
+  private val settingsTopBtn: FrameLayout
+  private val settingsTopIcon: VectorIconView
   private val searchBar: LinearLayout
   private val searchIcon: VectorIconView
   private val searchInput: EditText
   private val searchClearBtn: VectorIconView
-  private val filterScroll: HorizontalScrollView
-  private val filterRow: LinearLayout
-  private val recentsContainer: LinearLayout
+  private val tagScroll: HorizontalScrollView
+  private val tagRow: LinearLayout
+  private val metaBar: LinearLayout
+  private val docCountLabel: TextView
+  private val filterDropdownBtn: LinearLayout
+  private val filterDropdownText: TextView
+  private val filterDropdownChevron: VectorIconView
+  private val bodyContainer: LinearLayout
+
+  // Floating frosted-glass bottom dock + "+ Open" FAB + non-blocking toast
+  private val bottomDock: LinearLayout
+  private val dockTabViews = HashMap<HomeTab, DockTabHolder>(4)
   private val openFab: LinearLayout
   private val openFabIcon: VectorIconView
   private val openFabLabel: TextView
   private val toastPill: LinearLayout
   private val toastMessage: TextView
   private val toastActionBtn: TextView
+
+  private data class DockTabHolder(
+    val root: LinearLayout,
+    val icon: VectorIconView,
+    val dot: View,
+    val label: TextView,
+  )
 
   init {
     scrollView = ScrollView(context).apply {
@@ -249,11 +221,11 @@ internal class QuickOpenView(
       descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
     }
 
-    // Editorial top bar: quiet RH emblem + crisp wordmark on left, Search + Theme buttons on right
+    // ==================== TOP BAR ====================
     val topBar = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(0, context.dp(4f), 0, context.dp(12f))
+      setPadding(0, context.dp(4f), 0, context.dp(14f))
     }
 
     val logoImg = ImageView(context).apply {
@@ -262,16 +234,16 @@ internal class QuickOpenView(
       contentDescription = "RH-Reader"
       outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: android.graphics.Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, context.dpF(9f))
+          outline.setRoundRect(0, 0, view.width, view.height, context.dpF(10f))
         }
       }
       clipToOutline = true
     }
-    topBar.addView(logoImg, LinearLayout.LayoutParams(context.dp(32f), context.dp(32f)))
+    topBar.addView(logoImg, LinearLayout.LayoutParams(context.dp(34f), context.dp(34f)))
 
     brandTitle = TextView(context).apply {
       text = "RH-Reader"
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
       typeface = Typeface.create("sans-serif", Typeface.BOLD)
       letterSpacing = -0.025f
     }
@@ -287,57 +259,52 @@ internal class QuickOpenView(
       isClickable = true
       contentDescription = "Search documents"
       attachPressScale(0.92f)
-      visibility = GONE
-      addView(searchToggleIcon, LayoutParams(context.dp(17f), context.dp(17f), Gravity.CENTER))
+      addView(searchToggleIcon, LayoutParams(context.dp(19.5f), context.dp(19.5f), Gravity.CENTER))
       setOnClickListener {
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        if (searchExpanded) {
-          collapseSearch()
-        } else {
-          expandSearch()
+        if (activeTab == HomeTab.SETTINGS || activeTab == HomeTab.FOLDERS) {
+          selectTab(HomeTab.RECENTS)
         }
+        if (searchExpanded) collapseSearch() else expandSearch()
       }
     }
     topBar.addView(
       searchToggleBtn,
-      LinearLayout.LayoutParams(context.dp(36f), context.dp(36f)).apply {
-        marginEnd = context.dp(8f)
+      LinearLayout.LayoutParams(context.dp(38f), context.dp(38f)).apply {
+        marginEnd = context.dp(4f)
       },
     )
 
-    themeIcon = VectorIconView(context, if (darkTheme) IconKind.MOON else IconKind.SUN)
-    themeBtn = FrameLayout(context).apply {
+    settingsTopIcon = VectorIconView(context, IconKind.SETTINGS)
+    settingsTopBtn = FrameLayout(context).apply {
       isClickable = true
-      contentDescription = "Toggle Light or Dark mode"
+      contentDescription = "Settings"
       attachPressScale(0.92f)
-      addView(themeIcon, LayoutParams(context.dp(17.5f), context.dp(17.5f), Gravity.CENTER))
+      addView(settingsTopIcon, LayoutParams(context.dp(19.5f), context.dp(19.5f), Gravity.CENTER))
       setOnClickListener {
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        themeIcon.animate().cancel()
-        themeIcon.rotation = -35f
-        themeIcon.animate().rotation(0f).setDuration(220L).setInterpolator(SnappyOutInterpolator).start()
-        onToggleTheme()
+        selectTab(if (activeTab == HomeTab.SETTINGS) HomeTab.RECENTS else HomeTab.SETTINGS)
       }
     }
-    topBar.addView(themeBtn, LinearLayout.LayoutParams(context.dp(36f), context.dp(36f)))
+    topBar.addView(settingsTopBtn, LinearLayout.LayoutParams(context.dp(38f), context.dp(38f)))
     contentCol.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-    // Collapsible search input (only visible when expanded)
+    // ==================== COLLAPSIBLE SEARCH BAR ====================
     searchBar = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(context.dp(13f), context.dp(9f), context.dp(11f), context.dp(9f))
+      setPadding(context.dp(14f), context.dp(10f), context.dp(12f), context.dp(10f))
       visibility = GONE
     }
     searchIcon = VectorIconView(context, IconKind.SEARCH)
-    searchBar.addView(searchIcon, LinearLayout.LayoutParams(context.dp(15.5f), context.dp(15.5f)))
+    searchBar.addView(searchIcon, LinearLayout.LayoutParams(context.dp(16f), context.dp(16f)))
 
     searchInput = EditText(context).apply {
       hint = "Search documents"
       background = null
       isSingleLine = true
       imeOptions = EditorInfo.IME_ACTION_SEARCH
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f)
       setOnEditorActionListener { _, actionId, _ ->
         if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
           hideKeyboard()
@@ -346,14 +313,14 @@ internal class QuickOpenView(
           false
         }
       }
-      setPadding(context.dp(9f), 0, context.dp(6f), 0)
+      setPadding(context.dp(10f), 0, context.dp(6f), 0)
       addTextChangedListener(object : TextWatcher {
         override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
         override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
         override fun afterTextChanged(s: Editable?) {
           if (updatingSearchInternally) return
           searchQuery = s?.toString() ?: ""
-          rebuildRecentsList()
+          rebuildView()
         }
       })
     }
@@ -363,7 +330,7 @@ internal class QuickOpenView(
       setOnClickListener {
         if (searchQuery.isNotEmpty()) {
           clearSearchQuietly()
-          rebuildRecentsList()
+          rebuildView()
         } else {
           collapseSearch()
         }
@@ -377,100 +344,92 @@ internal class QuickOpenView(
       },
     )
 
-    // Quiet library controls row: count summary + Keep limit + Clear
-    controlsRow = LinearLayout(context).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      setPadding(context.dp(2f), context.dp(0f), context.dp(2f), context.dp(10f))
-    }
-
-    librarySummaryText = TextView(context).apply {
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-      fontFeatureSettings = "tnum"
-    }
-    controlsRow.addView(librarySummaryText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-    limitChipBtn = TextView(context).apply {
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-      setPadding(context.dp(9.5f), context.dp(4f), context.dp(9.5f), context.dp(4f))
-      isClickable = true
-      attachPressScale(0.95f)
-      setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        val curIdx = limitPresets.indexOf(historyLimit)
-        val next = limitPresets[(curIdx + 1) % limitPresets.size]
-        historyLimit = next
-        updateLimitChipText()
-        showGlassToast(if (next <= 0) "Keeping all files" else "Keeping last $next files", durationMs = 1500L)
-        onChangeHistoryLimit(next)
-      }
-    }
-    updateLimitChipText()
-    controlsRow.addView(
-      limitChipBtn,
-      LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        marginEnd = context.dp(4f)
-      },
-    )
-
-    clearAllBtn = TextView(context).apply {
-      text = "Clear"
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-      setPadding(context.dp(8f), context.dp(4f), context.dp(4f), context.dp(4f))
-      visibility = GONE
-      setOnClickListener {
-        setToastVisible(false)
-        collapseSearch()
-        onClearAllRecent()
-      }
-    }
-    controlsRow.addView(clearAllBtn)
-    contentCol.addView(controlsRow)
-
-    // Adaptive format filter strip (shown only when 4+ docs span 2+ format types)
-    filterRow = LinearLayout(context).apply {
+    // ==================== FILTER TAG CAROUSEL ====================
+    tagRow = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
-    filterScroll = HorizontalScrollView(context).apply {
+    tagScroll = HorizontalScrollView(context).apply {
       isHorizontalScrollBarEnabled = false
-      visibility = GONE
-      addView(filterRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+      clipToPadding = false
+      addView(tagRow, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
     }
     contentCol.addView(
-      filterScroll,
+      tagScroll,
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         bottomMargin = context.dp(12f)
       },
     )
 
-    recentsContainer = LinearLayout(context).apply {
+    // ==================== COUNT + FILTER DROPDOWN ROW ====================
+    metaBar = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    docCountLabel = TextView(context).apply {
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      fontFeatureSettings = "tnum"
+    }
+    metaBar.addView(docCountLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+    filterDropdownText = TextView(context).apply {
+      text = "Filter"
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+    filterDropdownChevron = VectorIconView(context, IconKind.CHEVRON_DOWN)
+    filterDropdownBtn = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(context.dp(12f), context.dp(5.5f), context.dp(10f), context.dp(5.5f))
+      isClickable = true
+      attachPressScale(0.95f)
+      addView(filterDropdownText)
+      addView(
+        filterDropdownChevron,
+        LinearLayout.LayoutParams(context.dp(13f), context.dp(13f)).apply {
+          marginStart = context.dp(4f)
+        },
+      )
+      setOnClickListener { anchor ->
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        showFilterMenu(anchor)
+      }
+    }
+    metaBar.addView(filterDropdownBtn)
+    contentCol.addView(
+      metaBar,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        bottomMargin = context.dp(14f)
+      },
+    )
+
+    // ==================== DYNAMIC BODY CONTAINER ====================
+    bodyContainer = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
     }
     contentCol.addView(
-      recentsContainer,
+      bodyContainer,
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
     )
 
     scrollView.addView(contentCol, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     addView(scrollView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
 
-    // Floating Liquid-Glass "+ Open" thumb capsule at bottom-right
-    openFabIcon = VectorIconView(context, IconKind.PLUS, espressoOnBeige)
+    // ==================== FLOATING "+ Open" BUTTON (VELVET-GARNET) ====================
+    openFabIcon = VectorIconView(context, IconKind.PLUS, Color.WHITE)
     openFabLabel = TextView(context).apply {
       text = "Open"
-      setTextColor(espressoOnBeige)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       letterSpacing = 0.01f
     }
     openFab = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
-      setPadding(context.dp(16f), context.dp(12f), context.dp(20f), context.dp(12f))
+      setPadding(context.dp(18f), context.dp(13f), context.dp(22f), context.dp(13f))
       isClickable = true
       attachPressScale(0.95f)
       addView(openFabIcon, LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)))
@@ -485,35 +444,62 @@ internal class QuickOpenView(
         hideKeyboard()
         onPickDocument()
       }
-      visibility = GONE
     }
     addView(
       openFab,
       LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply {
-        marginEnd = context.dp(20f)
-        bottomMargin = context.dp(22f)
+        marginEnd = context.dp(18f)
+        bottomMargin = context.dp(88f)
       },
     )
 
-    // Non-blocking Liquid Glass feedback / Undo capsule (bottom-start so it never overlaps + Open)
+    // ==================== FLOATING FROSTED-GLASS BOTTOM NAVIGATION DOCK ====================
+    bottomDock = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(context.dp(8f), context.dp(6f), context.dp(8f), context.dp(6f))
+      isClickable = true
+    }
+    val dockSpecs = listOf(
+      Triple(HomeTab.RECENTS, IconKind.CLOCK_FILLED, "Recents"),
+      Triple(HomeTab.STARRED, IconKind.STAR, "Starred"),
+      Triple(HomeTab.FOLDERS, IconKind.FOLDER_OPEN, "Folders"),
+      Triple(HomeTab.SETTINGS, IconKind.SETTINGS, "Settings"),
+    )
+    for ((tab, iconKind, title) in dockSpecs) {
+      val holder = createDockTab(tab, iconKind, title)
+      dockTabViews[tab] = holder
+      bottomDock.addView(holder.root, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
+    }
+    addView(
+      bottomDock,
+      LayoutParams(LayoutParams.MATCH_PARENT, context.dp(62f), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+        marginStart = context.dp(16f)
+        marginEnd = context.dp(16f)
+        bottomMargin = context.dp(12f)
+      },
+    )
+
+    // ==================== NON-BLOCKING GLASS UNDO / FEEDBACK TOAST ====================
     toastMessage = TextView(context).apply {
-      setTextColor(espressoOnBeige)
+      setTextColor(0xFFFFFDF9.toInt())
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
       typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
     toastActionBtn = TextView(context).apply {
       text = "Undo"
-      setTextColor(0xFFF3DEC8.toInt())
+      setTextColor(0xFFF6DEC8.toInt())
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
       setPadding(context.dp(12f), context.dp(2f), context.dp(2f), context.dp(2f))
       isClickable = true
       visibility = GONE
       setOnClickListener {
-        val item = pendingUndoItem ?: return@setOnClickListener
-        pendingUndoItem = null
+        val items = pendingUndoItems
+        if (items.isEmpty()) return@setOnClickListener
+        pendingUndoItems = emptyList()
         setToastVisible(false)
-        onRestoreRecent(item)
+        onRestoreBatch(items)
       }
     }
     toastPill = LinearLayout(context).apply {
@@ -528,54 +514,196 @@ internal class QuickOpenView(
     addView(
       toastPill,
       LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
-        marginStart = context.dp(20f)
-        bottomMargin = context.dp(22f)
+        marginStart = context.dp(18f)
+        bottomMargin = context.dp(88f)
       },
     )
 
-    updateScrollPadding()
+    updateChromeSpacing()
     applyTheme(initialDarkMode)
-    rebuildRecentsList()
+    rebuildView()
   }
 
-  fun isSearchOpen(): Boolean = searchExpanded || searchQuery.isNotEmpty()
+  private fun createDockTab(tab: HomeTab, initialIcon: IconKind, title: String): DockTabHolder {
+    val iconWrap = FrameLayout(context)
+    val iconView = VectorIconView(context, initialIcon)
+    iconWrap.addView(iconView, LayoutParams(context.dp(21f), context.dp(21f), Gravity.CENTER))
 
-  fun dismissSearchIfOpen(): Boolean {
-    if (!isSearchOpen()) return false
-    collapseSearch()
-    return true
+    val dot = View(context).apply {
+      visibility = GONE
+    }
+    iconWrap.addView(
+      dot,
+      LayoutParams(context.dp(4.5f).coerceAtLeast(4), context.dp(4.5f).coerceAtLeast(4), Gravity.TOP or Gravity.END).apply {
+        topMargin = context.dp(1f)
+        marginEnd = context.dp(2f)
+      },
+    )
+
+    val lbl = TextView(context).apply {
+      text = title
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f)
+      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      letterSpacing = 0.01f
+    }
+
+    val col = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER
+      isClickable = true
+      setPadding(context.dp(4f), context.dp(4f), context.dp(4f), context.dp(4f))
+      attachPressScale(0.93f)
+      addView(iconWrap, LinearLayout.LayoutParams(context.dp(34f), context.dp(24f)))
+      addView(
+        lbl,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(2f)
+        },
+      )
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        selectTab(tab)
+      }
+    }
+    return DockTabHolder(col, iconView, dot, lbl)
+  }
+
+  private fun selectTab(tab: HomeTab) {
+    if (activeTab == tab) return
+    activeTab = tab
+    if (tab == HomeTab.SETTINGS || tab == HomeTab.FOLDERS) {
+      hideKeyboard()
+      if (searchExpanded) collapseSearchQuietly()
+    }
+    onNavStateChanged()
+    updateDockAppearance()
+    updateFloatingChromeVisibility()
+    rebuildView()
+    scrollView.scrollTo(0, 0)
+  }
+
+  fun hasBackStackState(): Boolean =
+    searchExpanded || searchQuery.isNotEmpty() || activeTab != HomeTab.RECENTS
+
+  fun handleBackIfActive(): Boolean {
+    if (searchExpanded || searchQuery.isNotEmpty()) {
+      collapseSearch()
+      return true
+    }
+    if (activeTab != HomeTab.RECENTS) {
+      selectTab(HomeTab.RECENTS)
+      return true
+    }
+    return false
   }
 
   private fun expandSearch() {
     searchExpanded = true
-    onSearchStateChanged()
+    onNavStateChanged()
+    searchBar.animate().cancel()
     searchBar.visibility = VISIBLE
     searchBar.alpha = 0f
     searchBar.translationY = -context.dpF(6f)
     searchBar.animate().alpha(1f).translationY(0f).setDuration(170L).setInterpolator(SnappyOutInterpolator).start()
-    updateFabVisibility()
+    updateFloatingChromeVisibility()
     searchInput.requestFocus()
     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
     imm?.showSoftInput(searchInput, InputMethodManager.SHOW_IMPLICIT)
   }
 
-  private fun collapseSearch() {
-    if (!searchExpanded && searchQuery.isEmpty()) return
+  private fun collapseSearchQuietly() {
     searchExpanded = false
-    hideKeyboard()
     clearSearchQuietly()
     searchBar.animate().cancel()
     searchBar.visibility = GONE
-    onSearchStateChanged()
-    updateFabVisibility()
-    rebuildRecentsList()
   }
 
-  private fun showGlassToast(message: String, undoItem: SavedDocumentState? = null, durationMs: Long = 1800L) {
-    pendingUndoItem = undoItem
+  private fun collapseSearch() {
+    if (!searchExpanded && searchQuery.isEmpty()) return
+    hideKeyboard()
+    collapseSearchQuietly()
+    onNavStateChanged()
+    updateFloatingChromeVisibility()
+    rebuildView()
+  }
+
+  private fun themedMenuContext(): Context =
+    ContextThemeWrapper(context, if (darkTheme) android.R.style.Theme_Material else android.R.style.Theme_Material_Light)
+
+  private fun showFilterMenu(anchor: View) {
+    val menu = PopupMenu(themedMenuContext(), anchor)
+    menu.menu.add(0, 1, 0, if (formatFilter == "All") "✓ All Formats" else "All Formats")
+    menu.menu.add(0, 2, 1, if (formatFilter == "PDF") "✓ PDF" else "PDF")
+    menu.menu.add(0, 3, 2, if (formatFilter == "Docs") "✓ Word & RTF" else "Word & RTF")
+    menu.menu.add(0, 4, 3, if (formatFilter == "Slides") "✓ Slides (PPTX/PPT)" else "Slides (PPTX/PPT)")
+    menu.menu.add(0, 5, 4, if (formatFilter == "Sheets") "✓ Sheets (XLSX/CSV)" else "Sheets (XLSX/CSV)")
+    menu.menu.add(0, 6, 5, if (formatFilter == "Text") "✓ Markdown & Text" else "Markdown & Text")
+    menu.menu.add(1, 10, 6, if (sortOrder == SortOrder.RECENT) "✓ Sort: Recent" else "Sort: Recent")
+    menu.menu.add(1, 11, 7, if (sortOrder == SortOrder.TITLE) "✓ Sort: Title A–Z" else "Sort: Title A–Z")
+    menu.menu.add(1, 12, 8, if (sortOrder == SortOrder.PROGRESS) "✓ Sort: Progress" else "Sort: Progress")
+    menu.setOnMenuItemClickListener { item ->
+      when (item.itemId) {
+        1 -> formatFilter = "All"
+        2 -> formatFilter = "PDF"
+        3 -> formatFilter = "Docs"
+        4 -> formatFilter = "Slides"
+        5 -> formatFilter = "Sheets"
+        6 -> formatFilter = "Text"
+        10 -> sortOrder = SortOrder.RECENT
+        11 -> sortOrder = SortOrder.TITLE
+        12 -> sortOrder = SortOrder.PROGRESS
+      }
+      rebuildView()
+      true
+    }
+    menu.show()
+  }
+
+  private fun showDocumentOptionsMenu(anchor: View, item: SavedDocumentState) {
+    val menu = PopupMenu(themedMenuContext(), anchor)
+    menu.menu.add(0, 1, 0, if (item.pageIndex > 0 || item.scrollY > 0) "Resume" else "Open")
+    menu.menu.add(0, 2, 1, if (item.pinned) "Remove Star" else "Star Document")
+    if (!item.uriKey.startsWith("file://")) {
+      menu.menu.add(0, 3, 2, "Share")
+    }
+    menu.menu.add(0, 4, 3, "Remove from History")
+    menu.setOnMenuItemClickListener { mi ->
+      when (mi.itemId) {
+        1 -> {
+          hideKeyboard()
+          onOpenRecent(item)
+        }
+        2 -> toggleStarFor(item)
+        3 -> onShareRecent(item)
+        4 -> removeDocumentFor(item)
+      }
+      true
+    }
+    menu.show()
+  }
+
+  private fun groupFor(item: SavedDocumentState): List<SavedDocumentState> =
+    duplicateGroups[item.uriKey] ?: listOf(item)
+
+  private fun toggleStarFor(item: SavedDocumentState) {
+    val nextPinned = !item.pinned
+    val keys = groupFor(item).map { it.uriKey }
+    showGlassToast(if (nextPinned) "Starred" else "Removed star", durationMs = 1500L)
+    onTogglePinBatch(keys, nextPinned)
+  }
+
+  private fun removeDocumentFor(item: SavedDocumentState) {
+    val group = groupFor(item)
+    showGlassToast("Removed", undoItems = group, durationMs = 3600L)
+    onDeleteBatch(group.map { it.uriKey })
+  }
+
+  private fun showGlassToast(message: String, undoItems: List<SavedDocumentState> = emptyList(), durationMs: Long = 1800L) {
+    pendingUndoItems = undoItems
     toastMessage.text = message
-    toastActionBtn.isEnabled = undoItem != null
-    toastActionBtn.visibility = if (undoItem != null) VISIBLE else GONE
+    val hasUndo = undoItems.isNotEmpty()
+    toastActionBtn.isEnabled = hasUndo
+    toastActionBtn.visibility = if (hasUndo) VISIBLE else GONE
     mainHandler.removeCallbacks(hideToastRunnable)
     setToastVisible(true)
     mainHandler.postDelayed(hideToastRunnable, durationMs)
@@ -601,7 +729,7 @@ internal class QuickOpenView(
         .start()
     } else {
       mainHandler.removeCallbacks(hideToastRunnable)
-      pendingUndoItem = null
+      pendingUndoItems = emptyList()
       toastActionBtn.isEnabled = false
       toastPill.animate()
         .alpha(0f)
@@ -609,27 +737,23 @@ internal class QuickOpenView(
         .setDuration(190L)
         .setInterpolator(SnappyOutInterpolator)
         .withEndAction {
-          if (!toastShown) {
-            toastPill.visibility = GONE
-          }
+          if (!toastShown) toastPill.visibility = GONE
         }
         .start()
     }
   }
 
-  private fun updateFabVisibility() {
-    val show = recents.isNotEmpty() && imeBottomPx == 0 && !searchExpanded
-    openFab.visibility = if (show) VISIBLE else GONE
-  }
-
-  private fun updateLimitChipText() {
-    limitChipBtn.text = if (historyLimit <= 0) "Keep: All" else "Keep: $historyLimit"
+  private fun updateFloatingChromeVisibility() {
+    val keyboardOpen = imeBottomPx > context.dp(60f)
+    bottomDock.visibility = if (keyboardOpen) GONE else VISIBLE
+    val showFab = !keyboardOpen && !searchExpanded && activeTab != HomeTab.SETTINGS && (recents.isNotEmpty() || activeTab != HomeTab.RECENTS)
+    openFab.visibility = if (showFab) VISIBLE else GONE
   }
 
   fun setHistoryLimit(limit: Int) {
     if (historyLimit != limit) {
       historyLimit = limit
-      updateLimitChipText()
+      if (activeTab == HomeTab.SETTINGS) rebuildView()
     }
   }
 
@@ -638,95 +762,129 @@ internal class QuickOpenView(
     topInsetPx = topPx
     bottomInsetPx = bottomPx
     imeBottomPx = imePx
-    updateScrollPadding()
-    updateFabVisibility()
+    updateChromeSpacing()
+    updateFloatingChromeVisibility()
   }
 
-  private fun updateScrollPadding() {
+  private fun updateChromeSpacing() {
     val hPad = context.dp(18f)
-    val topPad = topInsetPx + context.dp(12f)
-    val extraFabSpace = if (recents.isNotEmpty()) context.dp(82f) else context.dp(24f)
-    scrollView.setPadding(
-      hPad,
-      topPad,
-      hPad,
-      maxOf(bottomInsetPx, imeBottomPx) + extraFabSpace,
-    )
-    val bottomBarMargin = maxOf(bottomInsetPx, imeBottomPx) + context.dp(20f)
+    val topPad = topInsetPx + context.dp(10f)
+    val bottomSafe = maxOf(bottomInsetPx, imeBottomPx)
+    val dockClearance = if (imeBottomPx > context.dp(60f)) context.dp(24f) else context.dp(146f)
+    scrollView.setPadding(hPad, topPad, hPad, bottomSafe + dockClearance)
+
+    val dockBottom = bottomInsetPx + context.dp(12f)
+    (bottomDock.layoutParams as? LayoutParams)?.let { lp ->
+      lp.bottomMargin = dockBottom
+      bottomDock.layoutParams = lp
+    }
+    val fabBottom = bottomSafe + context.dp(86f)
     (openFab.layoutParams as? LayoutParams)?.let { lp ->
-      lp.bottomMargin = bottomBarMargin
+      lp.bottomMargin = fabBottom
       openFab.layoutParams = lp
     }
     (toastPill.layoutParams as? LayoutParams)?.let { lp ->
-      lp.bottomMargin = bottomBarMargin
+      lp.bottomMargin = if (imeBottomPx > context.dp(60f)) bottomSafe + context.dp(14f) else fabBottom
       toastPill.layoutParams = lp
     }
   }
 
   fun applyTheme(dark: Boolean) {
     darkTheme = dark
-    val p = if (dark) DarkLibraryPalette else LightLibraryPalette
+    val p = if (dark) DarkPaperPalette else LightPaperPalette
     val stroke1 = context.dp(1f).coerceAtLeast(1)
 
-    setBackgroundColor(p.canvasBg)
+    background = NaturalPaperBackgroundDrawable(p.bgTop, p.bgBot, dark)
     brandTitle.setTextColor(p.textPrimary)
 
-    searchToggleBtn.background = withRipple(roundRect(p.controlBg, context.dpF(18f), p.controlBorder, stroke1), p.ripple)
-    searchToggleIcon.setTint(p.controlText)
+    searchToggleBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(19f)), p.ripple)
+    searchToggleIcon.setTint(p.iconTint)
+    settingsTopBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(19f)), p.ripple)
+    settingsTopIcon.setTint(p.iconTint)
 
-    themeBtn.background = withRipple(roundRect(p.controlBg, context.dpF(18f), p.controlBorder, stroke1), p.ripple)
-    themeIcon.setKind(if (dark) IconKind.MOON else IconKind.SUN)
-    themeIcon.setTint(p.controlText)
-
-    librarySummaryText.setTextColor(p.textMuted)
-    limitChipBtn.setTextColor(p.controlText)
-    limitChipBtn.background = withRipple(roundRect(p.controlBg, context.dpF(11f), p.controlBorder, stroke1), p.ripple)
-    clearAllBtn.setTextColor(p.textSecondary)
-    clearAllBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(8f)), p.ripple)
-
-    searchBar.background = roundRect(p.surfaceBg, context.dpF(13f), p.surfaceBorder, stroke1)
+    searchBar.background = roundRect(p.cardSurface, context.dpF(15f), p.cardBorder, stroke1)
+    searchBar.setTintedElevation(2f, p.cardShadow)
     searchIcon.setTint(p.textMuted)
     searchInput.setTextColor(p.textPrimary)
     searchInput.setHintTextColor(p.textMuted)
     searchClearBtn.setTint(p.textMuted)
 
-    val fabTop = if (dark) 0xF2EADCC8.toInt() else 0xF2EDE3D4.toInt()
-    val fabBot = if (dark) 0xF5DAC7AD.toInt() else 0xF5DFD2BE.toInt()
-    val fabRimTop = if (dark) 0xCCFFFDF9.toInt() else 0xDEFFFFFF.toInt()
-    val fabRimBot = if (dark) 0x36241E19 else 0x386E5E4B
-    val fabShadow = if (dark) 0xCC000000.toInt() else 0x383A2F22
-    openFab.background = withRipple(
-      liquidGlassPanel(fabTop, fabBot, context.dpF(24f), fabRimTop, fabRimBot, 0x3CFFFFFF, context.dpF(0.9f)),
-      0x245C4D3C,
+    docCountLabel.setTextColor(p.textMuted)
+    filterDropdownText.setTextColor(p.textSecondary)
+    filterDropdownChevron.setTint(p.textSecondary)
+    filterDropdownBtn.background = withRipple(roundRect(p.chipInactiveBg, context.dpF(14f), p.chipInactiveBorder, stroke1), p.ripple)
+
+    // Floating velvet-garnet "+ Open" pill button
+    val fabBg = GradientDrawable(
+      GradientDrawable.Orientation.TL_BR,
+      intArrayOf(p.garnetLight, p.garnetDark),
+    ).apply {
+      shape = GradientDrawable.RECTANGLE
+      cornerRadius = context.dpF(26f)
+    }
+    openFab.background = withRipple(fabBg, 0x38FFFFFF)
+    openFab.setTintedElevation(10f, if (dark) 0xCC000000.toInt() else 0x5E6D1226)
+
+    // Translucent frosted-glass bottom navigation dock
+    bottomDock.background = liquidGlassPanel(
+      topFill = p.dockTop,
+      bottomFill = p.dockBot,
+      radiusPx = context.dpF(26f),
+      topRim = p.dockRimTop,
+      bottomRim = p.dockRimBot,
+      sheenTop = p.dockSheen,
+      strokePx = context.dpF(0.95f).coerceAtLeast(1f),
     )
-    openFab.setTintedElevation(9f, fabShadow)
+    bottomDock.setTintedElevation(11f, p.dockShadow)
 
-    val toastTop = if (dark) 0xE6221E1A.toInt() else 0xF2EDE4D6.toInt()
-    val toastBot = if (dark) 0xF0161310.toInt() else 0xF5E1D5C3.toInt()
-    val toastRimTop = if (dark) 0x52E8DAC6 else 0xCCFFFFFF.toInt()
-    val toastRimBot = if (dark) 0x1AE8DAC6 else 0x386E5E4B
-    toastMessage.setTextColor(if (dark) 0xFFF0E6D8.toInt() else 0xFF241E19.toInt())
-    toastActionBtn.setTextColor(if (dark) 0xFFE6D6C0.toInt() else 0xFF705B42.toInt())
-    toastPill.background = liquidGlassPanel(toastTop, toastBot, context.dpF(20f), toastRimTop, toastRimBot, if (dark) 0x16E8DAC6 else 0x38FFFFFF, context.dpF(0.85f))
-    toastPill.setTintedElevation(8f, fabShadow)
+    val toastTop = if (dark) 0xEA2B2420.toInt() else 0xEB2A141A.toInt()
+    val toastBot = if (dark) 0xF41C1714.toInt() else 0xF41B0B10.toInt()
+    toastPill.background = liquidGlassPanel(toastTop, toastBot, context.dpF(20f), 0x4CFFF5EB, 0x16FFF5EB, 0x1AFFF5EB, context.dpF(0.85f))
+    toastPill.setTintedElevation(8f, p.dockShadow)
 
-    rebuildRecentsList()
+    updateDockAppearance()
+    rebuildView()
+  }
+
+  private fun updateDockAppearance() {
+    val p = if (darkTheme) DarkPaperPalette else LightPaperPalette
+    val dotBg = roundRect(p.garnetAccent, context.dpF(3f))
+    for ((tab, holder) in dockTabViews) {
+      val active = tab == activeTab
+      val tint = if (active) p.garnetAccent else p.dockInactive
+      val iconKind = when (tab) {
+        HomeTab.RECENTS -> if (active) IconKind.CLOCK_FILLED else IconKind.CLOCK
+        HomeTab.STARRED -> if (active) IconKind.STAR_FILLED else IconKind.STAR
+        HomeTab.FOLDERS -> IconKind.FOLDER_OPEN
+        HomeTab.SETTINGS -> IconKind.SETTINGS
+      }
+      holder.icon.setKind(iconKind)
+      holder.icon.setTint(tint)
+      holder.root.background = if (active) roundRect(p.dockActiveBg, context.dpF(18f)) else null
+      holder.dot.background = dotBg
+      holder.dot.visibility = if (active && tab == HomeTab.RECENTS) VISIBLE else GONE
+      holder.label.setTextColor(tint)
+      holder.label.typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
+    }
+    settingsTopIcon.setTint(if (activeTab == HomeTab.SETTINGS) p.garnetAccent else p.iconTint)
   }
 
   fun setRecentDocuments(list: List<SavedDocumentState>) {
-    recents = list
+    val (deduped, groups) = deduplicateWithGroups(list)
+    recents = deduped
+    duplicateGroups = groups
     if (list.isEmpty()) {
-      activeFilter = "All"
-      if (searchExpanded || searchQuery.isNotEmpty()) collapseSearch()
+      statusFilter = StatusFilter.ALL
+      formatFilter = "All"
+      if (searchExpanded || searchQuery.isNotEmpty()) collapseSearchQuietly()
     }
-    updateScrollPadding()
-    updateFabVisibility()
-    rebuildRecentsList()
+    updateFloatingChromeVisibility()
+    rebuildView()
     if (!hasAnimatedInitialList && list.isNotEmpty()) {
       hasAnimatedInitialList = true
-      recentsContainer.alpha = 0f
-      recentsContainer.translationY = context.dpF(8f)
-      recentsContainer.animate()
+      bodyContainer.alpha = 0f
+      bodyContainer.translationY = context.dpF(8f)
+      bodyContainer.animate()
         .alpha(1f)
         .translationY(0f)
         .setDuration(200L)
@@ -737,7 +895,7 @@ internal class QuickOpenView(
 
   fun refreshRelativeTimes() {
     if (recents.isNotEmpty() && System.currentTimeMillis() - lastListBuildMs >= 30_000L) {
-      rebuildRecentsList()
+      rebuildView()
     }
   }
 
@@ -753,6 +911,18 @@ internal class QuickOpenView(
     updatingSearchInternally = false
   }
 
+  private fun isDocumentReading(item: SavedDocumentState): Boolean {
+    val isPdf = item.extension.equals("pdf", ignoreCase = true)
+    return if (isPdf) {
+      item.pageIndex > 0 && (item.totalPages <= 0 || item.pageIndex + 1 < item.totalPages)
+    } else {
+      item.scrollY > 0
+    }
+  }
+
+  private fun isDocumentUnread(item: SavedDocumentState): Boolean =
+    item.pageIndex == 0 && item.scrollY == 0
+
   private fun categoryFor(ext: String): String =
     when (ext.lowercase()) {
       "pdf" -> "PDF"
@@ -762,146 +932,191 @@ internal class QuickOpenView(
       else -> "Text"
     }
 
-  private fun formatInkFor(ext: String, dark: Boolean): FormatInk =
-    when (ext.lowercase()) {
-      "pdf" -> if (dark) {
-        FormatInk(0xFFE6D6C0.toInt(), 0xFFD9C5A9.toInt(), 0x28B89F80)
-      } else {
-        FormatInk(0xFF6B5640.toInt(), 0xFF9C8468.toInt(), 0x1E9C8468)
+  private fun progressFor(item: SavedDocumentState): Float {
+    val isPdf = item.extension.equals("pdf", ignoreCase = true)
+    return if (isPdf && item.totalPages > 0) {
+      ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0f, 1f)
+    } else if (!isPdf && item.scrollY > 0) {
+      0.35f
+    } else {
+      0f
+    }
+  }
+
+  private fun rebuildView() {
+    val p = if (darkTheme) DarkPaperPalette else LightPaperPalette
+    val stroke1 = context.dp(1f).coerceAtLeast(1)
+    updateFloatingChromeVisibility()
+
+    when (activeTab) {
+      HomeTab.RECENTS -> {
+        val showTools = recents.isNotEmpty()
+        tagScroll.visibility = if (showTools) VISIBLE else GONE
+        metaBar.visibility = if (showTools) VISIBLE else GONE
+        if (showTools) rebuildStatusTags(p, stroke1)
+        rebuildRecentsBody(p, stroke1, starredOnly = false)
       }
-      "docx", "doc" -> if (dark) {
-        FormatInk(0xFFA8C7FA.toInt(), 0xFF7AA7F5.toInt(), 0x223B82F6)
-      } else {
-        FormatInk(0xFF234B96.toInt(), 0xFF3262BA.toInt(), 0x142563EB)
+      HomeTab.STARRED -> {
+        tagScroll.visibility = GONE
+        metaBar.visibility = GONE
+        rebuildRecentsBody(p, stroke1, starredOnly = true)
       }
-      "xlsx", "xlsm", "xls", "csv", "tsv" -> if (dark) {
-        FormatInk(0xFF8AD8B6.toInt(), 0xFF5FC69A.toInt(), 0x2210B981)
-      } else {
-        FormatInk(0xFF1A6B4F.toInt(), 0xFF258563.toInt(), 0x14059669)
+      HomeTab.FOLDERS -> {
+        tagScroll.visibility = GONE
+        metaBar.visibility = GONE
+        rebuildFoldersBody(p, stroke1)
       }
-      "pptx", "ppt" -> if (dark) {
-        FormatInk(0xFFF3CA8C.toInt(), 0xFFE5AE5E.toInt(), 0x22D97706)
-      } else {
-        FormatInk(0xFF9A5512.toInt(), 0xFFC2701E.toInt(), 0x14D97706)
-      }
-      else -> if (dark) {
-        FormatInk(0xFFCBB8EE.toInt(), 0xFFA890DA.toInt(), 0x228B5CF6)
-      } else {
-        FormatInk(0xFF5A3E8C.toInt(), 0xFF7252AD.toInt(), 0x147C3AED)
+      HomeTab.SETTINGS -> {
+        tagScroll.visibility = GONE
+        metaBar.visibility = GONE
+        rebuildSettingsBody(p, stroke1)
       }
     }
+  }
 
-  private fun rebuildFilterChips(p: LibraryPalette, stroke1: Int) {
-    val presentCategories = LinkedHashSet<String>()
-    for (item in recents) presentCategories.add(categoryFor(item.extension))
+  private fun rebuildStatusTags(p: PaperHomePalette, stroke1: Int) {
+    val allCount = recents.size
+    val readingCount = recents.count { isDocumentReading(it) }
+    val starredCount = recents.count { it.pinned }
 
-    if (recents.size < 4 || presentCategories.size < 2) {
-      activeFilter = "All"
-      filterScroll.visibility = GONE
-      return
-    }
-    if (activeFilter != "All" && activeFilter !in presentCategories) {
-      activeFilter = "All"
-    }
+    val tags = listOf(
+      StatusFilter.ALL to "All ($allCount)",
+      StatusFilter.READING to if (readingCount > 0) "Reading ($readingCount)" else "Reading",
+      StatusFilter.UNREAD to "Unread",
+      StatusFilter.STARRED to if (starredCount > 0) "★ Starred ($starredCount)" else "★ Starred",
+      StatusFilter.RECENT to "Recent",
+    )
 
-    filterRow.removeAllViews()
-    val ordered = ArrayList<String>(presentCategories.size + 1)
-    ordered.add("All")
-    for (cat in listOf("PDF", "Docs", "Slides", "Sheets", "Text")) {
-      if (cat in presentCategories) ordered.add(cat)
-    }
-
-    val chipGap = context.dp(7f)
-    for ((idx, label) in ordered.withIndex()) {
-      val selected = label == activeFilter
+    tagRow.removeAllViews()
+    val gap = context.dp(8f)
+    for ((idx, pair) in tags.withIndex()) {
+      val (filter, label) = pair
+      val selected = filter == statusFilter
       val chip = TextView(context).apply {
         text = label
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
         typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
-        setTextColor(if (selected) p.activeChipText else p.textSecondary)
-        setPadding(context.dp(12f), context.dp(5.5f), context.dp(12f), context.dp(5.5f))
+        setTextColor(if (selected) Color.WHITE else p.chipInactiveText)
+        setPadding(context.dp(14f), context.dp(7f), context.dp(14f), context.dp(7f))
         background = withRipple(
           roundRect(
-            if (selected) p.activeChipBg else p.surfaceBg,
-            context.dpF(13f),
-            if (selected) Color.TRANSPARENT else p.surfaceBorder,
+            if (selected) p.garnetAccent else p.chipInactiveBg,
+            context.dpF(18f),
+            if (selected) Color.TRANSPARENT else p.chipInactiveBorder,
             stroke1,
           ),
-          p.ripple,
+          if (selected) 0x33FFFFFF else p.ripple,
         )
+        if (selected) setTintedElevation(3f, if (darkTheme) 0x80000000.toInt() else 0x386D1226)
         isClickable = true
         attachPressScale(0.95f)
         setOnClickListener {
-          if (activeFilter != label) {
-            activeFilter = label
-            rebuildRecentsList()
+          if (statusFilter != filter) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            statusFilter = filter
+            rebuildView()
           }
         }
       }
-      filterRow.addView(
+      tagRow.addView(
         chip,
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          if (idx > 0) marginStart = chipGap
+          if (idx > 0) marginStart = gap
         },
       )
     }
-    filterScroll.visibility = VISIBLE
+
+    filterDropdownText.text = when {
+      formatFilter != "All" -> formatFilter
+      sortOrder != SortOrder.RECENT -> sortOrder.label
+      else -> "Filter"
+    }
   }
 
-  private fun rebuildRecentsList() {
-    val p = if (darkTheme) DarkLibraryPalette else LightLibraryPalette
-    val stroke1 = context.dp(1f).coerceAtLeast(1)
+  private fun rebuildRecentsBody(p: PaperHomePalette, stroke1: Int, starredOnly: Boolean) {
+    bodyContainer.removeAllViews()
 
-    val hasDocs = recents.isNotEmpty()
-    controlsRow.visibility = if (hasDocs) VISIBLE else GONE
-    clearAllBtn.visibility = if (recents.size >= 2) VISIBLE else GONE
-    searchToggleBtn.visibility = if (recents.size >= 3 || searchExpanded) VISIBLE else GONE
-    librarySummaryText.text = if (recents.size == 1) "1 document" else "${recents.size} documents"
-    updateFabVisibility()
-
-    rebuildFilterChips(p, stroke1)
-    recentsContainer.removeAllViews()
-
-    if (!hasDocs) {
-      recentsContainer.addView(buildEmptyState(p))
-      return
-    }
-
-    val q = searchQuery.trim()
-    val filtered = recents.filter { item ->
-      val matchCat = activeFilter == "All" || categoryFor(item.extension) == activeFilter
-      val matchQuery = q.isEmpty() ||
-        item.displayName.contains(q, ignoreCase = true) ||
-        item.extension.contains(q, ignoreCase = true)
-      matchCat && matchQuery
-    }
-
-    if (filtered.isEmpty()) {
-      val emptyMsg = if (q.isNotEmpty()) {
-        "No matches for \"$searchQuery\""
-      } else {
-        "No $activeFilter files yet"
-      }
-      recentsContainer.addView(buildQuietNotice(emptyMsg, p, stroke1))
+    if (recents.isEmpty()) {
+      bodyContainer.addView(buildEmptyState(p, starredEmpty = false))
       return
     }
 
     val nowMs = System.currentTimeMillis()
     lastListBuildMs = nowMs
-    val isUnfiltered = q.isEmpty() && activeFilter == "All"
+    val q = searchQuery.trim()
+    val sevenDaysMs = 7L * 86_400_000L
 
-    // 1. Resume Spotlight Card for the #1 most recent document when browsing unfiltered
+    var filtered = recents.filter { item ->
+      val matchTab = !starredOnly || item.pinned
+      val matchStatus = if (starredOnly) {
+        true
+      } else {
+        when (statusFilter) {
+          StatusFilter.ALL -> true
+          StatusFilter.READING -> isDocumentReading(item)
+          StatusFilter.UNREAD -> isDocumentUnread(item)
+          StatusFilter.STARRED -> item.pinned
+          StatusFilter.RECENT -> (nowMs - item.lastOpenedMs) <= sevenDaysMs
+        }
+      }
+      val matchFmt = starredOnly || formatFilter == "All" || categoryFor(item.extension) == formatFilter
+      val matchQuery = q.isEmpty() ||
+        item.displayName.contains(q, ignoreCase = true) ||
+        item.extension.contains(q, ignoreCase = true)
+      matchTab && matchStatus && matchFmt && matchQuery
+    }
+
+    filtered = when (sortOrder) {
+      SortOrder.RECENT -> filtered.sortedByDescending { it.lastOpenedMs }
+      SortOrder.TITLE -> filtered.sortedBy { it.displayName.lowercase() }
+      SortOrder.PROGRESS -> filtered.sortedByDescending { progressFor(it) }
+    }
+
+    if (!starredOnly) {
+      docCountLabel.text = if (filtered.size == 1) "1 document" else "${filtered.size} documents"
+    }
+
+    if (filtered.isEmpty()) {
+      if (starredOnly && q.isEmpty()) {
+        bodyContainer.addView(buildEmptyState(p, starredEmpty = true))
+      } else {
+        val msg = when {
+          q.isNotEmpty() -> "No documents match \"$searchQuery\""
+          statusFilter == StatusFilter.STARRED -> "No starred documents yet"
+          statusFilter == StatusFilter.READING -> "No documents currently in progress"
+          statusFilter == StatusFilter.UNREAD -> "All documents have been opened"
+          statusFilter == StatusFilter.RECENT -> "No documents opened in the last 7 days"
+          formatFilter != "All" -> "No $formatFilter documents found"
+          else -> "No documents found"
+        }
+        bodyContainer.addView(buildQuietPaperNotice(msg, p, stroke1))
+      }
+      return
+    }
+
+    val showHeroContinue = !starredOnly &&
+      q.isEmpty() &&
+      statusFilter == StatusFilter.ALL &&
+      formatFilter == "All" &&
+      sortOrder == SortOrder.RECENT
+
     var remaining = filtered
-    if (isUnfiltered && filtered.isNotEmpty()) {
-      val topDoc = filtered.first()
-      addSectionLabel(if (topDoc.pinned) "PINNED  ·  CONTINUE" else "CONTINUE", p, topMarginDp = 2f)
-      recentsContainer.addView(buildSpotlightCard(topDoc, nowMs, p, stroke1))
+    if (showHeroContinue && filtered.isNotEmpty()) {
+      // Hero Continue always features the single most recently opened document
+      val heroDoc = filtered.first()
+      addSectionLabel("CONTINUE", p, topMarginDp = 0f)
+      bodyContainer.addView(buildHeroContinueCard(heroDoc, nowMs, p, stroke1))
       remaining = filtered.drop(1)
     }
 
     if (remaining.isEmpty()) return
 
-    // 2. Group remaining documents cleanly into Inset-Grouped Surfaces (Pinned / Today / Earlier)
+    if (starredOnly) {
+      addSectionLabel("STARRED  ·  ${remaining.size}", p, topMarginDp = 2f)
+      bodyContainer.addView(buildDocumentStackCard(remaining, nowMs, p, stroke1))
+      return
+    }
+
     val startOfTodayMs = Calendar.getInstance().apply {
       set(Calendar.HOUR_OF_DAY, 0)
       set(Calendar.MINUTE, 0)
@@ -909,65 +1124,73 @@ internal class QuickOpenView(
       set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
-    val pinnedDocs = remaining.filter { it.pinned }
-    val unpinnedDocs = remaining.filter { !it.pinned }
-    val todayDocs = unpinnedDocs.filter { it.lastOpenedMs >= startOfTodayMs }
-    val earlierDocs = unpinnedDocs.filter { it.lastOpenedMs < startOfTodayMs }
-
-    if (pinnedDocs.isNotEmpty()) {
-      addSectionLabel("PINNED", p, topMarginDp = 18f)
-      recentsContainer.addView(buildGroupedCard(pinnedDocs, nowMs, p, stroke1))
+    if (sortOrder != SortOrder.RECENT || q.isNotEmpty()) {
+      val hdr = if (q.isNotEmpty()) "SEARCH RESULTS" else "DOCUMENTS"
+      addSectionLabel(hdr, p, topMarginDp = 2f)
+      bodyContainer.addView(buildDocumentStackCard(remaining, nowMs, p, stroke1))
+      return
     }
 
-    if (todayDocs.isNotEmpty() && earlierDocs.isNotEmpty()) {
-      addSectionLabel("TODAY", p, topMarginDp = 18f)
-      recentsContainer.addView(buildGroupedCard(todayDocs, nowMs, p, stroke1))
-      addSectionLabel("EARLIER", p, topMarginDp = 18f)
-      recentsContainer.addView(buildGroupedCard(earlierDocs, nowMs, p, stroke1))
-    } else if (unpinnedDocs.isNotEmpty()) {
-      val header = if (todayDocs.isNotEmpty() && isUnfiltered) "TODAY" else if (isUnfiltered) "LIBRARY" else "RESULTS"
-      addSectionLabel(header, p, topMarginDp = if (isUnfiltered || pinnedDocs.isNotEmpty()) 18f else 4f)
-      recentsContainer.addView(buildGroupedCard(unpinnedDocs, nowMs, p, stroke1))
+    val todayDocs = remaining.filter { it.lastOpenedMs >= startOfTodayMs }
+    val earlierDocs = remaining.filter { it.lastOpenedMs < startOfTodayMs }
+
+    if (todayDocs.isNotEmpty()) {
+      addSectionLabel("TODAY", p, topMarginDp = if (showHeroContinue) 20f else 2f)
+      bodyContainer.addView(buildDocumentStackCard(todayDocs, nowMs, p, stroke1))
+    }
+    if (earlierDocs.isNotEmpty()) {
+      addSectionLabel("EARLIER", p, topMarginDp = if (todayDocs.isNotEmpty() || showHeroContinue) 20f else 2f)
+      bodyContainer.addView(buildDocumentStackCard(earlierDocs, nowMs, p, stroke1))
     }
   }
 
-  private fun addSectionLabel(text: String, p: LibraryPalette, topMarginDp: Float) {
+  private fun addSectionLabel(text: String, p: PaperHomePalette, topMarginDp: Float) {
     val tv = TextView(context).apply {
       this.text = text
       setTextColor(p.textMuted)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
       typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-      letterSpacing = 0.08f
+      letterSpacing = 0.085f
     }
-    recentsContainer.addView(
+    bodyContainer.addView(
       tv,
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-        marginStart = context.dp(4f)
+        marginStart = context.dp(3f)
         topMargin = context.dp(topMarginDp)
-        bottomMargin = context.dp(8f)
+        bottomMargin = context.dp(9f)
       },
     )
   }
 
-  private fun buildSpotlightCard(
+  /**
+   * Flagship "CONTINUE" Hero Card:
+   * - Soft tactile paper surface with smooth ambient occlusion shadow & 20dp squircle corners
+   * - Procedural DocThumbView with deep velvet-garnet format badge
+   * - Bold title, rich page/progress/estimated time remaining metadata, and velvet-garnet "Resume ->" pill
+   * - Glowing fine velvet-garnet progress track flush along the bottom edge
+   */
+  private fun buildHeroContinueCard(
     item: SavedDocumentState,
     nowMs: Long,
-    p: LibraryPalette,
+    p: PaperHomePalette,
     stroke1: Int,
   ): LinearLayout {
-    val extUpper = item.extension.uppercase().ifBlank { "DOC" }.take(4)
-    val ink = formatInkFor(item.extension, darkTheme)
     val isPdf = item.extension.equals("pdf", ignoreCase = true)
     val progressFrac = if (isPdf && item.totalPages > 0) {
-      ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0.03f, 1f)
+      ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0.04f, 1f)
     } else {
-      0f
+      0.28f
     }
 
     val meta = buildString {
       if (isPdf && item.totalPages > 0) {
         val pct = (progressFrac * 100f).roundToInt().coerceIn(0, 100)
-        append("Page ${item.pageIndex + 1} of ${item.totalPages}  ·  $pct%")
+        val remainingPages = (item.totalPages - (item.pageIndex + 1)).coerceAtLeast(0)
+        append("Page ${item.pageIndex + 1} of ${item.totalPages} ($pct%)")
+        if (remainingPages > 0) {
+          val estMins = remainingPages.coerceAtLeast(1)
+          append("  ·  ${estMins}m left")
+        }
       } else {
         append("Saved position")
       }
@@ -975,42 +1198,41 @@ internal class QuickOpenView(
       if (rel.isNotEmpty()) append("  ·  ").append(rel)
     }
 
+    val cardRadius = context.dpF(20f)
     return LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
-      background = withRipple(roundRect(p.surfaceBg, context.dpF(18f), p.spotlightBorder, stroke1), p.ripple)
-      setTintedElevation(3f, if (darkTheme) 0x80000000.toInt() else 0x1F3A2F22)
+      background = withRipple(roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1), p.ripple)
+      setTintedElevation(6f, p.cardShadow)
+      outlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: android.graphics.Outline) {
+          outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
+        }
+      }
+      clipToOutline = true
       isClickable = true
       isLongClickable = true
-      attachPressScale(0.986f)
+      attachPressScale(0.985f)
       setOnClickListener { hideKeyboard(); onOpenRecent(item) }
       setOnLongClickListener {
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        showGlassToast(if (item.pinned) "Unpinned" else "Pinned", durationMs = 1500L)
-        onTogglePin(item)
+        toggleStarFor(item)
         true
       }
 
-      val row = LinearLayout(context).apply {
+      val inner = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(context.dp(15f), context.dp(15f), context.dp(8f), context.dp(13f))
+        setPadding(context.dp(14f), context.dp(14f), context.dp(14f), context.dp(13f))
 
-        val pageBadge = MiniPageBadgeView(
-          context = context,
-          label = extUpper,
-          paperBg = p.pagePaperBg,
-          foldFill = p.pageFoldFill,
-          strokeColor = p.pageStroke,
-          inkColor = ink.ink,
-          tintBand = ink.tintFill,
-          textSp = 9.5f,
-        )
-        addView(pageBadge, LinearLayout.LayoutParams(context.dp(40f), context.dp(50f)))
+        val thumb = DocThumbView(context, item.displayName, item.extension, heroStyle = true, darkTheme = darkTheme)
+        bindPdfCoverThumbnail(thumb, item)
+        addView(thumb, LinearLayout.LayoutParams(context.dp(62f), context.dp(74f)))
 
-        val textCol = LinearLayout(context).apply {
+        val rightCol = LinearLayout(context).apply {
           orientation = LinearLayout.VERTICAL
         }
-        val nameTv = TextView(context).apply {
+
+        val titleTv = TextView(context).apply {
           text = item.displayName
           setTextColor(p.textPrimary)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.2f)
@@ -1018,246 +1240,576 @@ internal class QuickOpenView(
           letterSpacing = -0.01f
           maxLines = 2
           ellipsize = TextUtils.TruncateAt.END
-          setLineSpacing(context.dpF(2f), 1f)
+          setLineSpacing(context.dpF(1.5f), 1f)
         }
-        val subTv = TextView(context).apply {
+        rightCol.addView(titleTv)
+
+        val metaTv = TextView(context).apply {
           text = meta
           setTextColor(p.textSecondary)
-          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
           fontFeatureSettings = "tnum"
           maxLines = 1
           ellipsize = TextUtils.TruncateAt.END
         }
-        textCol.addView(nameTv)
-        textCol.addView(
-          subTv,
-          LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(4f)
+        rightCol.addView(
+          metaTv,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(3.5f)
           },
         )
+
+        val ctaRow = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        }
+
+        val resumeBtn = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER
+          setPadding(context.dp(14f), context.dp(7f), context.dp(12f), context.dp(7f))
+          val pillBg = GradientDrawable(
+            GradientDrawable.Orientation.LEFT_RIGHT,
+            intArrayOf(p.garnetLight, p.garnetAccent),
+          ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = context.dpF(18f)
+          }
+          background = withRipple(pillBg, 0x33FFFFFF)
+          setTintedElevation(3f, if (darkTheme) 0x80000000.toInt() else 0x406D1226)
+          isClickable = true
+          attachPressScale(0.94f)
+          setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            hideKeyboard()
+            onOpenRecent(item)
+          }
+
+          val lbl = TextView(context).apply {
+            text = "Resume"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+          }
+          val arrow = VectorIconView(context, IconKind.ARROW_RIGHT, Color.WHITE)
+          addView(lbl)
+          addView(
+            arrow,
+            LinearLayout.LayoutParams(context.dp(13.5f), context.dp(13.5f)).apply {
+              marginStart = context.dp(5f)
+            },
+          )
+        }
+        ctaRow.addView(resumeBtn)
+        rightCol.addView(
+          ctaRow,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(10f)
+          },
+        )
+
         addView(
-          textCol,
+          rightCol,
           LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             marginStart = context.dp(14f)
           },
         )
-
-        val trashBtn = FrameLayout(context).apply {
-          background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(18f)), p.ripple)
-          isClickable = true
-          contentDescription = "Remove from history"
-          setOnClickListener {
-            showGlassToast("Removed", undoItem = item, durationMs = 3600L)
-            onDeleteRecent(item)
-          }
-          val icon = VectorIconView(context, IconKind.TRASH, p.textMuted)
-          addView(icon, LayoutParams(context.dp(16f), context.dp(16f), Gravity.CENTER))
-        }
-        addView(trashBtn, LinearLayout.LayoutParams(context.dp(36f), context.dp(36f)))
       }
-      addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+      addView(inner, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-      if (progressFrac > 0f) {
-        val barH = context.dp(2.5f).coerceAtLeast(2)
-        val track = LinearLayout(context).apply {
-          orientation = LinearLayout.HORIZONTAL
-          background = roundRect(p.progressTrack, barH.toFloat())
-        }
-        val fill = View(context).apply {
-          background = roundRect(ink.bar, barH.toFloat())
-        }
-        val rem = View(context)
-        track.addView(fill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, progressFrac))
-        track.addView(rem, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (1f - progressFrac).coerceAtLeast(0.001f)))
-        addView(
-          track,
-          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, barH).apply {
-            marginStart = context.dp(15f)
-            marginEnd = context.dp(15f)
-            bottomMargin = context.dp(12f)
-          },
-        )
+      // Fine glowing velvet-garnet progress track flush along the bottom edge
+      val barH = context.dp(3.5f).coerceAtLeast(3)
+      val track = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        setBackgroundColor(p.progressTrack)
       }
+      val fill = View(context).apply {
+        background = GradientDrawable(
+          GradientDrawable.Orientation.LEFT_RIGHT,
+          intArrayOf(p.garnetAccent, p.garnetLight),
+        ).apply {
+          cornerRadius = barH.toFloat()
+        }
+      }
+      val rem = View(context)
+      track.addView(fill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, progressFrac))
+      track.addView(rem, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (1f - progressFrac).coerceAtLeast(0.001f)))
+      addView(track, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, barH))
     }
   }
 
   /**
-   * Unified inset-grouped card holding multiple documents separated by subtle 0.75dp inset hairlines.
+   * Seamless stacked paper card container with faint 1px warm dividers and ambient shadow.
    */
-  private fun buildGroupedCard(
+  private fun buildDocumentStackCard(
     items: List<SavedDocumentState>,
     nowMs: Long,
-    p: LibraryPalette,
+    p: PaperHomePalette,
     stroke1: Int,
   ): LinearLayout {
+    val cardRadius = context.dpF(20f)
     val card = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
-      background = roundRect(p.surfaceBg, context.dpF(16f), p.surfaceBorder, stroke1)
+      background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
+      setTintedElevation(4f, p.cardShadow)
       outlineProvider = object : ViewOutlineProvider() {
         override fun getOutline(view: View, outline: android.graphics.Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, context.dpF(16f))
+          outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
         }
       }
       clipToOutline = true
     }
 
-    val dividerH = context.dp(0.75f).coerceAtLeast(1)
+    val dividerH = context.dp(0.8f).coerceAtLeast(1)
     for ((idx, item) in items.withIndex()) {
       if (idx > 0) {
-        val divider = View(context).apply { setBackgroundColor(p.dividerColor) }
+        val divider = View(context).apply { setBackgroundColor(p.divider) }
         card.addView(
           divider,
           LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dividerH).apply {
-            marginStart = context.dp(60f)
+            marginStart = context.dp(80f)
             marginEnd = context.dp(14f)
           },
         )
       }
-      card.addView(buildGroupedRow(item, nowMs, p))
+      card.addView(buildDocumentStackRow(item, nowMs, p))
     }
     return card
   }
 
-  private fun buildGroupedRow(
+  private fun buildDocumentStackRow(
     item: SavedDocumentState,
     nowMs: Long,
-    p: LibraryPalette,
+    p: PaperHomePalette,
   ): LinearLayout {
-    val extUpper = item.extension.uppercase().ifBlank { "DOC" }.take(4)
-    val ink = formatInkFor(item.extension, darkTheme)
     val isPdf = item.extension.equals("pdf", ignoreCase = true)
-    val progressFrac = if (isPdf && item.totalPages > 0) {
-      ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0.03f, 1f)
-    } else {
-      0f
-    }
-
-    val meta = buildString {
+    val subStr = buildString {
       if (isPdf && item.totalPages > 0) {
-        append("p. ${item.pageIndex + 1} / ${item.totalPages}")
+        append("Page ${item.pageIndex + 1} of ${item.totalPages}")
       } else {
-        append("Saved")
+        append(item.extension.uppercase().ifBlank { "DOC" })
       }
       val rel = formatRelativeTime(item.lastOpenedMs, nowMs)
       if (rel.isNotEmpty()) append("  ·  ").append(rel)
+      if (item.pinned) append("  ·  ★")
     }
 
     return LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       background = withRipple(roundRect(Color.TRANSPARENT, 0f), p.ripple)
-      setPadding(context.dp(14f), context.dp(11f), context.dp(6f), context.dp(11f))
+      setPadding(context.dp(13f), context.dp(11.5f), context.dp(6f), context.dp(11.5f))
       isClickable = true
       isLongClickable = true
       setOnClickListener { hideKeyboard(); onOpenRecent(item) }
       setOnLongClickListener {
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        showGlassToast(if (item.pinned) "Unpinned" else "Pinned", durationMs = 1500L)
-        onTogglePin(item)
+        toggleStarFor(item)
         true
       }
 
-      val pageBadge = MiniPageBadgeView(
-        context = context,
-        label = extUpper,
-        paperBg = p.pagePaperBg,
-        foldFill = p.pageFoldFill,
-        strokeColor = p.pageStroke,
-        inkColor = ink.ink,
-        tintBand = ink.tintFill,
-      )
-      addView(pageBadge, LinearLayout.LayoutParams(context.dp(32f), context.dp(40f)))
+      val thumb = DocThumbView(context, item.displayName, item.extension, heroStyle = false, darkTheme = darkTheme)
+      bindPdfCoverThumbnail(thumb, item)
+      addView(thumb, LinearLayout.LayoutParams(context.dp(54f), context.dp(40f)))
 
       val textCol = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
       }
-      val nameTv = TextView(context).apply {
-        text = item.displayName
+      val titleTv = TextView(context).apply {
+        text = item.displayName.substringBeforeLast('.').ifBlank { item.displayName }
         setTextColor(p.textPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
       }
       val subTv = TextView(context).apply {
-        text = meta
+        text = subStr
         setTextColor(p.textSecondary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.6f)
         fontFeatureSettings = "tnum"
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
       }
-      textCol.addView(nameTv)
+      textCol.addView(titleTv)
       textCol.addView(
         subTv,
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          topMargin = context.dp(2f)
+          topMargin = context.dp(2.5f)
         },
       )
-
-      if (progressFrac > 0f) {
-        val barH = context.dp(1.75f).coerceAtLeast(2)
-        val track = LinearLayout(context).apply {
+      if (isPdf && item.totalPages > 1 && item.pageIndex > 0) {
+        val frac = ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0.04f, 1f)
+        val barH = context.dp(2f).coerceAtLeast(2)
+        val miniTrack = LinearLayout(context).apply {
           orientation = LinearLayout.HORIZONTAL
           background = roundRect(p.progressTrack, barH.toFloat())
         }
-        val fill = View(context).apply {
-          background = roundRect(ink.bar, barH.toFloat())
+        val miniFill = View(context).apply {
+          background = roundRect(p.garnetAccent, barH.toFloat())
         }
-        val rem = View(context)
-        track.addView(fill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, progressFrac))
-        track.addView(rem, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (1f - progressFrac).coerceAtLeast(0.001f)))
+        val miniRem = View(context)
+        miniTrack.addView(miniFill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, frac))
+        miniTrack.addView(miniRem, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (1f - frac).coerceAtLeast(0.001f)))
         textCol.addView(
-          track,
-          LinearLayout.LayoutParams(context.dp(84f), barH).apply {
+          miniTrack,
+          LinearLayout.LayoutParams(context.dp(86f), barH).apply {
             topMargin = context.dp(5f)
           },
         )
       }
-
       addView(
         textCol,
         LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-          marginStart = context.dp(14f)
+          marginStart = context.dp(13f)
         },
       )
 
-      val trashBtn = FrameLayout(context).apply {
+      val moreBtn = FrameLayout(context).apply {
         background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(18f)), p.ripple)
         isClickable = true
-        contentDescription = "Remove from history"
-        setOnClickListener {
-          showGlassToast("Removed", undoItem = item, durationMs = 3600L)
-          onDeleteRecent(item)
+        contentDescription = "Document options"
+        setOnClickListener { anchor ->
+          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          showDocumentOptionsMenu(anchor, item)
         }
-        val icon = VectorIconView(context, IconKind.TRASH, p.textMuted)
-        addView(icon, LayoutParams(context.dp(15.5f), context.dp(15.5f), Gravity.CENTER))
+        val icon = VectorIconView(context, IconKind.MORE_VERT, p.textMuted)
+        addView(icon, LayoutParams(context.dp(17f), context.dp(17f), Gravity.CENTER))
       }
-      addView(trashBtn, LinearLayout.LayoutParams(context.dp(36f), context.dp(36f)))
+      addView(moreBtn, LinearLayout.LayoutParams(context.dp(36f), context.dp(36f)))
     }
   }
 
-  private fun buildEmptyState(p: LibraryPalette): LinearLayout =
+  /**
+   * "Folders" Tab — Clean virtual format shelves grouped by document type with instant tap-to-filter.
+   */
+  private fun rebuildFoldersBody(p: PaperHomePalette, stroke1: Int) {
+    bodyContainer.removeAllViews()
+    addSectionLabel("LIBRARY FOLDERS", p, topMarginDp = 2f)
+
+    val specs = listOf(
+      Triple("PDF", "PDF Documents", "pdf"),
+      Triple("Docs", "Word & Rich Text", "docx"),
+      Triple("Slides", "Presentations", "pptx"),
+      Triple("Sheets", "Spreadsheets", "xlsx"),
+      Triple("Text", "Notes & Markdown", "md"),
+    )
+
+    val cardRadius = context.dpF(20f)
+    val card = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
+      setTintedElevation(4f, p.cardShadow)
+      outlineProvider = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: android.graphics.Outline) {
+          outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
+        }
+      }
+      clipToOutline = true
+    }
+
+    val dividerH = context.dp(0.8f).coerceAtLeast(1)
+    for ((idx, spec) in specs.withIndex()) {
+      val (catKey, label, sampleExt) = spec
+      val count = recents.count { categoryFor(it.extension) == catKey }
+      if (idx > 0) {
+        val div = View(context).apply { setBackgroundColor(p.divider) }
+        card.addView(
+          div,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dividerH).apply {
+            marginStart = context.dp(66f)
+            marginEnd = context.dp(14f)
+          },
+        )
+      }
+      val row = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = withRipple(roundRect(Color.TRANSPARENT, 0f), p.ripple)
+        setPadding(context.dp(14f), context.dp(13f), context.dp(16f), context.dp(13f))
+        isClickable = true
+        setOnClickListener {
+          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          formatFilter = catKey
+          statusFilter = StatusFilter.ALL
+          selectTab(HomeTab.RECENTS)
+        }
+
+        val thumb = DocThumbView(context, label, sampleExt, heroStyle = false, darkTheme = darkTheme)
+        addView(thumb, LinearLayout.LayoutParams(context.dp(42f), context.dp(32f)))
+
+        val titleTv = TextView(context).apply {
+          text = label
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+          typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
+        addView(
+          titleTv,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = context.dp(13f)
+          },
+        )
+
+        val countTv = TextView(context).apply {
+          text = if (count == 1) "1 file" else "$count files"
+          setTextColor(p.textMuted)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+          fontFeatureSettings = "tnum"
+        }
+        addView(countTv)
+      }
+      card.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+    bodyContainer.addView(card)
+  }
+
+  /**
+   * "Settings" Tab — Calm natural-paper Settings panel (Theme, History Limit, Clear History, About).
+   */
+  private fun rebuildSettingsBody(p: PaperHomePalette, stroke1: Int) {
+    bodyContainer.removeAllViews()
+    val cardRadius = context.dpF(20f)
+    val dividerH = context.dp(0.8f).coerceAtLeast(1)
+
+    addSectionLabel("APPEARANCE", p, topMarginDp = 2f)
+    val appearCard = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      background = withRipple(roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1), p.ripple)
+      setTintedElevation(4f, p.cardShadow)
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+      isClickable = true
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        onToggleTheme()
+      }
+
+      val icon = VectorIconView(context, if (darkTheme) IconKind.MOON else IconKind.SUN, p.garnetAccent)
+      addView(icon, LinearLayout.LayoutParams(context.dp(20f), context.dp(20f)))
+
+      val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+      val t = TextView(context).apply {
+        text = "Library Theme"
+        setTextColor(p.textPrimary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      }
+      val s = TextView(context).apply {
+        text = if (darkTheme) "Dark Espresso  ·  Tap to switch to Natural Paper" else "Natural Paper  ·  Tap to switch to Dark"
+        setTextColor(p.textSecondary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+      }
+      col.addView(t)
+      col.addView(s, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(2f) })
+      addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(14f) })
+    }
+    bodyContainer.addView(appearCard)
+
+    addSectionLabel("READING CONTROLS", p, topMarginDp = 18f)
+    val volCard = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      background = withRipple(roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1), p.ripple)
+      setTintedElevation(4f, p.cardShadow)
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+      isClickable = true
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        volumeKeysEnabled = !volumeKeysEnabled
+        onToggleVolumeKeys(volumeKeysEnabled)
+        showGlassToast(
+          if (volumeKeysEnabled) "Volume keys turn pages" else "Volume keys set to system volume",
+          durationMs = 1600L,
+        )
+        rebuildView()
+      }
+
+      val icon = VectorIconView(context, IconKind.BOOKMARK, p.garnetAccent)
+      addView(icon, LinearLayout.LayoutParams(context.dp(19f), context.dp(19f)))
+
+      val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+      val t = TextView(context).apply {
+        text = "Volume-Key Page Turn"
+        setTextColor(p.textPrimary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      }
+      val s = TextView(context).apply {
+        text = if (volumeKeysEnabled) "Enabled  ·  Press Volume Up/Down to flip PDF pages" else "Off  ·  Use Volume keys for device audio"
+        setTextColor(p.textSecondary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+      }
+      col.addView(t)
+      col.addView(s, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(2f) })
+      addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(14f) })
+
+      val badge = TextView(context).apply {
+        text = if (volumeKeysEnabled) "ON" else "OFF"
+        setTextColor(if (volumeKeysEnabled) Color.WHITE else p.chipInactiveText)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        setPadding(context.dp(10f), context.dp(4.5f), context.dp(10f), context.dp(4.5f))
+        background = roundRect(
+          if (volumeKeysEnabled) p.garnetAccent else p.chipInactiveBg,
+          context.dpF(12f),
+          if (volumeKeysEnabled) Color.TRANSPARENT else p.chipInactiveBorder,
+          stroke1,
+        )
+      }
+      addView(badge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = context.dp(10f) })
+    }
+    bodyContainer.addView(volCard)
+
+    addSectionLabel("HISTORY RETENTION", p, topMarginDp = 18f)
+    val histCard = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
+      setTintedElevation(4f, p.cardShadow)
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+
+      val label = TextView(context).apply {
+        text = "Keep recent documents"
+        setTextColor(p.textPrimary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      }
+      addView(label)
+
+      val chipRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+      }
+      val gap = context.dp(7f)
+      for ((idx, preset) in limitPresets.withIndex()) {
+        val selected = preset == historyLimit
+        val pill = TextView(context).apply {
+          text = if (preset <= 0) "All" else preset.toString()
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+          typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+          setTextColor(if (selected) Color.WHITE else p.chipInactiveText)
+          gravity = Gravity.CENTER
+          setPadding(context.dp(12f), context.dp(6.5f), context.dp(12f), context.dp(6.5f))
+          background = withRipple(
+            roundRect(
+              if (selected) p.garnetAccent else p.chipInactiveBg,
+              context.dpF(14f),
+              if (selected) Color.TRANSPARENT else p.chipInactiveBorder,
+              stroke1,
+            ),
+            if (selected) 0x33FFFFFF else p.ripple,
+          )
+          isClickable = true
+          attachPressScale(0.94f)
+          setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            historyLimit = preset
+            showGlassToast(if (preset <= 0) "Keeping all files" else "Keeping last $preset files", durationMs = 1500L)
+            onChangeHistoryLimit(preset)
+            rebuildView()
+          }
+        }
+        chipRow.addView(
+          pill,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            if (idx > 0) marginStart = gap
+          },
+        )
+      }
+      addView(
+        chipRow,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(11f)
+        },
+      )
+
+      if (recents.isNotEmpty()) {
+        val div = View(context).apply { setBackgroundColor(p.divider) }
+        addView(
+          div,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dividerH).apply {
+            topMargin = context.dp(14f)
+            bottomMargin = context.dp(10f)
+          },
+        )
+        val clearRow = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+          background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(10f)), p.ripple)
+          setPadding(context.dp(4f), context.dp(6f), context.dp(4f), context.dp(4f))
+          isClickable = true
+          setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            setToastVisible(false)
+            onClearAllRecent()
+            showGlassToast("History cleared", durationMs = 1600L)
+          }
+          val tIcon = VectorIconView(context, IconKind.TRASH, p.garnetAccent)
+          addView(tIcon, LinearLayout.LayoutParams(context.dp(17f), context.dp(17f)))
+          val tLbl = TextView(context).apply {
+            text = "Clear Reading History"
+            setTextColor(p.garnetAccent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+          }
+          addView(tLbl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = context.dp(10f) })
+        }
+        addView(clearRow)
+      }
+    }
+    bodyContainer.addView(histCard)
+
+    addSectionLabel("ABOUT", p, topMarginDp = 18f)
+    val aboutCard = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
+      setTintedElevation(3f, p.cardShadow)
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+
+      val vTitle = TextView(context).apply {
+        text = "RH-Reader  v8.2"
+        setTextColor(p.textPrimary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      }
+      val vSub = TextView(context).apply {
+        text = "Offline PDF, Word, PowerPoint, Excel, Markdown & Text reader with C11 NEON Smart Dark Mode and Matte Cotton Paper Mode."
+        setTextColor(p.textSecondary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+        setLineSpacing(context.dpF(3.5f), 1f)
+      }
+      addView(vTitle)
+      addView(vSub, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(4f) })
+    }
+    bodyContainer.addView(aboutCard)
+  }
+
+  private fun buildEmptyState(p: PaperHomePalette, starredEmpty: Boolean): LinearLayout =
     LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER_HORIZONTAL
-      setPadding(context.dp(20f), context.dp(88f), context.dp(20f), context.dp(32f))
+      setPadding(context.dp(20f), context.dp(72f), context.dp(20f), context.dp(28f))
 
-      val mark = ImageView(context).apply {
-        setImageResource(R.drawable.rh_logo)
-        scaleType = ImageView.ScaleType.CENTER_CROP
-        contentDescription = "RH-Reader"
-        outlineProvider = object : ViewOutlineProvider() {
-          override fun getOutline(view: View, outline: android.graphics.Outline) {
-            outline.setRoundRect(0, 0, view.width, view.height, context.dpF(16f))
+      if (starredEmpty) {
+        val star = VectorIconView(context, IconKind.STAR, p.garnetAccent)
+        addView(star, LinearLayout.LayoutParams(context.dp(46f), context.dp(46f)))
+      } else {
+        val mark = ImageView(context).apply {
+          setImageResource(R.drawable.rh_logo)
+          scaleType = ImageView.ScaleType.CENTER_CROP
+          contentDescription = "RH-Reader"
+          outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+              outline.setRoundRect(0, 0, view.width, view.height, context.dpF(16f))
+            }
           }
+          clipToOutline = true
         }
-        clipToOutline = true
+        addView(mark, LinearLayout.LayoutParams(context.dp(60f), context.dp(60f)))
       }
-      addView(mark, LinearLayout.LayoutParams(context.dp(60f), context.dp(60f)))
 
       val heading = TextView(context).apply {
-        text = "No documents yet"
+        text = if (starredEmpty) "No starred documents" else "Your library is ready"
         setTextColor(p.textPrimary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -1271,7 +1823,11 @@ internal class QuickOpenView(
       )
 
       val caption = TextView(context).apply {
-        text = "PDF, Word, PowerPoint, Excel, Markdown, and text files open offline and save your place automatically."
+        text = if (starredEmpty) {
+          "Long-press any document or tap ⋮ to star it for instant access here."
+        } else {
+          "Open PDF, Word, PowerPoint, Excel, Markdown, or text files offline. Your page and progress save automatically."
+        }
         setTextColor(p.textSecondary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         gravity = Gravity.CENTER
@@ -1286,63 +1842,84 @@ internal class QuickOpenView(
         },
       )
 
-      val openBtn = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER
-        setPadding(context.dp(22f), context.dp(13f), context.dp(24f), context.dp(13f))
-        val topFill = if (darkTheme) 0xF2EADCC8.toInt() else 0xF2EDE3D4.toInt()
-        val botFill = if (darkTheme) 0xF5DAC7AD.toInt() else 0xF5DFD2BE.toInt()
-        background = withRipple(
-          liquidGlassPanel(topFill, botFill, context.dpF(24f), 0xCCFFFDF9.toInt(), 0x366E5E4B, 0x3CFFFFFF, context.dpF(0.9f)),
-          0x245C4D3C,
-        )
-        setTintedElevation(8f, if (darkTheme) 0xCC000000.toInt() else 0x343A2F22)
-        isClickable = true
-        attachPressScale(0.96f)
-        setOnClickListener {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-          hideKeyboard()
-          onPickDocument()
-        }
+      if (!starredEmpty) {
+        val openBtn = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER
+          setPadding(context.dp(22f), context.dp(13f), context.dp(24f), context.dp(13f))
+          val btnBg = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(p.garnetLight, p.garnetDark),
+          ).apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = context.dpF(24f)
+          }
+          background = withRipple(btnBg, 0x38FFFFFF)
+          setTintedElevation(8f, if (darkTheme) 0xCC000000.toInt() else 0x556D1226)
+          isClickable = true
+          attachPressScale(0.96f)
+          setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            hideKeyboard()
+            onPickDocument()
+          }
 
-        val icon = VectorIconView(context, IconKind.FOLDER_OPEN, espressoOnBeige)
-        addView(icon, LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)))
+          val icon = VectorIconView(context, IconKind.PLUS, Color.WHITE)
+          addView(icon, LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)))
 
-        val lbl = TextView(context).apply {
-          text = "Open Document"
-          setTextColor(espressoOnBeige)
-          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-          typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+          val lbl = TextView(context).apply {
+            text = "Open Document"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+          }
+          addView(
+            lbl,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+              marginStart = context.dp(8f)
+            },
+          )
         }
         addView(
-          lbl,
+          openBtn,
           LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = context.dp(9f)
+            topMargin = context.dp(24f)
           },
         )
       }
-      addView(
-        openBtn,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          topMargin = context.dp(24f)
-        },
-      )
     }
 
-  private fun buildQuietNotice(text: String, p: LibraryPalette, stroke1: Int): TextView =
+  private fun buildQuietPaperNotice(text: String, p: PaperHomePalette, stroke1: Int): TextView =
     TextView(context).apply {
       this.text = text
       setTextColor(p.textSecondary)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
       gravity = Gravity.CENTER
-      setPadding(context.dp(18f), context.dp(26f), context.dp(18f), context.dp(26f))
-      background = roundRect(p.surfaceBg, context.dpF(14f), p.surfaceBorder, stroke1)
+      setPadding(context.dp(18f), context.dp(28f), context.dp(18f), context.dp(28f))
+      background = roundRect(p.cardSurface, context.dpF(18f), p.cardBorder, stroke1)
+      setTintedElevation(3f, p.cardShadow)
     }
 
   fun hideKeyboard() {
     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
     imm?.hideSoftInputFromWindow(windowToken, 0)
     searchInput.clearFocus()
+  }
+
+  private fun bindPdfCoverThumbnail(thumb: DocThumbView, item: SavedDocumentState) {
+    if (!item.extension.equals("pdf", ignoreCase = true)) return
+    val key = item.uriKey
+    thumb.tag = key
+    val cached = PdfThumbnailCache.getCachedSync(key)
+    if (cached != null && !cached.isRecycled) {
+      thumb.setCoverBitmap(cached, animate = false)
+      return
+    }
+    PdfThumbnailCache.loadAsync(context, key) { bmp ->
+      if (bmp != null && !bmp.isRecycled && thumb.tag == key) {
+        thumb.setCoverBitmap(bmp, animate = true)
+      }
+    }
   }
 
   private fun formatRelativeTime(timestampMs: Long, nowMs: Long): String {
@@ -1356,5 +1933,42 @@ internal class QuickOpenView(
       diffSec < 2_592_000L -> "${diffSec / 86_400L}d ago"
       else -> "${diffSec / 2_592_000L}mo ago"
     }
+  }
+
+  internal companion object {
+    /**
+     * Deduplicates identical files opened from multiple Android providers (e.g., WhatsApp + Downloads)
+     * by grouping on (displayName, extension, totalPages), preserving the latest reading position
+     * and merging any Starred (pinned) flag.
+     */
+    fun deduplicateWithGroups(
+      raw: List<SavedDocumentState>,
+    ): Pair<List<SavedDocumentState>, Map<String, List<SavedDocumentState>>> {
+      if (raw.size <= 1) {
+        val map = if (raw.size == 1) mapOf(raw[0].uriKey to raw) else emptyMap()
+        return raw to map
+      }
+      val ordered = raw.sortedByDescending { it.lastOpenedMs }
+      val merged = LinkedHashMap<String, SavedDocumentState>(ordered.size)
+      val groupedBySig = LinkedHashMap<String, MutableList<SavedDocumentState>>(ordered.size)
+      for (item in ordered) {
+        val sig = "${item.displayName.trim().lowercase()}|${item.extension.trim().lowercase()}|${item.totalPages}"
+        groupedBySig.getOrPut(sig) { ArrayList(2) }.add(item)
+        val existing = merged[sig]
+        if (existing == null) {
+          merged[sig] = item
+        } else if (item.pinned && !existing.pinned) {
+          merged[sig] = existing.copy(pinned = true)
+        }
+      }
+      val groupsByWinnerKey = HashMap<String, List<SavedDocumentState>>(merged.size)
+      for ((sig, winner) in merged) {
+        groupsByWinnerKey[winner.uriKey] = groupedBySig[sig] ?: listOf(winner)
+      }
+      return ArrayList(merged.values) to groupsByWinnerKey
+    }
+
+    fun deduplicateRecents(raw: List<SavedDocumentState>): List<SavedDocumentState> =
+      deduplicateWithGroups(raw).first
   }
 }

@@ -200,4 +200,46 @@ class LegacyConverterTest {
     assertTrue(html.contains("42.5"))
     assertTrue(html.contains("Total"))
   }
+
+  @Test
+  fun markdownFencedCodeAppliesSafeNaturalSyntaxHighlighting() {
+    val mdFile = tempFolder.newFile("c_notes.md")
+    mdFile.writeText(
+      """
+      ```c
+      // retain value
+      static int count = 0;
+      printf("%d\n", count);
+      ```
+      """.trimIndent(),
+    )
+    val html = LegacyOfficeToHtml.convertToHtml(mdFile, "md", darkMode = false)
+    assertTrue(html.contains("<span class=\"cc\">// retain value</span>"))
+    assertTrue(html.contains("<span class=\"ck\">static</span>"))
+    assertTrue(html.contains("<span class=\"ck\">int</span>"))
+    assertTrue(html.contains("<span class=\"cn\">0</span>"))
+    assertTrue(html.contains("<span class=\"cs\">&quot;%d\\n&quot;</span>"))
+  }
+
+  @Test
+  fun markdownCodeHighlighterHandlesIndentedHashCommentsMultiLineBlockCommentsAndUnclosedApostrophes() {
+    val mdFile = tempFolder.newFile("advanced_code.md")
+    mdFile.writeText(
+      """
+      ```c
+      #include <stdio.h>
+      /* multi-line
+         block comment */
+          # indented python comment with don't
+      fn life<'a>(x: &'a int)
+      ```
+      """.trimIndent(),
+    )
+    val html = LegacyOfficeToHtml.convertToHtml(mdFile, "md", darkMode = false)
+    assertTrue(html.contains("<span class=\"ck\">#include &lt;stdio.h&gt;</span>"))
+    assertTrue(html.contains("<span class=\"cc\">/* multi-line</span>"))
+    assertTrue(html.contains("<span class=\"cc\">   block comment */</span>"))
+    assertTrue(html.contains("<span class=\"cc\"># indented python comment with don&#39;t</span>"))
+    assertTrue(html.contains("<span class=\"ck\">int</span>"))
+  }
 }

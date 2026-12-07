@@ -188,7 +188,8 @@ int rh_apply_smart_dark_mode_rgba8888(
     }
 
     /* Pass 1: Coarse page-level sampling directly in locked bitmap RAM (zero copies). */
-    const uint32_t sample_step = (width / 48u) > 8u ? (width / 48u) : 8u;
+    const uint32_t min_dim = width < height ? width : height;
+    const uint32_t sample_step = (min_dim / 32u) > 1u ? (min_dim / 32u) : 1u;
     uint32_t luma_hist[256];
     memset(luma_hist, 0, sizeof(luma_hist));
 
@@ -579,6 +580,119 @@ int rh_apply_smart_dark_mode_rgba8888(
     return 1;
 }
 
+/* Visual-comfort Paper Mode LUTs: gamma 1.18 ink deepening + #FFFFFF->#F4EDE0 / #000000->#26211D (~13.7:1). */
+
+static const uint8_t RH_PAPER_LUT_R[256] = {
+     38u,  38u,  39u,  39u,  40u,  40u,  40u,  41u,  41u,  42u,  43u,  43u,  44u,  44u,  45u,  45u,
+     46u,  46u,  47u,  48u,  48u,  49u,  49u,  50u,  51u,  51u,  52u,  53u,  53u,  54u,  54u,  55u,
+     56u,  56u,  57u,  58u,  58u,  59u,  60u,  60u,  61u,  62u,  63u,  63u,  64u,  65u,  65u,  66u,
+     67u,  67u,  68u,  69u,  70u,  70u,  71u,  72u,  72u,  73u,  74u,  75u,  75u,  76u,  77u,  78u,
+     78u,  79u,  80u,  81u,  81u,  82u,  83u,  84u,  84u,  85u,  86u,  87u,  87u,  88u,  89u,  90u,
+     90u,  91u,  92u,  93u,  94u,  94u,  95u,  96u,  97u,  97u,  98u,  99u, 100u, 101u, 101u, 102u,
+    103u, 104u, 105u, 105u, 106u, 107u, 108u, 109u, 109u, 110u, 111u, 112u, 113u, 114u, 114u, 115u,
+    116u, 117u, 118u, 118u, 119u, 120u, 121u, 122u, 123u, 123u, 124u, 125u, 126u, 127u, 128u, 128u,
+    129u, 130u, 131u, 132u, 133u, 134u, 134u, 135u, 136u, 137u, 138u, 139u, 140u, 140u, 141u, 142u,
+    143u, 144u, 145u, 146u, 146u, 147u, 148u, 149u, 150u, 151u, 152u, 152u, 153u, 154u, 155u, 156u,
+    157u, 158u, 159u, 159u, 160u, 161u, 162u, 163u, 164u, 165u, 166u, 167u, 167u, 168u, 169u, 170u,
+    171u, 172u, 173u, 174u, 175u, 175u, 176u, 177u, 178u, 179u, 180u, 181u, 182u, 183u, 184u, 184u,
+    185u, 186u, 187u, 188u, 189u, 190u, 191u, 192u, 193u, 194u, 194u, 195u, 196u, 197u, 198u, 199u,
+    200u, 201u, 202u, 203u, 204u, 205u, 206u, 206u, 207u, 208u, 209u, 210u, 211u, 212u, 213u, 214u,
+    215u, 216u, 217u, 218u, 219u, 219u, 220u, 221u, 222u, 223u, 224u, 225u, 226u, 227u, 228u, 229u,
+    230u, 231u, 232u, 233u, 234u, 235u, 235u, 236u, 237u, 238u, 239u, 240u, 241u, 242u, 243u, 244u
+};
+
+static const uint8_t RH_PAPER_LUT_G[256] = {
+     33u,  33u,  34u,  34u,  35u,  35u,  35u,  36u,  36u,  37u,  37u,  38u,  39u,  39u,  40u,  40u,
+     41u,  41u,  42u,  43u,  43u,  44u,  44u,  45u,  46u,  46u,  47u,  47u,  48u,  49u,  49u,  50u,
+     51u,  51u,  52u,  53u,  53u,  54u,  55u,  55u,  56u,  57u,  57u,  58u,  59u,  59u,  60u,  61u,
+     61u,  62u,  63u,  64u,  64u,  65u,  66u,  66u,  67u,  68u,  69u,  69u,  70u,  71u,  71u,  72u,
+     73u,  74u,  74u,  75u,  76u,  77u,  77u,  78u,  79u,  80u,  80u,  81u,  82u,  83u,  83u,  84u,
+     85u,  86u,  86u,  87u,  88u,  89u,  90u,  90u,  91u,  92u,  93u,  93u,  94u,  95u,  96u,  97u,
+     97u,  98u,  99u, 100u, 101u, 101u, 102u, 103u, 104u, 105u, 105u, 106u, 107u, 108u, 109u, 109u,
+    110u, 111u, 112u, 113u, 114u, 114u, 115u, 116u, 117u, 118u, 118u, 119u, 120u, 121u, 122u, 123u,
+    123u, 124u, 125u, 126u, 127u, 128u, 128u, 129u, 130u, 131u, 132u, 133u, 134u, 134u, 135u, 136u,
+    137u, 138u, 139u, 139u, 140u, 141u, 142u, 143u, 144u, 145u, 146u, 146u, 147u, 148u, 149u, 150u,
+    151u, 152u, 152u, 153u, 154u, 155u, 156u, 157u, 158u, 159u, 159u, 160u, 161u, 162u, 163u, 164u,
+    165u, 166u, 166u, 167u, 168u, 169u, 170u, 171u, 172u, 173u, 174u, 174u, 175u, 176u, 177u, 178u,
+    179u, 180u, 181u, 182u, 183u, 183u, 184u, 185u, 186u, 187u, 188u, 189u, 190u, 191u, 192u, 192u,
+    193u, 194u, 195u, 196u, 197u, 198u, 199u, 200u, 201u, 202u, 203u, 203u, 204u, 205u, 206u, 207u,
+    208u, 209u, 210u, 211u, 212u, 213u, 214u, 215u, 215u, 216u, 217u, 218u, 219u, 220u, 221u, 222u,
+    223u, 224u, 225u, 226u, 227u, 228u, 229u, 229u, 230u, 231u, 232u, 233u, 234u, 235u, 236u, 237u
+};
+
+static const uint8_t RH_PAPER_LUT_B[256] = {
+     29u,  29u,  30u,  30u,  30u,  31u,  31u,  32u,  32u,  33u,  33u,  34u,  34u,  35u,  35u,  36u,
+     36u,  37u,  38u,  38u,  39u,  39u,  40u,  40u,  41u,  42u,  42u,  43u,  43u,  44u,  45u,  45u,
+     46u,  46u,  47u,  48u,  48u,  49u,  50u,  50u,  51u,  52u,  52u,  53u,  54u,  54u,  55u,  56u,
+     56u,  57u,  58u,  58u,  59u,  60u,  60u,  61u,  62u,  62u,  63u,  64u,  64u,  65u,  66u,  66u,
+     67u,  68u,  69u,  69u,  70u,  71u,  71u,  72u,  73u,  74u,  74u,  75u,  76u,  76u,  77u,  78u,
+     79u,  79u,  80u,  81u,  82u,  82u,  83u,  84u,  85u,  85u,  86u,  87u,  88u,  88u,  89u,  90u,
+     91u,  91u,  92u,  93u,  94u,  94u,  95u,  96u,  97u,  97u,  98u,  99u, 100u, 101u, 101u, 102u,
+    103u, 104u, 104u, 105u, 106u, 107u, 108u, 108u, 109u, 110u, 111u, 111u, 112u, 113u, 114u, 115u,
+    115u, 116u, 117u, 118u, 119u, 119u, 120u, 121u, 122u, 123u, 123u, 124u, 125u, 126u, 127u, 128u,
+    128u, 129u, 130u, 131u, 132u, 132u, 133u, 134u, 135u, 136u, 137u, 137u, 138u, 139u, 140u, 141u,
+    142u, 142u, 143u, 144u, 145u, 146u, 147u, 147u, 148u, 149u, 150u, 151u, 152u, 152u, 153u, 154u,
+    155u, 156u, 157u, 157u, 158u, 159u, 160u, 161u, 162u, 163u, 163u, 164u, 165u, 166u, 167u, 168u,
+    169u, 169u, 170u, 171u, 172u, 173u, 174u, 175u, 175u, 176u, 177u, 178u, 179u, 180u, 181u, 181u,
+    182u, 183u, 184u, 185u, 186u, 187u, 188u, 188u, 189u, 190u, 191u, 192u, 193u, 194u, 195u, 195u,
+    196u, 197u, 198u, 199u, 200u, 201u, 202u, 203u, 203u, 204u, 205u, 206u, 207u, 208u, 209u, 210u,
+    211u, 211u, 212u, 213u, 214u, 215u, 216u, 217u, 218u, 219u, 219u, 220u, 221u, 222u, 223u, 224u
+};
+
+int rh_apply_paper_mode_rgba8888(
+    uint8_t *pixels,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride
+);
+
+/**
+ * Applies visual-comfort gamma-boosted Paper Mode in-place on an RGBA_8888 buffer.
+ * Leaves already-dark PDF pages untouched; remaps light pages via exact 256-entry LUTs.
+ */
+int rh_apply_paper_mode_rgba8888(
+    uint8_t *pixels,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride
+) {
+    if (pixels == NULL || width < 8u || height < 8u || width > 16384u || height > 16384u) {
+        return 0;
+    }
+    if ((size_t)stride < (size_t)width * 4u) {
+        return 0;
+    }
+
+    const uint32_t min_dim = width < height ? width : height;
+    const uint32_t step = (min_dim / 24u) > 1u ? (min_dim / 24u) : 1u;
+    uint32_t luma_hist[256];
+    memset(luma_hist, 0, sizeof(luma_hist));
+    uint32_t samples = 0;
+    for (uint32_t sy = 0; sy < height; sy += step) {
+        const uint8_t *row = pixels + (size_t)sy * (size_t)stride;
+        for (uint32_t sx = 0; sx < width; sx += step) {
+            const uint8_t *px = row + ((size_t)sx << 2);
+            luma_hist[rh_luma(px[0], px[1], px[2])]++;
+            samples++;
+        }
+    }
+    if (samples == 0u || rh_histogram_percentile(luma_hist, samples, 75u) < 110u) {
+        return 1;
+    }
+
+    for (uint32_t y = 0; y < height; ++y) {
+        uint8_t *row = pixels + (size_t)y * (size_t)stride;
+        for (uint32_t x = 0; x < width; ++x) {
+            uint8_t *p = row + ((size_t)x << 2);
+            p[0] = RH_PAPER_LUT_R[p[0]];
+            p[1] = RH_PAPER_LUT_G[p[1]];
+            p[2] = RH_PAPER_LUT_B[p[2]];
+            p[3] = 255u;
+        }
+    }
+    return 1;
+}
+
 #ifdef __ANDROID__
 __attribute__((visibility("default")))
 JNIEXPORT jboolean JNICALL
@@ -608,6 +722,44 @@ Java_com_rhreader_app_pdf_NativeDarkMode_applySmartDarkMode(
     }
 
     const int ok = rh_apply_smart_dark_mode_rgba8888(
+        (uint8_t *)pixels,
+        info.width,
+        info.height,
+        info.stride
+    );
+
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+__attribute__((visibility("default")))
+JNIEXPORT jboolean JNICALL
+Java_com_rhreader_app_pdf_NativeDarkMode_applyPaperMode(
+    JNIEnv *env,
+    jclass clazz,
+    jobject bitmap
+) {
+    (void)clazz;
+    if (bitmap == NULL) return JNI_FALSE;
+
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return JNI_FALSE;
+    }
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || info.width < 8u || info.height < 8u) {
+        return JNI_FALSE;
+    }
+
+    void *pixels = NULL;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) {
+        return JNI_FALSE;
+    }
+    if (pixels == NULL) {
+        AndroidBitmap_unlockPixels(env, bitmap);
+        return JNI_FALSE;
+    }
+
+    const int ok = rh_apply_paper_mode_rgba8888(
         (uint8_t *)pixels,
         info.width,
         info.height,

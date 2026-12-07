@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import com.rhreader.app.ReadingMode
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -27,6 +28,20 @@ data class PdfPageSize(
 ) {
   val aspectRatio: Float
     get() = if (heightPt > 0) (widthPt.toFloat() / heightPt.toFloat()).coerceIn(0.25f, 4f) else 0.707f
+}
+
+data class PdfContentCrop(
+  val leftFrac: Float = 0f,
+  val topFrac: Float = 0f,
+  val rightFrac: Float = 1f,
+  val bottomFrac: Float = 1f,
+) {
+  val widthFrac: Float
+    get() = (rightFrac - leftFrac).coerceIn(0.55f, 1f)
+  val heightFrac: Float
+    get() = (bottomFrac - topFrac).coerceIn(0.65f, 1f)
+  val isCropped: Boolean
+    get() = leftFrac > 0.01f || rightFrac < 0.99f || topFrac > 0.01f || bottomFrac < 0.99f
 }
 
 /** Open native PDF handle allowing parallel SQLite state fetch before pre-rendering the start page. */
@@ -48,12 +63,12 @@ class OpenedPdfHandle internal constructor(
 private data class PageCacheKey(
   val pageIndex: Int,
   val widthPx: Int,
-  val darkMode: Boolean,
+  val mode: ReadingMode,
 )
 
 private data class PageIndexMode(
   val pageIndex: Int,
-  val darkMode: Boolean,
+  val mode: ReadingMode,
 )
 
 /**
@@ -70,12 +85,14 @@ class PdfDocumentController private constructor(
   initialSize: PdfPageSize,
   preRenderedPageIndex: Int,
   preRenderedWidthPx: Int,
-  preRenderedDarkMode: Boolean,
+  preRenderedMode: ReadingMode,
   preRenderedBitmap: Bitmap?,
+  preRenderedCrop: PdfContentCrop?,
 ) : Closeable {
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val knownSizes = Array(pageCount) { initialSize }
+  private val knownCrops = Array<PdfContentCrop?>(pageCount) { null }
   private val sizeLock = Any()
   private val closed = AtomicBoolean(false)
 
@@ -134,6 +151,9 @@ class PdfDocumentController private constructor(
   @Volatile
   var onPageSizeRefined: ((pageIndex: Int, size: PdfPageSize) -> Unit)? = null
 
+  @Volatile
+  var onPageCropRefined: ((pageIndex: Int) -> Unit)? = null
+
   private val cacheBytes = computeCacheBytes()
 
   private val bitmapCache =
@@ -143,7 +163,7 @@ class PdfDocumentController private constructor(
       override fun entryRemoved(evicted: Boolean, key: PageCacheKey, oldValue: Bitmap, newValue: Bitmap?) {
         if (newValue != null) return
         synchronized(indexLock) {
-          val modeKey = PageIndexMode(key.pageIndex, key.darkMode)
+          val modeKey = PageIndexMode(key.pageIndex, key.mode)
           val widths = cachedWidthsByPage[modeKey] ?: return
           widths.remove(key.widthPx)
           if (widths.isEmpty()) cachedWidthsByPage.remove(modeKey)
@@ -152,12 +172,15 @@ class PdfDocumentController private constructor(
     }
 
   init {
+    if (preRenderedCrop != null && preRenderedPageIndex in 0 until pageCount) {
+      knownCrops[preRenderedPageIndex] = preRenderedCrop
+    }
     if (preRenderedBitmap != null && preRenderedPageIndex in 0 until pageCount) {
       val bucket = bucketWidth(preRenderedWidthPx)
-      val key = PageCacheKey(preRenderedPageIndex, bucket, preRenderedDarkMode)
+      val key = PageCacheKey(preRenderedPageIndex, bucket, preRenderedMode)
       bitmapCache.put(key, preRenderedBitmap)
       if (bitmapCache.get(key) === preRenderedBitmap) {
-        val modeKey = PageIndexMode(preRenderedPageIndex, preRenderedDarkMode)
+        val modeKey = PageIndexMode(preRenderedPageIndex, preRenderedMode)
         synchronized(indexLock) {
           cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }.add(bucket)
         }
@@ -165,31 +188,36 @@ class PdfDocumentController private constructor(
     }
   }
 
+  fun getPageCrop(pageIndex: Int): PdfContentCrop {
+    if (pageIndex !in 0 until pageCount) return PdfContentCrop()
+    return synchronized(sizeLock) { knownCrops[pageIndex] } ?: PdfContentCrop()
+  }
+
   fun getPageSize(pageIndex: Int): PdfPageSize {
     if (pageIndex !in 0 until pageCount) return PdfPageSize(595, 842)
     return synchronized(sizeLock) { knownSizes[pageIndex] }
   }
 
-  fun isPageFailed(pageIndex: Int, requestedWidthPx: Int, darkMode: Boolean): Boolean =
-    failedKeys.containsKey(PageCacheKey(pageIndex, bucketWidth(requestedWidthPx), darkMode))
+  fun isPageFailed(pageIndex: Int, requestedWidthPx: Int, mode: ReadingMode): Boolean =
+    failedKeys.containsKey(PageCacheKey(pageIndex, bucketWidth(requestedWidthPx), mode))
 
-  fun getExactCachedPage(pageIndex: Int, preferredWidthPx: Int, darkMode: Boolean): Bitmap? {
+  fun getExactCachedPage(pageIndex: Int, preferredWidthPx: Int, mode: ReadingMode): Bitmap? {
     if (closed.get() || pageIndex !in 0 until pageCount) return null
     val exactWidth = bucketWidth(preferredWidthPx)
-    return bitmapCache.get(PageCacheKey(pageIndex, exactWidth, darkMode))
+    return bitmapCache.get(PageCacheKey(pageIndex, exactWidth, mode))
   }
 
-  fun getBestCachedPage(pageIndex: Int, preferredWidthPx: Int, darkMode: Boolean): Bitmap? {
+  fun getBestCachedPage(pageIndex: Int, preferredWidthPx: Int, mode: ReadingMode): Bitmap? {
     if (closed.get() || pageIndex !in 0 until pageCount) return null
     val exactWidth = bucketWidth(preferredWidthPx)
-    bitmapCache.get(PageCacheKey(pageIndex, exactWidth, darkMode))?.let { return it }
+    bitmapCache.get(PageCacheKey(pageIndex, exactWidth, mode))?.let { return it }
 
-    val modeKey = PageIndexMode(pageIndex, darkMode)
+    val modeKey = PageIndexMode(pageIndex, mode)
     val candidateWidth = synchronized(indexLock) {
       cachedWidthsByPage[modeKey]?.minByOrNull { kotlin.math.abs(it - exactWidth) }
     } ?: return null
 
-    return bitmapCache.get(PageCacheKey(pageIndex, candidateWidth, darkMode))
+    return bitmapCache.get(PageCacheKey(pageIndex, candidateWidth, mode))
   }
 
   /**
@@ -199,14 +227,14 @@ class PdfDocumentController private constructor(
   fun requestPage(
     pageIndex: Int,
     requestedWidthPx: Int,
-    darkMode: Boolean,
+    mode: ReadingMode,
     isStillRelevant: () -> Boolean,
     onReady: (Int) -> Unit,
     highPriority: Boolean = true,
   ) {
     if (closed.get() || pageIndex !in 0 until pageCount) return
     val targetWidth = bucketWidth(requestedWidthPx)
-    val key = PageCacheKey(pageIndex, targetWidth, darkMode)
+    val key = PageCacheKey(pageIndex, targetWidth, mode)
     if (bitmapCache.get(key) != null) return
 
     val candidate = InFlightRender(
@@ -275,7 +303,27 @@ class PdfDocumentController private constructor(
 
           failedKeys.remove(key)
 
-          if (!darkMode) {
+          // Detect horizontal outer paper margins once per page so Paper Mode auto-crops seamlessly.
+          val needsCropProbe = synchronized(sizeLock) { knownCrops[pageIndex] == null }
+          if (needsCropProbe) {
+            val detected = runCatching { PdfDarkModeProcessor.detectContentCrop(rawBitmap) }.getOrNull()
+            val crop = if (detected != null) PdfContentCrop(detected[0], detected[1], detected[2], detected[3]) else PdfContentCrop()
+            val changed = synchronized(sizeLock) {
+              if (knownCrops[pageIndex] == null) {
+                knownCrops[pageIndex] = crop
+                crop.isCropped
+              } else {
+                false
+              }
+            }
+            if (changed) {
+              mainHandler.post {
+                if (!closed.get()) onPageCropRefined?.invoke(pageIndex)
+              }
+            }
+          }
+
+          if (mode == ReadingMode.WHITE) {
             finishAndCache(key, entry, rawBitmap)
           } else {
             try {
@@ -286,7 +334,11 @@ class PdfDocumentController private constructor(
                   return@execute
                 }
                 try {
-                  PdfDarkModeProcessor.applyInPlace(rawBitmap)
+                  if (mode == ReadingMode.DARK) {
+                    PdfDarkModeProcessor.applyInPlace(rawBitmap)
+                  } else {
+                    PdfDarkModeProcessor.applyPaperModeInPlace(rawBitmap)
+                  }
                 } catch (_: Throwable) {
                   // Keep raw bitmap cleanly on unexpected pixel error.
                 }
@@ -318,7 +370,7 @@ class PdfDocumentController private constructor(
     bmp.setHasAlpha(false)
     bitmapCache.put(key, bmp)
     if (bitmapCache.get(key) === bmp) {
-      val modeKey = PageIndexMode(key.pageIndex, key.darkMode)
+      val modeKey = PageIndexMode(key.pageIndex, key.mode)
       synchronized(indexLock) {
         cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }.add(key.widthPx)
       }
@@ -358,7 +410,7 @@ class PdfDocumentController private constructor(
     centerPage: Int,
     widthProvider: (Int) -> Int,
     singlePageMode: Boolean,
-    darkMode: Boolean,
+    mode: ReadingMode,
     onReady: (Int) -> Unit,
   ) {
     if (closed.get() || pageCount <= 1) return
@@ -371,14 +423,16 @@ class PdfDocumentController private constructor(
         val idx = centerPage + delta
         if (idx in 0 until pageCount) {
           val reqW = widthProvider(idx)
-          requestPage(
-            pageIndex = idx,
-            requestedWidthPx = reqW,
-            darkMode = darkMode,
-            isStillRelevant = { !closed.get() && prefetchGen.get() == gen },
-            onReady = onReady,
-            highPriority = false,
-          )
+          if (getExactCachedPage(idx, reqW, mode) == null && !isPageFailed(idx, reqW, mode)) {
+            requestPage(
+              pageIndex = idx,
+              requestedWidthPx = reqW,
+              mode = mode,
+              isStillRelevant = { !closed.get() && prefetchGen.get() == gen },
+              onReady = onReady,
+              highPriority = false,
+            )
+          }
         }
       }
     }
@@ -570,7 +624,7 @@ class PdfDocumentController private constructor(
       horizontalInsetPx: Int,
       singlePageMode: Boolean,
       zoom: Float,
-      darkMode: Boolean,
+      readingMode: ReadingMode,
       cancelled: AtomicBoolean,
     ): PdfDocumentController {
       try {
@@ -578,6 +632,7 @@ class PdfDocumentController private constructor(
         val count = handle.pageCount
         var defaultSize = PdfPageSize(595, 842)
         var firstBitmap: Bitmap? = null
+        var firstCrop: PdfContentCrop? = null
         val probeIdx = if (count > 0) initialPageHint.coerceIn(0, count - 1) else 0
         var bucketW = bucketWidth(viewportWidthPx)
 
@@ -596,7 +651,14 @@ class PdfDocumentController private constructor(
             firstBitmap = runCatching {
               val preMaxPixels = (computeCacheBytes().toLong() / 8L).coerceAtLeast(1_500_000L)
               val bmp = rasterizeRawBitmap(page, defaultSize.aspectRatio, bucketW, preMaxPixels)
-              if (darkMode) PdfDarkModeProcessor.applyInPlace(bmp)
+              firstCrop = PdfDarkModeProcessor.detectContentCrop(bmp)
+                ?.let { PdfContentCrop(it[0], it[1], it[2], it[3]) }
+                ?: PdfContentCrop()
+              when (readingMode) {
+                ReadingMode.DARK -> PdfDarkModeProcessor.applyInPlace(bmp)
+                ReadingMode.PAPER -> PdfDarkModeProcessor.applyPaperModeInPlace(bmp)
+                ReadingMode.WHITE -> Unit
+              }
               bmp.setHasAlpha(false)
               bmp
             }.getOrNull()
@@ -616,8 +678,9 @@ class PdfDocumentController private constructor(
           initialSize = defaultSize,
           preRenderedPageIndex = probeIdx,
           preRenderedWidthPx = bucketW,
-          preRenderedDarkMode = darkMode,
+          preRenderedMode = readingMode,
           preRenderedBitmap = firstBitmap,
+          preRenderedCrop = firstCrop,
         )
       } catch (t: Throwable) {
         handle.close()

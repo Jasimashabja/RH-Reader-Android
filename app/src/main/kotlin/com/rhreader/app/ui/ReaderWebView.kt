@@ -225,7 +225,7 @@ internal class ReaderWebView(
     loadGeneration++
     val bgHex = when (readingMode) {
       ReadingMode.WHITE -> "#FFFFFF"
-      ReadingMode.PAPER -> "#F3EFE8"
+      ReadingMode.PAPER -> "#F4EDE0"
       ReadingMode.DARK -> "#101218"
     }
     setBackgroundColor(Color.parseColor(bgHex))

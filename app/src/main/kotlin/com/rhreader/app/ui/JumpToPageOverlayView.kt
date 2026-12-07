@@ -797,12 +797,12 @@ internal class JumpToPageOverlayView(
 
     val topFill = when (mode) {
       ReadingMode.DARK -> 0xEE1F1C18.toInt()
-      ReadingMode.PAPER -> 0xF5F7F3EC.toInt()
+      ReadingMode.PAPER -> 0xFAF4EDE0.toInt()
       ReadingMode.WHITE -> 0xF5FCF9F5.toInt()
     }
     val botFill = when (mode) {
       ReadingMode.DARK -> 0xF5151310.toInt()
-      ReadingMode.PAPER -> 0xFAEDE6DA.toInt()
+      ReadingMode.PAPER -> 0xFCEFE5D9.toInt()
       ReadingMode.WHITE -> 0xFAF2ECE3.toInt()
     }
     val topRim = if (isDark) 0x4CE8DAC6 else 0xFFFFFFFF.toInt()
@@ -840,7 +840,7 @@ internal class JumpToPageOverlayView(
     val accent = if (isPaper) 0xFF8C765C.toInt() else accentSand
     val fieldBg = when (mode) {
       ReadingMode.DARK -> 0xFF28231E.toInt()
-      ReadingMode.PAPER -> 0xFFE9E2D6.toInt()
+      ReadingMode.PAPER -> 0xFFEFE5D9.toInt()
       ReadingMode.WHITE -> 0xFFEEE7DC.toInt()
     }
     val fieldBorder = when (mode) {
@@ -850,7 +850,7 @@ internal class JumpToPageOverlayView(
     }
     val primaryText = when (mode) {
       ReadingMode.DARK -> 0xFFF2E8DA.toInt()
-      ReadingMode.PAPER -> 0xFF22211F.toInt()
+      ReadingMode.PAPER -> 0xFF26211D.toInt()
       ReadingMode.WHITE -> 0xFF241E19.toInt()
     }
     val secondaryText = when (mode) {
@@ -1038,7 +1038,7 @@ internal class JumpToPageOverlayView(
     }
     val activeText = when (currentMode) {
       ReadingMode.DARK -> 0xFF231D18.toInt()
-      ReadingMode.PAPER -> 0xFF241A13.toInt()
+      ReadingMode.PAPER -> 0xFF26211D.toInt()
       ReadingMode.WHITE -> 0xFF181014.toInt()
     }
     val inactiveText = when (currentMode) {
@@ -1070,7 +1070,7 @@ internal class JumpToPageOverlayView(
   private fun updateCounterText() {
     val primary = when (currentMode) {
       ReadingMode.DARK -> 0xFFF2E8DA.toInt()
-      ReadingMode.PAPER -> 0xFF241A13.toInt()
+      ReadingMode.PAPER -> 0xFF26211D.toInt()
       ReadingMode.WHITE -> 0xFF181014.toInt()
     }
     val secondary = when (currentMode) {

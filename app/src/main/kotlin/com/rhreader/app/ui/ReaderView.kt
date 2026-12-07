@@ -14,6 +14,7 @@ import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -266,6 +267,26 @@ internal class ReaderView(
     return false
   }
 
+  fun canHandleVolumeKeys(): Boolean =
+    isPdf && !hasError && totalPages > 1 && jumpOverlay.visibility != VISIBLE && pdfCanvasView != null
+
+  /** Turns PDF pages cleanly via hardware Volume Up/Down keys when reading (sheet closed). */
+  fun handleVolumeKey(keyCode: Int): Boolean {
+    if (!canHandleVolumeKeys()) return false
+    val canvas = pdfCanvasView ?: return false
+    return when (keyCode) {
+      KeyEvent.KEYCODE_VOLUME_DOWN -> {
+        canvas.stepPage(1)
+        true
+      }
+      KeyEvent.KEYCODE_VOLUME_UP -> {
+        canvas.stepPage(-1)
+        true
+      }
+      else -> false
+    }
+  }
+
   fun setSystemInsets(topPx: Int, bottomPx: Int, imePx: Int) {
     topInsetPx = topPx
     bottomInsetPx = bottomPx
@@ -280,12 +301,7 @@ internal class ReaderView(
         wv.layoutParams = lp
       }
     }
-    val pillLp = hudPill.layoutParams as? LayoutParams
-    val targetPillBottom = bottomPx + context.dp(16f)
-    if (pillLp != null && pillLp.bottomMargin != targetPillBottom) {
-      pillLp.bottomMargin = targetPillBottom
-      hudPill.layoutParams = pillLp
-    }
+    syncHudPillLayoutParams()
     val toggleLp = modeSwitcherPill.layoutParams as? LayoutParams
     val targetToggleTop = topPx + context.dp(14f)
     if (toggleLp != null && toggleLp.topMargin != targetToggleTop) {
@@ -295,10 +311,21 @@ internal class ReaderView(
     jumpOverlay.setImeBottomInset(maxOf(bottomPx, imePx))
   }
 
+  private fun syncHudPillLayoutParams() {
+    val pillLp = hudPill.layoutParams as? LayoutParams ?: return
+    val targetW = if (readingMode == ReadingMode.PAPER) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
+    val targetBottom = if (readingMode == ReadingMode.PAPER) bottomInsetPx else (bottomInsetPx + context.dp(16f))
+    if (pillLp.width != targetW || pillLp.bottomMargin != targetBottom) {
+      pillLp.width = targetW
+      pillLp.bottomMargin = targetBottom
+      hudPill.layoutParams = pillLp
+    }
+  }
+
   private fun canvasBgFor(mode: ReadingMode): Int =
     when (mode) {
       ReadingMode.WHITE -> 0xFFECEDF0.toInt()
-      ReadingMode.PAPER -> 0xFFDED7CC.toInt()
+      ReadingMode.PAPER -> 0xFFF4EDE0.toInt()
       ReadingMode.DARK -> 0xFF0D0C0B.toInt()
     }
 
@@ -316,6 +343,7 @@ internal class ReaderView(
     )
     loadingSkeleton?.applyTheme(isDark)
     hudPill.applyReadingMode(mode)
+    syncHudPillLayoutParams()
     modeSwitcherPill.setMode(mode, animateThumb = true)
     if (jumpOverlay.visibility == VISIBLE) {
       jumpOverlay.applyReadingMode(mode)
@@ -418,7 +446,7 @@ internal class ReaderView(
             horizontalInsetPx = hInsetPx,
             singlePageMode = restoredSingle,
             zoom = restoredZoom,
-            darkMode = (initialOpenMode == ReadingMode.DARK),
+            readingMode = initialOpenMode,
             cancelled = cancelled,
           )
           if (cancelled.get()) {
@@ -530,6 +558,7 @@ internal class ReaderView(
       onSingleTap = { toggleHudOnTap() },
     )
     canvasView.setSystemInsets(topInsetPx, bottomInsetPx)
+    canvasView.setBookmarkedPages(bookmarks.toSet())
     canvasView.alpha = 0f
     pdfCanvasView = canvasView
     addView(canvasView, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -642,6 +671,7 @@ internal class ReaderView(
       (bookmarks + safePage).distinct().sorted()
     }
     bookmarks = next
+    pdfCanvasView?.setBookmarkedPages(next.toSet())
     schedulePersistIfChanged()
     return next
   }

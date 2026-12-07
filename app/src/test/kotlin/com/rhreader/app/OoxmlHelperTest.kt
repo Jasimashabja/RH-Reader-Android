@@ -2,6 +2,8 @@ package com.rhreader.app
 
 import com.rhreader.app.converter.OoxmlHelper
 import com.rhreader.app.data.ReaderDatabase
+import com.rhreader.app.data.SavedDocumentState
+import com.rhreader.app.ui.QuickOpenView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -56,5 +58,43 @@ class OoxmlHelperTest {
     assertEquals(listOf(0, 5, 18, 42), ReaderDatabase.parseBookmarks("42, 5, bad, -3, 0, 18, 5"))
     assertEquals(emptyList<Int>(), ReaderDatabase.parseBookmarks(""))
     assertEquals(emptyList<Int>(), ReaderDatabase.parseBookmarks(null))
+  }
+
+  @Test
+  fun deduplicateRecentsMergesDuplicateContentUrisAndPreservesStarredState() {
+    val olderStarred = SavedDocumentState(
+      uriKey = "content://whatsapp/doc1",
+      displayName = "5_4_storage_classes.pdf",
+      extension = "pdf",
+      pageIndex = 1,
+      totalPages = 12,
+      scrollY = 0,
+      zoom = 1f,
+      darkMode = false,
+      singlePageMode = false,
+      lastOpenedMs = 1000L,
+      pinned = true,
+    )
+    val newerDuplicate = olderStarred.copy(
+      uriKey = "content://downloads/doc1",
+      pageIndex = 4,
+      lastOpenedMs = 5000L,
+      pinned = false,
+    )
+    val distinctDoc = olderStarred.copy(
+      uriKey = "content://downloads/doc2",
+      displayName = "Syllabus.pdf",
+      totalPages = 8,
+      lastOpenedMs = 3000L,
+      pinned = false,
+    )
+
+    val (result, groups) = QuickOpenView.deduplicateWithGroups(listOf(olderStarred, newerDuplicate, distinctDoc))
+    assertEquals(2, groups["content://downloads/doc1"]?.size)
+    assertEquals(2, result.size)
+    assertEquals("content://downloads/doc1", result[0].uriKey)
+    assertEquals(4, result[0].pageIndex)
+    assertEquals(true, result[0].pinned)
+    assertEquals("Syllabus.pdf", result[1].displayName)
   }
 }

@@ -5,6 +5,7 @@
 # Preserve JNI class & method signature for librh_darkmode.so lookup
 -keep class com.rhreader.app.pdf.NativeDarkMode {
     public static native boolean applySmartDarkMode(android.graphics.Bitmap);
+    public static native boolean applyPaperMode(android.graphics.Bitmap);
 }
 
 # Strip Kotlin compiler-generated parameter/expression null-check boilerplate strings safely

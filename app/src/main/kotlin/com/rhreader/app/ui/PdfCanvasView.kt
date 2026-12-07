@@ -9,8 +9,10 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.os.Handler
@@ -57,6 +59,8 @@ internal class PdfCanvasView(
   private val mainHandler = Handler(Looper.getMainLooper())
   private val pageGapPx = context.dpF(10f)
   private val sideMarginPx = context.dpF(8f)
+  private val paperSidePadPx = context.dpF(16f)
+  private val paperPageGapPx = context.dpF(26f)
   private val baseTopPadPx = context.dpF(8f)
   private val baseBottomPadPx = context.dpF(40f)
   private val shadowOffsetPx = context.dpF(2.0f)
@@ -84,7 +88,9 @@ internal class PdfCanvasView(
   private val maxFlingVel = ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
 
   private var readingMode = initialReadingMode
+  private var bookmarkedPages: Set<Int> = emptySet()
   private val darkMode: Boolean get() = readingMode == ReadingMode.DARK
+  private val isPaperMode: Boolean get() = readingMode == ReadingMode.PAPER
   @Volatile private var singlePageMode = initialSinglePageMode
   @Volatile private var currentPage = initialPage.coerceIn(0, (controller.pageCount - 1).coerceAtLeast(0))
   private var zoom = initialZoom.coerceIn(1f, 4.5f)
@@ -170,28 +176,41 @@ internal class PdfCanvasView(
     style = Paint.Style.FILL
   }
   private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-  // Calibrated Matte Cotton Paper optical matrix (14.04:1 WCAG AAA contrast, zero yellow cast):
-  // Combines 88% print-ink desaturation with #FFFFFF -> #F3EFE8 cotton stone & #000000 -> #22211F matte charcoal.
-  private val paperColorFilter = ColorMatrixColorFilter(
+  // Exact linear Color Math fallback (Red s=0.808 b=38, Green s=0.800 b=33, Blue s=0.765 b=29):
+  // Provides 0ms instant #FFFFFF->#F4EDE0 / #000000->#26211D preview while true gamma-1.18 LUT renders (~2ms).
+  private val paperFallbackColorFilter = ColorMatrixColorFilter(
     ColorMatrix(
       floatArrayOf(
-        0.74216f, 0.07034f, 0.00710f, 0f, 34.0f,
-        0.02061f, 0.78023f, 0.00700f, 0f, 33.0f,
-        0.02011f, 0.06765f, 0.70048f, 0f, 31.0f,
+        0.808f, 0f, 0f, 0f, 38f,
+        0f, 0.800f, 0f, 0f, 33f,
+        0f, 0f, 0.765f, 0f, 29f,
         0f, 0f, 0f, 1f, 0f,
       ),
     ),
   )
-  private val paperBevelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+  private val paperSeamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = context.dpF(1f).coerceAtLeast(1f)
-    color = 0x55FFFDF9
+    color = 0xFFE5DCD0.toInt()
   }
-  private val paperEdgeShadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    style = Paint.Style.STROKE
-    strokeWidth = context.dpF(3.5f)
-    color = 0x0A2E261E
+  private val paperFooterNumPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    textSize = context.dpF(10.5f)
+    textAlign = Paint.Align.CENTER
+    color = 0xFF9C8E7E.toInt()
+    typeface = Typeface.create("serif", Typeface.NORMAL)
   }
+  private val cropSrcRect = Rect()
+  private val bookmarkRibbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+  }
+  private val bookmarkRibbonShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.FILL
+    color = 0x26000000
+  }
+  private val bookmarkRibbonPath = Path()
+  private val ribbonBaseW = context.dpF(11.5f)
+  private val ribbonBaseH = context.dpF(20f)
+  private val ribbonRightInset = context.dpF(14f)
   private val spinnerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = context.dpF(2f)
@@ -343,6 +362,11 @@ internal class PdfCanvasView(
         onPageAspectRefined(refinedIdx)
       }
     }
+    controller.onPageCropRefined = { refinedIdx ->
+      if (isPaperMode && width > 0 && height > 0) {
+        onPageAspectRefined(refinedIdx)
+      }
+    }
   }
 
   private fun applyThemeColors() {
@@ -359,14 +383,14 @@ internal class PdfCanvasView(
         leftEdge.color = edgeColor; rightEdge.color = edgeColor
       }
       ReadingMode.PAPER -> {
-        // Calm architectural sandstone desk with crisp natural cotton sheet (#F3EFE8)
-        setBackgroundColor(0xFFDED7CC.toInt())
-        cardPaint.color = 0xFFF3EFE8.toInt()
-        shadowPaint.color = 0x1E30261C
-        ambientShadowPaint.color = 0x0E30261C
-        rimPaint.color = 0x22685B4C
-        errorTextPaint.color = 0xFF5A5248.toInt()
-        val edgeColor = 0x448C765C
+        // Flat, seamless edge-to-edge warm daytime natural paper (#F4EDE0) — zero drop shadows or outlines.
+        setBackgroundColor(0xFFF4EDE0.toInt())
+        cardPaint.color = 0xFFF4EDE0.toInt()
+        shadowPaint.color = Color.TRANSPARENT
+        ambientShadowPaint.color = Color.TRANSPARENT
+        rimPaint.color = Color.TRANSPARENT
+        errorTextPaint.color = 0xFF6B5E52.toInt()
+        val edgeColor = 0x368C7B68
         topEdge.color = edgeColor; bottomEdge.color = edgeColor
         leftEdge.color = edgeColor; rightEdge.color = edgeColor
       }
@@ -412,31 +436,50 @@ internal class PdfCanvasView(
    */
   fun setReadingMode(mode: ReadingMode) {
     if (readingMode == mode) return
-    val prevDark = darkMode
+    val prevPaper = isPaperMode
+    val anchor = if (!singlePageMode && width > 0 && height > 0 && !initialScrollPending) {
+      captureContinuousAnchor(height * 0.5f)
+    } else {
+      null
+    }
     readingMode = mode
-    val nextDark = darkMode
+    pageRevealMs.clear()
     applyThemeColors()
-    if (prevDark != nextDark) {
-      pageRevealMs.clear()
-      if (width > 0 && height > 0 && controller.pageCount > 0) {
-        val start = if (singlePageMode) currentPage.coerceIn(0, controller.pageCount - 1) else visibleStartPage.coerceIn(0, controller.pageCount - 1)
-        val end = if (singlePageMode) start else visibleEndPage.coerceIn(start, controller.pageCount - 1)
-        for (i in start..end) {
-          val reqW = renderWidthForPage(i, renderScale)
-          if (controller.getExactCachedPage(i, reqW, nextDark) == null) {
-            controller.requestPage(
-              pageIndex = i,
-              requestedWidthPx = reqW,
-              darkMode = nextDark,
-              isStillRelevant = { i == currentPage || i in (visibleStartPage - 1)..(visibleEndPage + 1) },
-              onReady = { invalidate() },
-            )
-          }
+    if (prevPaper != isPaperMode && width > 0 && height > 0 && controller.pageCount > 0) {
+      if (!singlePageMode) {
+        rebuildContinuousLayout()
+        if (anchor != null) {
+          scrollYPos = clampScrollY(anchorToScrollY(anchor.first, anchor.second, height * 0.5f))
+        }
+      } else {
+        clampPanInPlace()
+      }
+    }
+    if (width > 0 && height > 0 && controller.pageCount > 0) {
+      val start = if (singlePageMode) currentPage.coerceIn(0, controller.pageCount - 1) else visibleStartPage.coerceIn(0, controller.pageCount - 1)
+      val end = if (singlePageMode) start else visibleEndPage.coerceIn(start, controller.pageCount - 1)
+      for (i in start..end) {
+        val reqW = renderWidthForPage(i, renderScale)
+        if (controller.getExactCachedPage(i, reqW, readingMode) == null) {
+          controller.requestPage(
+            pageIndex = i,
+            requestedWidthPx = reqW,
+            mode = readingMode,
+            isStillRelevant = { i == currentPage || i in (visibleStartPage - 1)..(visibleEndPage + 1) },
+            onReady = { invalidate() },
+          )
         }
       }
-      triggerPrefetch()
     }
+    triggerPrefetch()
     invalidate()
+  }
+
+  fun setBookmarkedPages(pages: Set<Int>) {
+    if (bookmarkedPages != pages) {
+      bookmarkedPages = pages
+      invalidate()
+    }
   }
 
   fun jumpToPage(pageIndex: Int) {
@@ -554,12 +597,23 @@ internal class PdfCanvasView(
     triggerPrefetch()
   }
 
-  private fun basePageWidthPx(): Float = (width - sideMarginPx * 2f).coerceAtLeast(180f)
+  private fun activeSideInsetPx(): Float = if (isPaperMode) paperSidePadPx else sideMarginPx
+
+  private fun activePageGapPx(): Float = if (isPaperMode) paperPageGapPx else pageGapPx
+
+  private fun effectiveAspectForMode(pageIndex: Int): Float {
+    val raw = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
+    if (!isPaperMode) return raw
+    val crop = controller.getPageCrop(pageIndex)
+    return (raw * (crop.widthFrac / crop.heightFrac)).coerceIn(0.08f, 12.0f)
+  }
+
+  private fun basePageWidthPx(): Float = (width - activeSideInsetPx() * 2f).coerceAtLeast(180f)
 
   /** Fits Single-Page mode inside the exact same [basePageWidthPx] so portrait PDFs never resize on toggle. */
   private fun singlePageFittedSize(pageIndex: Int, vpW: Int, vpH: Int): Pair<Float, Float> {
-    val aspect = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
-    val contentW = (vpW - sideMarginPx * 2f).coerceAtLeast(180f)
+    val aspect = effectiveAspectForMode(pageIndex)
+    val contentW = (vpW - activeSideInsetPx() * 2f).coerceAtLeast(180f)
     val availH = (vpH - topInsetPx - bottomInsetPx - baseTopPadPx * 2f).coerceAtLeast(180f)
     val fittedW = minOf(contentW, availH * aspect)
     val fittedH = fittedW / aspect
@@ -579,11 +633,12 @@ internal class PdfCanvasView(
   private fun rebuildContinuousLayout() {
     if (width <= 0 || controller.pageCount == 0) return
     val scaledW = basePageWidthPx() * zoom
+    val gap = activePageGapPx()
     var pagesTotalH = 0f
     for (i in 0 until controller.pageCount) {
-      val h = scaledW / controller.getPageSize(i).aspectRatio.coerceIn(0.08f, 12.0f)
+      val h = scaledW / effectiveAspectForMode(i)
       pageHeights[i] = h
-      pagesTotalH += h + if (i > 0) pageGapPx else 0f
+      pagesTotalH += h + if (i > 0) gap else 0f
     }
     val safeH = (height - topInsetPx - bottomInsetPx).toFloat().coerceAtLeast(1f)
     val startY = if (height > 0 && pagesTotalH + baseTopPadPx * 2f < safeH) {
@@ -594,9 +649,9 @@ internal class PdfCanvasView(
     var y = startY
     for (i in 0 until controller.pageCount) {
       pageTops[i] = y
-      y += pageHeights[i] + pageGapPx
+      y += pageHeights[i] + gap
     }
-    totalContentHeight = maxOf((y - pageGapPx) + bottomInsetPx + baseBottomPadPx, height.toFloat())
+    totalContentHeight = maxOf((y - gap) + bottomInsetPx + baseBottomPadPx, height.toFloat())
   }
 
   private fun onPageAspectRefined(refinedIdx: Int) {
@@ -815,15 +870,16 @@ internal class PdfCanvasView(
 
   private fun renderWidthForPage(pageIndex: Int, scale: Float = renderScale): Int {
     if (width <= 0 || height <= 0) return 1024
-    val aspect = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
+    val rawAspect = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
+    val cropScale = if (isPaperMode) (1f / controller.getPageCrop(pageIndex).widthFrac).coerceIn(1f, 1.55f) else 1f
     val availH = (height - topInsetPx - bottomInsetPx - (baseTopPadPx * 2f).roundToInt()).coerceAtLeast(180)
     return PdfDocumentController.fittedWidthPx(
       viewportWidthPx = width,
       viewportHeightPx = availH,
-      aspectRatio = aspect,
+      aspectRatio = rawAspect,
       singlePageMode = singlePageMode,
-      horizontalInsetPx = (sideMarginPx * 2f).roundToInt(),
-      scale = scale.coerceIn(1f, 4.5f),
+      horizontalInsetPx = (activeSideInsetPx() * 2f).roundToInt(),
+      scale = (scale * cropScale).coerceIn(1f, 4.5f),
     )
   }
 
@@ -833,7 +889,7 @@ internal class PdfCanvasView(
       centerPage = currentPage,
       widthProvider = { idx -> renderWidthForPage(idx, renderScale) },
       singlePageMode = singlePageMode,
-      darkMode = darkMode,
+      mode = readingMode,
       onReady = { idx ->
         if (idx in (visibleStartPage - 1)..(visibleEndPage + 1)) invalidate()
       },
@@ -851,7 +907,7 @@ internal class PdfCanvasView(
     while (lo <= hi) {
       val mid = (lo + hi) ushr 1
       val top = pageTops[mid]
-      val bottom = top + pageHeights[mid] + pageGapPx
+      val bottom = top + pageHeights[mid] + activePageGapPx()
       when {
         docY < top -> hi = mid - 1
         docY >= bottom -> lo = mid + 1
@@ -991,8 +1047,9 @@ internal class PdfCanvasView(
         if (drawSinglePage(canvas, currentPage + 1, pagerDragX + slideStep, w, h)) needsAnim = true
       }
     } else {
-      val firstIdx = findPageAtY(scrollYPos - pageGapPx - abs(modeGlideY))
-      val lastIdx = findPageAtY(scrollYPos + h + pageGapPx + abs(modeGlideY))
+      val gap = activePageGapPx()
+      val firstIdx = findPageAtY(scrollYPos - gap - abs(modeGlideY))
+      val lastIdx = findPageAtY(scrollYPos + h + gap + abs(modeGlideY))
       visibleStartPage = firstIdx
       visibleEndPage = lastIdx
 
@@ -1003,34 +1060,72 @@ internal class PdfCanvasView(
         val top = pageTops[i] - scrollYPos + modeGlideY
         val pageH = pageHeights[i]
         drawRect.set(leftX, top, leftX + scaledW, top + pageH)
-        val cornerR = currentPageCornerRadius(zoom)
-        drawPageFrame(canvas, drawRect, cornerR)
+        val cornerR = if (isPaperMode) 0f else currentPageCornerRadius(zoom)
+        if (!isPaperMode) {
+          drawPageFrame(canvas, drawRect, cornerR)
+        }
 
         val reqW = renderWidthForPage(i, renderScale)
-        // Zero-flash Dark/Light swap: display existing cached bitmap while new mode renders (~12ms).
-        val exactModeBmp = controller.getBestCachedPage(i, reqW, darkMode)
-        val bmp = exactModeBmp ?: controller.getBestCachedPage(i, reqW, !darkMode)
-        if (bmp != null && !bmp.isRecycled) {
+        val exactModeBmp = controller.getBestCachedPage(i, reqW, readingMode)
+        val secondaryMode = when (readingMode) {
+          ReadingMode.WHITE -> ReadingMode.PAPER
+          ReadingMode.PAPER -> ReadingMode.WHITE
+          ReadingMode.DARK -> ReadingMode.WHITE
+        }
+        val tertiaryMode = when (readingMode) {
+          ReadingMode.WHITE -> ReadingMode.DARK
+          ReadingMode.PAPER -> ReadingMode.DARK
+          ReadingMode.DARK -> ReadingMode.PAPER
+        }
+        val secondaryBmp = if (exactModeBmp == null) controller.getBestCachedPage(i, reqW, secondaryMode) else null
+        val fallbackBmp = exactModeBmp ?: secondaryBmp ?: controller.getBestCachedPage(i, reqW, tertiaryMode)
+        val useLinearPaperPreview = isPaperMode && exactModeBmp == null && secondaryBmp != null
+        if (fallbackBmp != null && !fallbackBmp.isRecycled) {
           val fadeAlpha = computeRevealAlpha(i, exactModeBmp != null)
           if (fadeAlpha < 255) needsAnim = true
-          drawRoundedBitmap(canvas, bmp, drawRect, cornerR, fadeAlpha, applyPaperEffect = (readingMode == ReadingMode.PAPER && exactModeBmp != null))
-        } else if (controller.isPageFailed(i, reqW, darkMode)) {
+          val crop = if (isPaperMode) controller.getPageCrop(i) else null
+          drawRoundedBitmap(
+            canvas = canvas,
+            bmp = fallbackBmp,
+            rect = drawRect,
+            cornerR = cornerR,
+            alpha = fadeAlpha,
+            useLinearPaperFallback = useLinearPaperPreview,
+            crop = crop,
+            isBookmarked = (i in bookmarkedPages),
+          )
+        } else if (controller.isPageFailed(i, reqW, readingMode)) {
           canvas.drawText("Unable to render page ${i + 1}", drawRect.centerX(), drawRect.centerY(), errorTextPaint)
         } else {
           drawLoadingSpinner(canvas, drawRect.centerX(), drawRect.centerY())
           needsAnim = true
         }
-        if (cornerR > 0.5f) {
-          canvas.drawRoundRect(drawRect, cornerR, cornerR, rimPaint)
-        } else {
-          canvas.drawRect(drawRect, rimPaint)
+        if (!isPaperMode) {
+          if (cornerR > 0.5f) {
+            canvas.drawRoundRect(drawRect, cornerR, cornerR, rimPaint)
+          } else {
+            canvas.drawRect(drawRect, rimPaint)
+          }
+        } else if (i + 1 < controller.pageCount) {
+          // Whisper-faint centered sepia page numeral + hairline between seamless natural-paper pages
+          val seamY = drawRect.bottom + gap * 0.5f
+          val numStr = "${i + 1}"
+          val textY = seamY - (paperFooterNumPaint.descent() + paperFooterNumPaint.ascent()) * 0.5f
+          val halfNumW = paperFooterNumPaint.measureText(numStr) * 0.5f + context.dpF(10f)
+          val cx = w * 0.5f
+          val marginLine = context.dpF(32f)
+          if (cx - halfNumW > marginLine) {
+            canvas.drawLine(marginLine, seamY, cx - halfNumW, seamY, paperSeamPaint)
+            canvas.drawLine(cx + halfNumW, seamY, w - marginLine, seamY, paperSeamPaint)
+          }
+          canvas.drawText(numStr, cx, textY, paperFooterNumPaint)
         }
 
-        if (controller.getExactCachedPage(i, reqW, darkMode) == null && !controller.isPageFailed(i, reqW, darkMode)) {
+        if (controller.getExactCachedPage(i, reqW, readingMode) == null && !controller.isPageFailed(i, reqW, readingMode)) {
           controller.requestPage(
             pageIndex = i,
             requestedWidthPx = reqW,
-            darkMode = darkMode,
+            mode = readingMode,
             isStillRelevant = { !singlePageMode && i in (visibleStartPage - 1)..(visibleEndPage + 1) },
             onReady = { invalidate() },
           )
@@ -1040,6 +1135,21 @@ internal class PdfCanvasView(
       if (drawFloatingScrollbar(canvas, w, h)) {
         needsAnim = true
       }
+    }
+
+    if (isPaperMode) {
+      // Seamless edge-to-edge microscopic organic paper grain across the entire screen (scroll-anchored).
+      val grainScale = zoom.coerceIn(1f, 2.5f)
+      val offX = if (singlePageMode) (panX + pagerDragX) else panX
+      val offY = if (singlePageMode) (panY + modeGlideY) else (-scrollYPos + modeGlideY)
+      val tileSpan = 128f * grainScale
+      val modX = ((offX % tileSpan) + tileSpan) % tileSpan
+      val modY = ((offY % tileSpan) + tileSpan) % tileSpan
+      val gSave = canvas.save()
+      canvas.translate(modX - tileSpan, modY - tileSpan)
+      canvas.scale(grainScale, grainScale)
+      canvas.drawRect(0f, 0f, (w + tileSpan * 2f) / grainScale, (h + tileSpan * 2f) / grainScale, paperGrainPaint)
+      canvas.restoreToCount(gSave)
     }
 
     if (isScrubbingFastBar && controller.pageCount > 1) {
@@ -1139,33 +1249,65 @@ internal class PdfCanvasView(
     rect: RectF,
     cornerR: Float,
     alpha: Int,
-    applyPaperEffect: Boolean = false,
+    useLinearPaperFallback: Boolean = false,
+    crop: com.rhreader.app.pdf.PdfContentCrop? = null,
+    isBookmarked: Boolean = false,
   ) {
     bmpPaint.alpha = alpha
-    bmpPaint.colorFilter = if (applyPaperEffect) paperColorFilter else null
+    bmpPaint.colorFilter = if (useLinearPaperFallback) paperFallbackColorFilter else null
     val save = if (cornerR > 0.5f) canvas.save() else 0
     if (cornerR > 0.5f) {
       pageClipPath.reset()
       pageClipPath.addRoundRect(rect, cornerR, cornerR, Path.Direction.CW)
       canvas.clipPath(pageClipPath)
     }
-    canvas.drawBitmap(bmp, null, rect, bmpPaint)
-    if (applyPaperEffect) {
-      // Physically anchor cotton-rag paper fibers via Canvas transform (zero shared-shader DisplayList mutation).
-      val grainScale = zoom.coerceIn(1f, 3f)
-      val grainSave = canvas.save()
-      canvas.translate(rect.left, rect.top)
-      canvas.scale(grainScale, grainScale)
-      canvas.drawRect(0f, 0f, rect.width() / grainScale, rect.height() / grainScale, paperGrainPaint)
-      canvas.restoreToCount(grainSave)
-      canvas.drawRect(rect, paperEdgeShadePaint)
-      canvas.drawLine(rect.left, rect.top + 1f, rect.right, rect.top + 1f, paperBevelPaint)
+    if (crop != null && crop.isCropped) {
+      val bw = bmp.width
+      val bh = bmp.height
+      val sx0 = (crop.leftFrac * bw).roundToInt().coerceIn(0, (bw - 2).coerceAtLeast(0))
+      val sy0 = (crop.topFrac * bh).roundToInt().coerceIn(0, (bh - 2).coerceAtLeast(0))
+      val sx1 = (crop.rightFrac * bw).roundToInt().coerceIn(sx0 + 1, bw)
+      val sy1 = (crop.bottomFrac * bh).roundToInt().coerceIn(sy0 + 1, bh)
+      cropSrcRect.set(sx0, sy0, sx1, sy1)
+      canvas.drawBitmap(bmp, cropSrcRect, rect, bmpPaint)
+    } else {
+      canvas.drawBitmap(bmp, null, rect, bmpPaint)
+    }
+    if (isBookmarked && rect.width() > ribbonBaseW * 3f && rect.height() > ribbonBaseH * 2f) {
+      drawBookmarkRibbon(canvas, rect, alpha)
     }
     if (cornerR > 0.5f) {
       canvas.restoreToCount(save)
     }
     bmpPaint.colorFilter = null
     bmpPaint.alpha = 255
+  }
+
+  private fun drawBookmarkRibbon(canvas: Canvas, rect: RectF, alpha: Int) {
+    val scale = (0.85f + 0.15f * zoom.coerceIn(1f, 2f))
+    val rw = ribbonBaseW * scale
+    val rh = ribbonBaseH * scale
+    val rx = rect.right - ribbonRightInset * scale - rw
+    val ry = rect.top
+
+    bookmarkRibbonPath.reset()
+    bookmarkRibbonPath.moveTo(rx, ry)
+    bookmarkRibbonPath.lineTo(rx + rw, ry)
+    bookmarkRibbonPath.lineTo(rx + rw, ry + rh)
+    bookmarkRibbonPath.lineTo(rx + rw * 0.5f, ry + rh - rw * 0.34f)
+    bookmarkRibbonPath.lineTo(rx, ry + rh)
+    bookmarkRibbonPath.close()
+
+    val baseCol = if (darkMode) 0x00E6D6C0 else 0x006D1226
+    bookmarkRibbonPaint.color = (alpha shl 24) or baseCol
+    val shAlpha = (alpha * 38) / 255
+    bookmarkRibbonShadowPaint.color = shAlpha shl 24
+
+    canvas.save()
+    canvas.translate(0f, context.dpF(1.2f))
+    canvas.drawPath(bookmarkRibbonPath, bookmarkRibbonShadowPaint)
+    canvas.restore()
+    canvas.drawPath(bookmarkRibbonPath, bookmarkRibbonPaint)
   }
 
   private fun drawSinglePage(canvas: Canvas, pageIndex: Int, offsetX: Float, vpW: Int, vpH: Int): Boolean {
@@ -1185,36 +1327,62 @@ internal class PdfCanvasView(
     val left = (vpW - scaledW) * 0.5f + px + offsetX
     val top = singlePageCenterY(vpH) - scaledH * 0.5f + py
     drawRect.set(left, top, left + scaledW, top + scaledH)
-    val cornerR = currentPageCornerRadius(z)
-    drawPageFrame(canvas, drawRect, cornerR)
+    val cornerR = if (isPaperMode) 0f else currentPageCornerRadius(z)
+    if (!isPaperMode) {
+      drawPageFrame(canvas, drawRect, cornerR)
+    }
 
     val reqW = renderWidthForPage(pageIndex, if (isCurrent) renderScale else 1f)
-    val exactModeBmp = controller.getBestCachedPage(pageIndex, reqW, darkMode)
-    val bmp = exactModeBmp ?: controller.getBestCachedPage(pageIndex, reqW, !darkMode)
+    val exactModeBmp = controller.getBestCachedPage(pageIndex, reqW, readingMode)
+    val secondaryMode = when (readingMode) {
+      ReadingMode.WHITE -> ReadingMode.PAPER
+      ReadingMode.PAPER -> ReadingMode.WHITE
+      ReadingMode.DARK -> ReadingMode.WHITE
+    }
+    val tertiaryMode = when (readingMode) {
+      ReadingMode.WHITE -> ReadingMode.DARK
+      ReadingMode.PAPER -> ReadingMode.DARK
+      ReadingMode.DARK -> ReadingMode.PAPER
+    }
+    val secondaryBmp = if (exactModeBmp == null) controller.getBestCachedPage(pageIndex, reqW, secondaryMode) else null
+    val fallbackBmp = exactModeBmp ?: secondaryBmp ?: controller.getBestCachedPage(pageIndex, reqW, tertiaryMode)
+    val useLinearPaperPreview = isPaperMode && exactModeBmp == null && secondaryBmp != null
     var needsAnim = false
 
-    if (bmp != null && !bmp.isRecycled) {
+    if (fallbackBmp != null && !fallbackBmp.isRecycled) {
       val fadeAlpha = computeRevealAlpha(pageIndex, exactModeBmp != null)
       if (fadeAlpha < 255) needsAnim = true
       val finalAlpha = (fadeAlpha * swipeAlpha) / 255
-      drawRoundedBitmap(canvas, bmp, drawRect, cornerR, finalAlpha, applyPaperEffect = (readingMode == ReadingMode.PAPER && exactModeBmp != null))
-    } else if (controller.isPageFailed(pageIndex, reqW, darkMode)) {
+      val crop = if (isPaperMode) controller.getPageCrop(pageIndex) else null
+      drawRoundedBitmap(
+        canvas = canvas,
+        bmp = fallbackBmp,
+        rect = drawRect,
+        cornerR = cornerR,
+        alpha = finalAlpha,
+        useLinearPaperFallback = useLinearPaperPreview,
+        crop = crop,
+        isBookmarked = (pageIndex in bookmarkedPages),
+      )
+    } else if (controller.isPageFailed(pageIndex, reqW, readingMode)) {
       canvas.drawText("Unable to render page ${pageIndex + 1}", drawRect.centerX(), drawRect.centerY(), errorTextPaint)
     } else {
       drawLoadingSpinner(canvas, drawRect.centerX(), drawRect.centerY())
       needsAnim = true
     }
-    if (cornerR > 0.5f) {
-      canvas.drawRoundRect(drawRect, cornerR, cornerR, rimPaint)
-    } else {
-      canvas.drawRect(drawRect, rimPaint)
+    if (!isPaperMode) {
+      if (cornerR > 0.5f) {
+        canvas.drawRoundRect(drawRect, cornerR, cornerR, rimPaint)
+      } else {
+        canvas.drawRect(drawRect, rimPaint)
+      }
     }
 
-    if (controller.getExactCachedPage(pageIndex, reqW, darkMode) == null && !controller.isPageFailed(pageIndex, reqW, darkMode)) {
+    if (controller.getExactCachedPage(pageIndex, reqW, readingMode) == null && !controller.isPageFailed(pageIndex, reqW, readingMode)) {
       controller.requestPage(
         pageIndex = pageIndex,
         requestedWidthPx = reqW,
-        darkMode = darkMode,
+        mode = readingMode,
         isStillRelevant = { singlePageMode && abs(pageIndex - currentPage) <= 1 },
         onReady = { invalidate() },
       )
@@ -1661,6 +1829,7 @@ internal class PdfCanvasView(
     super.onDetachedFromWindow()
     isScrubbingFastBar = false
     controller.onPageSizeRefined = null
+    controller.onPageCropRefined = null
     pageRevealMs.clear()
     mainHandler.removeCallbacks(settleRenderRunnable)
     cancelFlingAndAnimations()
@@ -1694,18 +1863,20 @@ internal class PdfCanvasView(
           val xPrev = (x - 1) and 127
           val xNext = (x + 1) and 127
           // Soft horizontal cotton filament smoothing + fine isotropic tooth
+          val xPrev2 = (x - 2) and 127
+          val xNext2 = (x + 2) and 127
           val fine = raw[yCur + x]
-          val horizFiber = (raw[yCur + xPrev] + fine * 2 + raw[yCur + xNext]) ushr 2
+          val longFiber = (raw[yCur + xPrev2] + raw[yCur + xPrev] * 2 + fine * 2 + raw[yCur + xNext] * 2 + raw[yCur + xNext2]) ushr 3
           val vertFiber = (raw[yPrev + x] + fine * 2 + raw[yNext + x]) ushr 2
-          val blend = (horizFiber * 5 + vertFiber * 3 + fine * 2) / 10
-          if (blend >= 134) {
-            // Subtle pale cotton fiber catchlight
-            val a = ((blend - 134) / 15).coerceIn(1, 9)
-            px[yCur + x] = (a shl 24) or 0x00FAF7F2
-          } else if (blend <= 120) {
-            // Subtle neutral mineral micro-tooth (no yellow!)
-            val a = ((120 - blend) / 14).coerceIn(1, 10)
-            px[yCur + x] = (a shl 24) or 0x004B463F
+          val blend = (longFiber * 5 + vertFiber * 3 + fine * 2) / 10
+          if (blend >= 133) {
+            // Subtle pale matte cotton filament catchlight
+            val a = ((blend - 133) / 13).coerceIn(1, 11)
+            px[yCur + x] = (a shl 24) or 0x00FCF9F4
+          } else if (blend <= 121) {
+            // Subtle neutral mineral cotton tooth (zero yellow cast!)
+            val a = ((121 - blend) / 13).coerceIn(1, 11)
+            px[yCur + x] = (a shl 24) or 0x0049433C
           } else {
             px[yCur + x] = 0
           }
