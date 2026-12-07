@@ -15,6 +15,8 @@ import java.nio.charset.Charset
 object LegacyOfficeToHtml {
     private const val MAX_TEXT_BYTES = 4 * 1024 * 1024 // 4 MB guard so giant logs never OOM WebView
     private const val MAX_BINARY_BYTES = 32 * 1024 * 1024 // 32 MB guard for legacy OLE2 .doc/.ppt
+    private const val MAX_CSV_ROWS = 3000
+    private const val MAX_CSV_COLS = 100
     private val inlineCode = Regex("`([^`]+)`")
     private val inlineImage = Regex("!\\[([^\\]]*)]\\(([^)\\s]+)\\)")
     private val inlineLink = Regex("\\[([^\\]]+)]\\(([^)\\s]+)\\)")
@@ -448,9 +450,9 @@ object LegacyOfficeToHtml {
         if (normalized.isBlank()) return ""
         val delimiter = detectDelimiter(headerSample)
 
-        val rows = parseCsvRows(normalized, delimiter)
+        val (rows, truncated) = parseCsvRows(normalized, delimiter)
         if (rows.isEmpty()) return ""
-        val sb = StringBuilder(csv.length + 160).append("<div class=\"tbl-wrap\"><table>")
+        val sb = StringBuilder(minOf(csv.length + 256, 2_000_000)).append("<div class=\"tbl-wrap\"><table>")
         for ((i, row) in rows.withIndex()) {
             val tag = if (i == 0) "th" else "td"
             sb.append("<tr>")
@@ -462,6 +464,11 @@ object LegacyOfficeToHtml {
             sb.append("</tr>")
         }
         sb.append("</table></div>")
+        if (truncated) {
+            sb.append("<p class=\"sheet-note\">Showing up to ")
+                .append(MAX_CSV_ROWS).append(" rows × ")
+                .append(MAX_CSV_COLS).append(" columns for fast mobile viewing.</p>")
+        }
         return sb.toString()
     }
 
@@ -487,11 +494,12 @@ object LegacyOfficeToHtml {
         }
     }
 
-    private fun parseCsvRows(csv: String, delimiter: Char): List<List<String>> {
+    private fun parseCsvRows(csv: String, delimiter: Char): Pair<List<List<String>>, Boolean> {
         val rows = ArrayList<List<String>>()
         var curRow = ArrayList<String>(8)
         val curCell = StringBuilder()
         var inQuotes = false
+        var truncated = false
         var i = 0
         val n = csv.length
 
@@ -508,24 +516,50 @@ object LegacyOfficeToHtml {
                 }
                 !inQuotes && c == '"' && curCell.isEmpty() -> inQuotes = true
                 !inQuotes && c == delimiter -> {
-                    curRow.add(curCell.toString().trim())
+                    if (curRow.size < MAX_CSV_COLS) {
+                        curRow.add(curCell.toString().trim())
+                    } else {
+                        truncated = true
+                    }
                     curCell.setLength(0)
                 }
                 !inQuotes && c == '\n' -> {
-                    curRow.add(curCell.toString().trim())
+                    if (curRow.size < MAX_CSV_COLS) {
+                        curRow.add(curCell.toString().trim())
+                    } else {
+                        truncated = true
+                    }
                     curCell.setLength(0)
-                    if (curRow.any { it.isNotEmpty() }) rows.add(curRow)
+                    if (curRow.any { it.isNotEmpty() }) {
+                        if (rows.size >= MAX_CSV_ROWS) {
+                            truncated = true
+                            return rows to true
+                        }
+                        rows.add(curRow)
+                    }
                     curRow = ArrayList(8)
                 }
-                else -> curCell.append(c)
+                else -> {
+                    if (curRow.size < MAX_CSV_COLS) curCell.append(c)
+                }
             }
             i++
         }
         if (curCell.isNotEmpty() || curRow.isNotEmpty()) {
-            curRow.add(curCell.toString().trim())
-            if (curRow.any { it.isNotEmpty() }) rows.add(curRow)
+            if (curRow.size < MAX_CSV_COLS) {
+                curRow.add(curCell.toString().trim())
+            } else {
+                truncated = true
+            }
+            if (curRow.any { it.isNotEmpty() }) {
+                if (rows.size < MAX_CSV_ROWS) {
+                    rows.add(curRow)
+                } else {
+                    truncated = true
+                }
+            }
         }
-        return rows
+        return rows to truncated
     }
 
     private fun rtfToHtml(rtf: String): String {
@@ -1180,7 +1214,7 @@ object LegacyOfficeToHtml {
                         val v = bb.getDouble(dataStart + 6)
                         if (row < 2000 && col < 100 && v.isFinite()) {
                             val lv = v.toLong()
-                            val str = if (v == lv.toDouble()) lv.toString() else String.format(java.util.Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
+                            val str = if (v == lv.toDouble() && kotlin.math.abs(v) < 1e15) lv.toString() else String.format(java.util.Locale.US, "%.4f", v).trimEnd('0').trimEnd('.')
                             sh.getOrPut(row) { HashMap() }[col] = str
                         }
                     }
@@ -1317,8 +1351,9 @@ object LegacyOfficeToHtml {
         return if (lines.isEmpty()) "<p>Empty document.</p>" else lines.joinToString("") { "<p>${htmlEscape(it)}</p>" }
     }
 
-    private fun readOleStreams(data: ByteArray): Map<String, ByteArray> {
+    internal fun readOleStreams(data: ByteArray): Map<String, ByteArray> {
         val result = HashMap<String, ByteArray>()
+        if (data.size < 512) return result
         val bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
         val sectorShift = bb.getShort(30).toInt() and 0xFFFF
         val miniShift = bb.getShort(32).toInt() and 0xFFFF
@@ -1330,12 +1365,16 @@ object LegacyOfficeToHtml {
         val firstMiniFat = bb.getInt(60)
         val firstDifat = bb.getInt(68)
         val numDifat = bb.getInt(72).coerceIn(0, 1024)
+        val maxFatEntries = minOf((data.size / sectorSize) + 1024, 262_144)
+        val seenFatSectors = HashSet<Int>()
         val fat = ArrayList<Int>()
         fun appendFatSector(sec: Int) {
+            if (fat.size >= maxFatEntries || !seenFatSectors.add(sec)) return
             val off = (sec.toLong() + 1L) * sectorSize
             if (off < 0 || off + sectorSize > data.size) return
             val offInt = off.toInt()
-            for (j in 0 until sectorSize / 4) fat.add(bb.getInt(offInt + j * 4))
+            val count = minOf(sectorSize / 4, maxFatEntries - fat.size)
+            for (j in 0 until count) fat.add(bb.getInt(offInt + j * 4))
         }
         for (i in 0 until 109) {
             val sec = bb.getInt(76 + i * 4)
@@ -1403,22 +1442,27 @@ object LegacyOfficeToHtml {
         }
 
         var off = 0
-        while (off + 128 <= dir.size) {
+        var totalExtractedBytes = 0L
+        val maxTotalExtractedBytes = 64L * 1024L * 1024L
+        while (off + 128 <= dir.size && totalExtractedBytes < maxTotalExtractedBytes) {
             if (dir[off + 66].toInt() == 2) {
                 val nLen = db.getShort(off + 64).toInt() and 0xFFFF
                 if (nLen in 2..64) {
                     val name = String(dir, off, (nLen - 2) and 1.inv(), Charsets.UTF_16LE)
                     val startSec = db.getInt(off + 116)
                     val sz = db.getInt(off + 120)
-                    val safeSz = minOf(sz, data.size)
+                    val remainingBudget = (maxTotalExtractedBytes - totalExtractedBytes).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    val safeSz = minOf(sz, data.size, remainingBudget)
                     if (safeSz > 0 && startSec >= 0) {
-                        result[name] = if (safeSz >= miniCutoff) {
+                        val extracted = if (safeSz >= miniCutoff) {
                             readChain(startSec, safeSz)
                         } else if (miniContainer.isNotEmpty() && miniFat.isNotEmpty()) {
                             readMiniChain(startSec, safeSz)
                         } else {
                             readChain(startSec, safeSz)
                         }
+                        totalExtractedBytes += extracted.size.toLong()
+                        result[name] = extracted
                     }
                 }
             }

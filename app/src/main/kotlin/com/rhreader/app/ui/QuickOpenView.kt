@@ -2,7 +2,6 @@ package com.rhreader.app.ui
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -133,7 +132,6 @@ internal class QuickOpenView(
   context: Context,
   initialDarkMode: Boolean,
   initialHistoryLimit: Int,
-  initialVolumeKeysEnabled: Boolean = true,
   private val onPickDocument: () -> Unit,
   private val onOpenRecent: (SavedDocumentState) -> Unit,
   private val onTogglePinBatch: (uriKeys: List<String>, nextPinned: Boolean) -> Unit,
@@ -143,7 +141,6 @@ internal class QuickOpenView(
   private val onClearAllRecent: () -> Unit,
   private val onChangeHistoryLimit: (Int) -> Unit,
   private val onToggleTheme: () -> Unit,
-  private val onToggleVolumeKeys: (Boolean) -> Unit = {},
   private val onNavStateChanged: () -> Unit = {},
 ) : FrameLayout(context) {
 
@@ -151,8 +148,8 @@ internal class QuickOpenView(
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var darkTheme = initialDarkMode
+  private var themeApplied = false
   private var historyLimit = initialHistoryLimit
-  private var volumeKeysEnabled = initialVolumeKeysEnabled
   private var recents: List<SavedDocumentState> = emptyList()
   private var duplicateGroups: Map<String, List<SavedDocumentState>> = emptyMap()
   private var activeTab = HomeTab.RECENTS
@@ -244,7 +241,7 @@ internal class QuickOpenView(
     brandTitle = TextView(context).apply {
       text = "RH-Reader"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
-      typeface = Typeface.create("sans-serif", Typeface.BOLD)
+      typeface = TypefaceSansBold
       letterSpacing = -0.025f
     }
     topBar.addView(
@@ -368,7 +365,7 @@ internal class QuickOpenView(
     }
     docCountLabel = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       fontFeatureSettings = "tnum"
     }
     metaBar.addView(docCountLabel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -376,7 +373,7 @@ internal class QuickOpenView(
     filterDropdownText = TextView(context).apply {
       text = "Filter"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
     }
     filterDropdownChevron = VectorIconView(context, IconKind.CHEVRON_DOWN)
     filterDropdownBtn = LinearLayout(context).apply {
@@ -423,7 +420,7 @@ internal class QuickOpenView(
       text = "Open"
       setTextColor(Color.WHITE)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      typeface = TypefaceMediumBold
       letterSpacing = 0.01f
     }
     openFab = LinearLayout(context).apply {
@@ -484,13 +481,13 @@ internal class QuickOpenView(
     toastMessage = TextView(context).apply {
       setTextColor(0xFFFFFDF9.toInt())
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
     }
     toastActionBtn = TextView(context).apply {
       text = "Undo"
       setTextColor(0xFFF6DEC8.toInt())
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      typeface = TypefaceMediumBold
       setPadding(context.dp(12f), context.dp(2f), context.dp(2f), context.dp(2f))
       isClickable = true
       visibility = GONE
@@ -521,7 +518,6 @@ internal class QuickOpenView(
 
     updateChromeSpacing()
     applyTheme(initialDarkMode)
-    rebuildView()
   }
 
   private fun createDockTab(tab: HomeTab, initialIcon: IconKind, title: String): DockTabHolder {
@@ -543,7 +539,7 @@ internal class QuickOpenView(
     val lbl = TextView(context).apply {
       text = title
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       letterSpacing = 0.01f
     }
 
@@ -631,6 +627,7 @@ internal class QuickOpenView(
     ContextThemeWrapper(context, if (darkTheme) android.R.style.Theme_Material else android.R.style.Theme_Material_Light)
 
   private fun showFilterMenu(anchor: View) {
+    if (!isAttachedToWindow) return
     val menu = PopupMenu(themedMenuContext(), anchor)
     menu.menu.add(0, 1, 0, if (formatFilter == "All") "✓ All Formats" else "All Formats")
     menu.menu.add(0, 2, 1, if (formatFilter == "PDF") "✓ PDF" else "PDF")
@@ -638,6 +635,9 @@ internal class QuickOpenView(
     menu.menu.add(0, 4, 3, if (formatFilter == "Slides") "✓ Slides (PPTX/PPT)" else "Slides (PPTX/PPT)")
     menu.menu.add(0, 5, 4, if (formatFilter == "Sheets") "✓ Sheets (XLSX/CSV)" else "Sheets (XLSX/CSV)")
     menu.menu.add(0, 6, 5, if (formatFilter == "Text") "✓ Markdown & Text" else "Markdown & Text")
+    if (recents.any { FolderCategory.fromExtension(it.extension) == FolderCategory.OTHER }) {
+      menu.menu.add(0, 7, 6, if (formatFilter == "Other") "✓ Other Files" else "Other Files")
+    }
     menu.menu.add(1, 10, 6, if (sortOrder == SortOrder.RECENT) "✓ Sort: Recent" else "Sort: Recent")
     menu.menu.add(1, 11, 7, if (sortOrder == SortOrder.TITLE) "✓ Sort: Title A–Z" else "Sort: Title A–Z")
     menu.menu.add(1, 12, 8, if (sortOrder == SortOrder.PROGRESS) "✓ Sort: Progress" else "Sort: Progress")
@@ -649,6 +649,7 @@ internal class QuickOpenView(
         4 -> formatFilter = "Slides"
         5 -> formatFilter = "Sheets"
         6 -> formatFilter = "Text"
+        7 -> formatFilter = "Other"
         10 -> sortOrder = SortOrder.RECENT
         11 -> sortOrder = SortOrder.TITLE
         12 -> sortOrder = SortOrder.PROGRESS
@@ -656,10 +657,11 @@ internal class QuickOpenView(
       rebuildView()
       true
     }
-    menu.show()
+    runCatching { menu.show() }
   }
 
   private fun showDocumentOptionsMenu(anchor: View, item: SavedDocumentState) {
+    if (!isAttachedToWindow) return
     val menu = PopupMenu(themedMenuContext(), anchor)
     menu.menu.add(0, 1, 0, if (item.pageIndex > 0 || item.scrollY > 0) "Resume" else "Open")
     menu.menu.add(0, 2, 1, if (item.pinned) "Remove Star" else "Star Document")
@@ -679,7 +681,7 @@ internal class QuickOpenView(
       }
       true
     }
-    menu.show()
+    runCatching { menu.show() }
   }
 
   private fun groupFor(item: SavedDocumentState): List<SavedDocumentState> =
@@ -790,6 +792,8 @@ internal class QuickOpenView(
   }
 
   fun applyTheme(dark: Boolean) {
+    if (themeApplied && darkTheme == dark) return
+    themeApplied = true
     darkTheme = dark
     val p = if (dark) DarkPaperPalette else LightPaperPalette
     val stroke1 = context.dp(1f).coerceAtLeast(1)
@@ -864,7 +868,7 @@ internal class QuickOpenView(
       holder.dot.background = dotBg
       holder.dot.visibility = if (active && tab == HomeTab.RECENTS) VISIBLE else GONE
       holder.label.setTextColor(tint)
-      holder.label.typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
+      holder.label.typeface = if (active) TypefaceMediumBold else TypefaceMedium
     }
     settingsTopIcon.setTint(if (activeTab == HomeTab.SETTINGS) p.garnetAccent else p.iconTint)
   }
@@ -924,13 +928,7 @@ internal class QuickOpenView(
     item.pageIndex == 0 && item.scrollY == 0
 
   private fun categoryFor(ext: String): String =
-    when (ext.lowercase()) {
-      "pdf" -> "PDF"
-      "docx", "doc", "rtf" -> "Docs"
-      "pptx", "ppt" -> "Slides"
-      "xlsx", "xlsm", "xls", "csv", "tsv" -> "Sheets"
-      else -> "Text"
-    }
+    FolderCategory.fromExtension(ext).key
 
   private fun progressFor(item: SavedDocumentState): Float {
     val isPdf = item.extension.equals("pdf", ignoreCase = true)
@@ -995,7 +993,7 @@ internal class QuickOpenView(
       val chip = TextView(context).apply {
         text = label
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
-        typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+        typeface = if (selected) TypefaceMediumBold else TypefaceMedium
         setTextColor(if (selected) Color.WHITE else p.chipInactiveText)
         setPadding(context.dp(14f), context.dp(7f), context.dp(14f), context.dp(7f))
         background = withRipple(
@@ -1149,7 +1147,7 @@ internal class QuickOpenView(
       this.text = text
       setTextColor(p.textMuted)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      typeface = TypefaceMediumBold
       letterSpacing = 0.085f
     }
     bodyContainer.addView(
@@ -1232,17 +1230,41 @@ internal class QuickOpenView(
           orientation = LinearLayout.VERTICAL
         }
 
+        val heroTitleRow = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.TOP
+        }
         val titleTv = TextView(context).apply {
           text = item.displayName
           setTextColor(p.textPrimary)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.2f)
-          typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+          typeface = TypefaceMediumBold
           letterSpacing = -0.01f
           maxLines = 2
           ellipsize = TextUtils.TruncateAt.END
           setLineSpacing(context.dpF(1.5f), 1f)
         }
-        rightCol.addView(titleTv)
+        heroTitleRow.addView(titleTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+        val heroMoreBtn = FrameLayout(context).apply {
+          background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(15f)), p.ripple)
+          isClickable = true
+          contentDescription = "Document options"
+          setOnClickListener { anchor ->
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            showDocumentOptionsMenu(anchor, item)
+          }
+          val mIcon = VectorIconView(context, IconKind.MORE_VERT, p.textMuted)
+          addView(mIcon, LayoutParams(context.dp(16f), context.dp(16f), Gravity.CENTER))
+        }
+        heroTitleRow.addView(
+          heroMoreBtn,
+          LinearLayout.LayoutParams(context.dp(28f), context.dp(28f)).apply {
+            marginStart = context.dp(4f)
+            topMargin = -context.dp(3f)
+          },
+        )
+        rightCol.addView(heroTitleRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val metaTv = TextView(context).apply {
           text = meta
@@ -1289,7 +1311,7 @@ internal class QuickOpenView(
             text = "Resume"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            typeface = TypefaceMediumBold
           }
           val arrow = VectorIconView(context, IconKind.ARROW_RIGHT, Color.WHITE)
           addView(lbl)
@@ -1419,7 +1441,7 @@ internal class QuickOpenView(
         text = item.displayName.substringBeforeLast('.').ifBlank { item.displayName }
         setTextColor(p.textPrimary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = TypefaceMedium
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
       }
@@ -1487,13 +1509,14 @@ internal class QuickOpenView(
     bodyContainer.removeAllViews()
     addSectionLabel("LIBRARY FOLDERS", p, topMarginDp = 2f)
 
-    val specs = listOf(
-      Triple("PDF", "PDF Documents", "pdf"),
-      Triple("Docs", "Word & Rich Text", "docx"),
-      Triple("Slides", "Presentations", "pptx"),
-      Triple("Sheets", "Spreadsheets", "xlsx"),
-      Triple("Text", "Notes & Markdown", "md"),
-    )
+    val otherCount = recents.count { FolderCategory.fromExtension(it.extension) == FolderCategory.OTHER }
+    val categories = if (otherCount > 0) {
+      FolderCategory.primaryFolders + FolderCategory.OTHER
+    } else {
+      FolderCategory.primaryFolders
+    }
+    val iconTheme = if (darkTheme) FolderSurfaceTheme.DARK else FolderSurfaceTheme.PAPER
+    val iconSizePx = context.dp(40f)
 
     val cardRadius = context.dpF(20f)
     val card = LinearLayout(context).apply {
@@ -1509,16 +1532,15 @@ internal class QuickOpenView(
     }
 
     val dividerH = context.dp(0.8f).coerceAtLeast(1)
-    for ((idx, spec) in specs.withIndex()) {
-      val (catKey, label, sampleExt) = spec
-      val count = recents.count { categoryFor(it.extension) == catKey }
+    for ((idx, category) in categories.withIndex()) {
+      val count = recents.count { FolderCategory.fromExtension(it.extension) == category }
       if (idx > 0) {
         val div = View(context).apply { setBackgroundColor(p.divider) }
         card.addView(
           div,
           LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dividerH).apply {
-            marginStart = context.dp(66f)
-            marginEnd = context.dp(14f)
+            marginStart = context.dp(68f)
+            marginEnd = context.dp(16f)
           },
         )
       }
@@ -1526,28 +1548,28 @@ internal class QuickOpenView(
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         background = withRipple(roundRect(Color.TRANSPARENT, 0f), p.ripple)
-        setPadding(context.dp(14f), context.dp(13f), context.dp(16f), context.dp(13f))
+        setPadding(context.dp(14f), context.dp(12f), context.dp(16f), context.dp(12f))
         isClickable = true
         setOnClickListener {
           performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-          formatFilter = catKey
+          formatFilter = category.key
           statusFilter = StatusFilter.ALL
           selectTab(HomeTab.RECENTS)
         }
 
-        val thumb = DocThumbView(context, label, sampleExt, heroStyle = false, darkTheme = darkTheme)
-        addView(thumb, LinearLayout.LayoutParams(context.dp(42f), context.dp(32f)))
+        val iconBadge = FolderCategoryIconView(context, category, iconTheme)
+        addView(iconBadge, LinearLayout.LayoutParams(iconSizePx, iconSizePx))
 
         val titleTv = TextView(context).apply {
-          text = label
+          text = category.displayName
           setTextColor(p.textPrimary)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-          typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+          typeface = TypefaceMedium
         }
         addView(
           titleTv,
           LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginStart = context.dp(13f)
+            marginStart = context.dp(14f)
           },
         )
 
@@ -1593,7 +1615,7 @@ internal class QuickOpenView(
         text = "Library Theme"
         setTextColor(p.textPrimary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = TypefaceMedium
       }
       val s = TextView(context).apply {
         text = if (darkTheme) "Dark Espresso  ·  Tap to switch to Natural Paper" else "Natural Paper  ·  Tap to switch to Dark"
@@ -1606,61 +1628,6 @@ internal class QuickOpenView(
     }
     bodyContainer.addView(appearCard)
 
-    addSectionLabel("READING CONTROLS", p, topMarginDp = 18f)
-    val volCard = LinearLayout(context).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      background = withRipple(roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1), p.ripple)
-      setTintedElevation(4f, p.cardShadow)
-      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
-      isClickable = true
-      setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        volumeKeysEnabled = !volumeKeysEnabled
-        onToggleVolumeKeys(volumeKeysEnabled)
-        showGlassToast(
-          if (volumeKeysEnabled) "Volume keys turn pages" else "Volume keys set to system volume",
-          durationMs = 1600L,
-        )
-        rebuildView()
-      }
-
-      val icon = VectorIconView(context, IconKind.BOOKMARK, p.garnetAccent)
-      addView(icon, LinearLayout.LayoutParams(context.dp(19f), context.dp(19f)))
-
-      val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-      val t = TextView(context).apply {
-        text = "Volume-Key Page Turn"
-        setTextColor(p.textPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-      }
-      val s = TextView(context).apply {
-        text = if (volumeKeysEnabled) "Enabled  ·  Press Volume Up/Down to flip PDF pages" else "Off  ·  Use Volume keys for device audio"
-        setTextColor(p.textSecondary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
-      }
-      col.addView(t)
-      col.addView(s, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(2f) })
-      addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(14f) })
-
-      val badge = TextView(context).apply {
-        text = if (volumeKeysEnabled) "ON" else "OFF"
-        setTextColor(if (volumeKeysEnabled) Color.WHITE else p.chipInactiveText)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-        setPadding(context.dp(10f), context.dp(4.5f), context.dp(10f), context.dp(4.5f))
-        background = roundRect(
-          if (volumeKeysEnabled) p.garnetAccent else p.chipInactiveBg,
-          context.dpF(12f),
-          if (volumeKeysEnabled) Color.TRANSPARENT else p.chipInactiveBorder,
-          stroke1,
-        )
-      }
-      addView(badge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = context.dp(10f) })
-    }
-    bodyContainer.addView(volCard)
-
     addSectionLabel("HISTORY RETENTION", p, topMarginDp = 18f)
     val histCard = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
@@ -1672,7 +1639,7 @@ internal class QuickOpenView(
         text = "Keep recent documents"
         setTextColor(p.textPrimary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = TypefaceMedium
       }
       addView(label)
 
@@ -1686,7 +1653,7 @@ internal class QuickOpenView(
         val pill = TextView(context).apply {
           text = if (preset <= 0) "All" else preset.toString()
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
-          typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+          typeface = if (selected) TypefaceMediumBold else TypefaceMedium
           setTextColor(if (selected) Color.WHITE else p.chipInactiveText)
           gravity = Gravity.CENTER
           setPadding(context.dp(12f), context.dp(6.5f), context.dp(12f), context.dp(6.5f))
@@ -1750,7 +1717,7 @@ internal class QuickOpenView(
             text = "Clear Reading History"
             setTextColor(p.garnetAccent)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            typeface = TypefaceMediumBold
           }
           addView(tLbl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = context.dp(10f) })
         }
@@ -1767,10 +1734,10 @@ internal class QuickOpenView(
       setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
 
       val vTitle = TextView(context).apply {
-        text = "RH-Reader  v8.2"
+        text = "RH-Reader  v8.8"
         setTextColor(p.textPrimary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        typeface = TypefaceMediumBold
       }
       val vSub = TextView(context).apply {
         text = "Offline PDF, Word, PowerPoint, Excel, Markdown & Text reader with C11 NEON Smart Dark Mode and Matte Cotton Paper Mode."
@@ -1812,7 +1779,7 @@ internal class QuickOpenView(
         text = if (starredEmpty) "No starred documents" else "Your library is ready"
         setTextColor(p.textPrimary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        typeface = TypefaceMediumBold
         letterSpacing = -0.015f
       }
       addView(
@@ -1871,7 +1838,7 @@ internal class QuickOpenView(
             text = "Open Document"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            typeface = TypefaceMediumBold
           }
           addView(
             lbl,

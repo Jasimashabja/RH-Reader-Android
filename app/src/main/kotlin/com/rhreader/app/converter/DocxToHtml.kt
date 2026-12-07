@@ -17,6 +17,7 @@ import java.util.zip.ZipFile
  * Streaming pure-Kotlin OOXML .docx -> styled HTML converter using Android's XmlPullParser.
  */
 object DocxToHtml {
+    private const val MAX_NESTING_DEPTH = 24
     private data class StyleInfo(
         val basedOn: String? = null,
         val fontFamily: String? = null,
@@ -78,6 +79,7 @@ object DocxToHtml {
                             numbering,
                             mediaCache,
                             listStack,
+                            0,
                             ::closeListsDownTo,
                         )
                         break
@@ -103,8 +105,13 @@ object DocxToHtml {
         numbering: Map<Pair<String, Int>, NumLevel>,
         mediaCache: MutableMap<String, String>,
         listStack: ArrayDeque<Triple<String, String, Int>>,
+        nestingDepth: Int = 0,
         closeListsDownTo: (Int) -> Unit,
     ) {
+        if (nestingDepth >= MAX_NESTING_DEPTH) {
+            skipElement(p)
+            return
+        }
         val bodyDepth = p.depth
         while (true) {
             val ev = p.next()
@@ -114,10 +121,10 @@ object DocxToHtml {
                 "p" -> parseParagraph(p, sb, zip, rels, styles, resolvedCache, numbering, mediaCache, listStack, closeListsDownTo)
                 "tbl" -> {
                     closeListsDownTo(0)
-                    parseTable(p, sb, zip, rels, styles, resolvedCache, numbering, mediaCache)
+                    parseTable(p, sb, zip, rels, styles, resolvedCache, numbering, mediaCache, nestingDepth + 1)
                 }
                 "sdt", "sdtContent", "ins" -> parseBodyChildren(
-                    p, sb, zip, rels, styles, resolvedCache, numbering, mediaCache, listStack, closeListsDownTo,
+                    p, sb, zip, rels, styles, resolvedCache, numbering, mediaCache, listStack, nestingDepth + 1, closeListsDownTo,
                 )
                 else -> skipElement(p)
             }
@@ -569,7 +576,12 @@ object DocxToHtml {
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
         mediaCache: MutableMap<String, String>,
+        nestingDepth: Int = 0,
     ) {
+        if (nestingDepth >= MAX_NESTING_DEPTH) {
+            skipElement(p)
+            return
+        }
         val tblDepth = p.depth
         sb.append("<div class=\"tbl-wrap\"><table>")
         while (true) {
@@ -593,7 +605,7 @@ object DocxToHtml {
                                 if (pev == XmlPullParser.START_TAG && p.name == "tblHeader") isHeader = true
                             }
                         }
-                        "tc" -> parseTableCell(p, rowSb, isHeader, zip, rels, styles, resolvedCache, numbering, mediaCache)
+                        "tc" -> parseTableCell(p, rowSb, isHeader, zip, rels, styles, resolvedCache, numbering, mediaCache, nestingDepth + 1)
                         else -> skipElement(p)
                     }
                 }
@@ -615,7 +627,12 @@ object DocxToHtml {
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
         mediaCache: MutableMap<String, String>,
+        nestingDepth: Int = 0,
     ) {
+        if (nestingDepth >= MAX_NESTING_DEPTH) {
+            skipElement(p)
+            return
+        }
         val tcDepth = p.depth
         var colspan = 1
         var fillHex: String? = null
@@ -646,9 +663,9 @@ object DocxToHtml {
                 "p" -> parseParagraph(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaCache, dummyStack) {
                     while (dummyStack.size > it) cellBody.append("</").append(dummyStack.removeLast().first).append('>')
                 }
-                "tbl" -> parseTable(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaCache)
+                "tbl" -> parseTable(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaCache, nestingDepth + 1)
                 "sdt", "sdtContent", "ins" -> parseBodyChildren(
-                    p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaCache, dummyStack,
+                    p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaCache, dummyStack, nestingDepth + 1,
                 ) {
                     while (dummyStack.size > it) cellBody.append("</").append(dummyStack.removeLast().first).append('>')
                 }

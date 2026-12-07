@@ -146,6 +146,7 @@ class PdfDarkModeProcessorTest {
     assertTrue(docHtml.contains("#26211d"))
     assertTrue(docHtml.contains("#efe5d9"))
     assertTrue(docHtml.contains("Georgia"))
+    assertTrue(docHtml.contains("td.tc-dark"))
     assertFalse(docHtml.contains("filter: invert("))
     assertFalse(docHtml.contains("sepia("))
     assertTrue(docHtml.contains("feTurbulence"))
@@ -191,5 +192,26 @@ class PdfDarkModeProcessorTest {
     assertTrue(trimmed.isCropped)
     assertEquals(0.80f, trimmed.widthFrac, 0.001f)
     assertEquals(0.84f, trimmed.heightFrac, 0.001f)
+  }
+
+  @Test
+  fun twoTierZoomWidthStaysConstantAcrossNormalAndZoomedRanges() {
+    val basePaper100 = PdfDocumentController.bucketWidth(
+      PdfDocumentController.tierWidthPx(1080, 2200, 0.707f, false, 64, 1.0f, isPaperMode = true),
+    )
+    val basePaper140 = PdfDocumentController.bucketWidth(
+      PdfDocumentController.tierWidthPx(1080, 2200, 0.707f, false, 64, 1.4f, isPaperMode = true),
+    )
+    assertEquals(basePaper100, basePaper140)
+
+    val zoomPaper160 = PdfDocumentController.bucketWidth(
+      PdfDocumentController.tierWidthPx(1080, 2200, 0.707f, false, 64, 1.6f, isPaperMode = true),
+    )
+    val zoomPaper450 = PdfDocumentController.bucketWidth(
+      PdfDocumentController.tierWidthPx(1080, 2200, 0.707f, false, 64, 4.5f, isPaperMode = true),
+    )
+    assertEquals(zoomPaper160, zoomPaper450)
+    assertTrue(zoomPaper160 > basePaper100)
+    assertEquals(PdfDocumentController.MAX_RENDER_WIDTH_PX, zoomPaper160)
   }
 }

@@ -14,13 +14,13 @@ import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.rhreader.app.ReadingMode
 import com.rhreader.app.converter.CompiledHtml
+import com.rhreader.app.converter.OoxmlHelper
 import com.rhreader.app.converter.DocxToHtml
 import com.rhreader.app.converter.LegacyOfficeToHtml
 import com.rhreader.app.converter.PptxToHtml
@@ -103,7 +103,7 @@ internal class ReaderView(
   private var errorView: LinearLayout? = null
 
   private val hudPill: PageHudPillView
-  private val jumpOverlay: JumpToPageOverlayView
+  private var jumpOverlay: JumpToPageOverlayView? = null
   private val modeSwitcherPill: ReadingModePillView
 
   private var lastPersistedKey: PersistedReadingKey? = null
@@ -113,15 +113,21 @@ internal class ReaderView(
   private var lastJumpOriginPage: Int? = null
   private var bookmarks: List<Int> = emptyList()
 
+  private val showLoadingRunnable = Runnable {
+    if (!stateLoaded && !hasError && !cancelled.get()) {
+      ensureLoadingOverlay().visibility = VISIBLE
+    }
+  }
+
   private val hideHudRunnable = Runnable {
-    if (jumpOverlay.visibility != VISIBLE) {
+    if (jumpOverlay?.visibility != VISIBLE) {
       hudShown = false
       hudPill.setPillVisible(false)
     }
   }
 
   private val hideThemeToggleRunnable = Runnable {
-    if (jumpOverlay.visibility != VISIBLE) {
+    if (jumpOverlay?.visibility != VISIBLE) {
       setThemeToggleVisible(false)
     }
   }
@@ -135,7 +141,49 @@ internal class ReaderView(
   init {
     setBackgroundColor(canvasBgFor(readingMode))
 
-    // Loading state view
+    // Minimal auto-fading HUD pill (ZERO buttons)
+    hudPill = PageHudPillView(context).apply {
+      applyReadingMode(readingMode)
+    }
+    addView(
+      hudPill,
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+        bottomMargin = context.dp(16f)
+      },
+    )
+
+    // Top-right 3-mode switcher (White | Paper | Dark), floating cleanly above lazy Jump sheet.
+    modeSwitcherPill = ReadingModePillView(
+      context = context,
+      initialMode = readingMode,
+      onModeSelected = { nextMode ->
+        applyReadingMode(nextMode)
+        onSystemBarDarkChanged(nextMode == ReadingMode.DARK)
+        schedulePersistIfChanged()
+        if (jumpOverlay?.visibility != VISIBLE) {
+          showThemeToggle(autoHideMs = 5000L)
+        }
+      },
+    ).apply {
+      alpha = 0f
+      visibility = GONE
+    }
+    addView(
+      modeSwitcherPill,
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
+        topMargin = context.dp(14f)
+        marginEnd = context.dp(14f)
+      },
+    )
+
+    // Launch native file open + SQLite state query after all non-null fields are safely initialized.
+    // Loading skeleton is 100% lazy: never allocated unless opening takes > 110ms!
+    mainHandler.postDelayed(showLoadingRunnable, 110L)
+    startParallelOpen()
+  }
+
+  private fun ensureLoadingOverlay(): LinearLayout {
+    loadingOverlay?.let { return it }
     val loading = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER
@@ -145,7 +193,13 @@ internal class ReaderView(
       val label = TextView(context).apply {
         text = displayName
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        setTextColor(if (darkMode) 0xFFD8CFC2.toInt() else 0xFF4B5563.toInt())
+        setTextColor(
+          when (readingMode) {
+            ReadingMode.DARK -> 0xFFD8CFC2.toInt()
+            ReadingMode.PAPER -> 0xFF5A5248.toInt()
+            ReadingMode.WHITE -> 0xFF4B5563.toInt()
+          },
+        )
         maxLines = 2
         gravity = Gravity.CENTER
       }
@@ -160,21 +214,13 @@ internal class ReaderView(
       )
     }
     loadingOverlay = loading
-    addView(loading, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    addView(loading, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    return loading
+  }
 
-    // Minimal auto-fading HUD pill (ZERO buttons)
-    hudPill = PageHudPillView(context).apply {
-      applyReadingMode(readingMode)
-    }
-    addView(
-      hudPill,
-      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-        bottomMargin = context.dp(16f)
-      },
-    )
-
-    // On-demand Jump-to-Page overlay (only shown when user taps page pill on multi-page PDFs)
-    jumpOverlay = JumpToPageOverlayView(
+  private fun ensureJumpOverlay(): JumpToPageOverlayView {
+    jumpOverlay?.let { return it }
+    val overlay = JumpToPageOverlayView(
       context = context,
       onDismiss = {
         setContentBlur(false)
@@ -214,7 +260,6 @@ internal class ReaderView(
         webView?.clearFindMatches()
       },
       onFindActiveChanged = { active ->
-        // Un-blur live document while user actively searches so highlighted matches are crystal-clear!
         setContentBlur(!active)
       },
       onAdjustTextZoom = { delta ->
@@ -228,63 +273,23 @@ internal class ReaderView(
         }
       },
     )
-    addView(jumpOverlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-
-    // Top-right flagship Liquid Glass 3-mode switcher (White | Paper | Dark), floating cleanly above Jump sheet.
-    modeSwitcherPill = ReadingModePillView(
-      context = context,
-      initialMode = readingMode,
-      onModeSelected = { nextMode ->
-        applyReadingMode(nextMode)
-        onSystemBarDarkChanged(nextMode == ReadingMode.DARK)
-        schedulePersistIfChanged()
-        if (jumpOverlay.visibility != VISIBLE) {
-          showThemeToggle(autoHideMs = 5000L)
-        }
-      },
-    ).apply {
-      alpha = 0f
-      visibility = GONE
-    }
-    addView(
-      modeSwitcherPill,
-      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
-        topMargin = context.dp(14f)
-        marginEnd = context.dp(14f)
-      },
-    )
-
-    startParallelOpen()
+    overlay.setImeBottomInset(maxOf(bottomInsetPx, imeBottomPx))
+    // Insert directly beneath modeSwitcherPill so the top mode switcher stays interactive above the sheet.
+    val switcherIdx = indexOfChild(modeSwitcherPill).coerceAtLeast(0)
+    addView(overlay, switcherIdx, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    jumpOverlay = overlay
+    return overlay
   }
 
-  fun isJumpOverlayVisible(): Boolean = jumpOverlay.visibility == VISIBLE
+  fun isJumpOverlayVisible(): Boolean = jumpOverlay?.visibility == VISIBLE
 
   fun dismissJumpOverlay(): Boolean {
-    if (jumpOverlay.visibility == VISIBLE) {
-      jumpOverlay.dismissOverlay()
+    val overlay = jumpOverlay
+    if (overlay != null && overlay.visibility == VISIBLE) {
+      overlay.dismissOverlay()
       return true
     }
     return false
-  }
-
-  fun canHandleVolumeKeys(): Boolean =
-    isPdf && !hasError && totalPages > 1 && jumpOverlay.visibility != VISIBLE && pdfCanvasView != null
-
-  /** Turns PDF pages cleanly via hardware Volume Up/Down keys when reading (sheet closed). */
-  fun handleVolumeKey(keyCode: Int): Boolean {
-    if (!canHandleVolumeKeys()) return false
-    val canvas = pdfCanvasView ?: return false
-    return when (keyCode) {
-      KeyEvent.KEYCODE_VOLUME_DOWN -> {
-        canvas.stepPage(1)
-        true
-      }
-      KeyEvent.KEYCODE_VOLUME_UP -> {
-        canvas.stepPage(-1)
-        true
-      }
-      else -> false
-    }
   }
 
   fun setSystemInsets(topPx: Int, bottomPx: Int, imePx: Int) {
@@ -308,7 +313,7 @@ internal class ReaderView(
       toggleLp.topMargin = targetToggleTop
       modeSwitcherPill.layoutParams = toggleLp
     }
-    jumpOverlay.setImeBottomInset(maxOf(bottomPx, imePx))
+    jumpOverlay?.setImeBottomInset(maxOf(bottomPx, imePx))
   }
 
   private fun syncHudPillLayoutParams() {
@@ -345,9 +350,7 @@ internal class ReaderView(
     hudPill.applyReadingMode(mode)
     syncHudPillLayoutParams()
     modeSwitcherPill.setMode(mode, animateThumb = true)
-    if (jumpOverlay.visibility == VISIBLE) {
-      jumpOverlay.applyReadingMode(mode)
-    }
+    jumpOverlay?.let { if (it.visibility == VISIBLE) it.applyReadingMode(mode) }
     pdfCanvasView?.setReadingMode(mode)
 
     // Re-wrap HTML in <1ms on a background thread without re-parsing XML/ZIP!
@@ -388,12 +391,17 @@ internal class ReaderView(
     pdfController?.trimMemory()
   }
 
+  fun onMemoryTrim() {
+    pdfController?.trimMemory()
+  }
+
   fun release() {
     if (!released.compareAndSet(false, true)) return
     keepScreenOn = false
     cancelled.set(true)
     for (f in activeFutures) f.cancel(true)
     activeFutures.clear()
+    mainHandler.removeCallbacks(showLoadingRunnable)
     mainHandler.removeCallbacks(hideHudRunnable)
     mainHandler.removeCallbacks(hideThemeToggleRunnable)
     flushPendingSave()
@@ -559,10 +567,8 @@ internal class ReaderView(
     )
     canvasView.setSystemInsets(topInsetPx, bottomInsetPx)
     canvasView.setBookmarkedPages(bookmarks.toSet())
-    canvasView.alpha = 0f
     pdfCanvasView = canvasView
     addView(canvasView, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-    canvasView.animate().alpha(1f).setDuration(95L).setInterpolator(SnappyOutInterpolator).start()
 
     updatePdfHud()
     pulseHud(force = true)
@@ -588,28 +594,33 @@ internal class ReaderView(
     singlePageMode = restoredSingle
     stateLoaded = true
 
-    val wv = ReaderWebView(
-      context = context,
-      onScrollChangedCallback = { nextY, progress ->
-        val moved = nextY != scrollY
-        scrollY = nextY
-        htmlProgress = progress
-        hudPill.updateProgress(progress, singlePageMode = singlePageMode && compiled.isSlideDeck, onClickPill = { onHudPillClicked() })
-        if (moved) {
-          pulseHud(force = false)
-          schedulePersistIfChanged()
-        }
-      },
-      onSingleTapCallback = { toggleHudOnTap() },
-      onDoubleTapCallback = if (compiled.isSlideDeck) {
-        {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-          toggleHtmlSlideSinglePageMode()
-        }
-      } else {
-        null
-      },
-    )
+    val wv = runCatching {
+      ReaderWebView(
+        context = context,
+        onScrollChangedCallback = { nextY, progress ->
+          val moved = nextY != scrollY
+          scrollY = nextY
+          htmlProgress = progress
+          hudPill.updateProgress(progress, singlePageMode = singlePageMode && compiled.isSlideDeck, onClickPill = { onHudPillClicked() })
+          if (moved) {
+            pulseHud(force = false)
+            schedulePersistIfChanged()
+          }
+        },
+        onSingleTapCallback = { toggleHudOnTap() },
+        onDoubleTapCallback = if (compiled.isSlideDeck) {
+          {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            toggleHtmlSlideSinglePageMode()
+          }
+        } else {
+          null
+        },
+      )
+    }.getOrElse {
+      showError("Android System WebView is unavailable or updating. Please retry in a moment.")
+      return
+    }
     webView = wv
     val lp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
       topMargin = topInsetPx
@@ -617,7 +628,7 @@ internal class ReaderView(
     }
     wv.alpha = 0f
     addView(wv, 0, lp)
-    wv.animate().alpha(1f).setDuration(110L).setInterpolator(SnappyOutInterpolator).start()
+    wv.animate().alpha(1f).setDuration(55L).setInterpolator(SnappyOutInterpolator).start()
 
     val htmlToLoad = if (readingMode == initialOpenMode && !singlePageMode) firstHtml else compiled.render(readingMode, singlePageMode)
     wv.loadDocumentHtml(htmlToLoad, readingMode, restoredScrollY, horizontalMode = singlePageMode && compiled.isSlideDeck)
@@ -678,19 +689,7 @@ internal class ReaderView(
 
   private fun shareCurrentDocument() {
     runCatching {
-      val mime = when (extension.lowercase()) {
-        "pdf" -> "application/pdf"
-        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        "xlsx", "xlsm" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        "doc" -> "application/msword"
-        "ppt" -> "application/vnd.ms-powerpoint"
-        "xls" -> "application/vnd.ms-excel"
-        "md", "markdown" -> "text/markdown"
-        "csv" -> "text/csv"
-        "rtf" -> "application/rtf"
-        else -> "text/plain"
-      }
+      val mime = OoxmlHelper.mimeTypeForExtension(extension)
       if (uri.scheme == "file") return
       val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = mime
@@ -712,8 +711,9 @@ internal class ReaderView(
     hudShown = false
     hudPill.setPillVisible(false)
     setContentBlur(true)
+    val overlay = ensureJumpOverlay()
     if (isPdf) {
-      jumpOverlay.showPdf(
+      overlay.showPdf(
         currentPageOneBased = currentPage + 1,
         total = totalPages.coerceAtLeast(1),
         readingMode = readingMode,
@@ -725,7 +725,7 @@ internal class ReaderView(
       )
     } else {
       val isDeck = compiledHtml?.isSlideDeck == true
-      jumpOverlay.showDocument(
+      overlay.showDocument(
         progressFraction = htmlProgress,
         readingMode = readingMode,
         isSlideDeck = isDeck,
@@ -801,7 +801,7 @@ internal class ReaderView(
       mainHandler.removeCallbacks(hideHudRunnable)
       hudShown = false
       hudPill.setPillVisible(false)
-      if (jumpOverlay.visibility != VISIBLE) {
+      if (jumpOverlay?.visibility != VISIBLE) {
         setThemeToggleVisible(false)
       }
     } else {
@@ -810,7 +810,7 @@ internal class ReaderView(
   }
 
   private fun pulseHud(force: Boolean) {
-    if (hasError || jumpOverlay.visibility == VISIBLE) return
+    if (hasError || jumpOverlay?.visibility == VISIBLE) return
     val now = System.currentTimeMillis()
     if (!hudShown || force || now - lastHudPulseMs >= 300L) {
       lastHudPulseMs = now
@@ -861,6 +861,7 @@ internal class ReaderView(
   }
 
   private fun removeLoadingOverlay() {
+    mainHandler.removeCallbacks(showLoadingRunnable)
     loadingOverlay?.let { removeView(it) }
     loadingOverlay = null
     loadingLabel = null
@@ -878,7 +879,7 @@ internal class ReaderView(
     hudPill.setPillVisible(false)
     setThemeToggleVisible(false)
     setContentBlur(false)
-    jumpOverlay.visibility = GONE
+    jumpOverlay?.visibility = GONE
     errorView?.let { removeView(it) }
 
     val primaryText = if (darkMode) 0xFFF3F4F6.toInt() else 0xFF111827.toInt()
@@ -960,8 +961,9 @@ internal class ReaderView(
     addView(container, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
   }
 
-  private companion object {
-    const val MAX_OOXML_FILE_BYTES = 128L * 1024L * 1024L
+  internal companion object {
+    private const val MAX_OOXML_FILE_BYTES = 128L * 1024L * 1024L
+    private val SAFE_EXT_REGEX = Regex("[^a-z0-9]")
     val ioExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
       Thread(r, "rh-reader-io").apply { isDaemon = true }
     }
@@ -973,7 +975,7 @@ internal class ReaderView(
       extension: String,
       cancelled: AtomicBoolean,
     ): CompiledHtml {
-      val safeExt = extension.lowercase().replace(Regex("[^a-z0-9]"), "").ifEmpty { "txt" }
+      val safeExt = extension.lowercase().replace(SAFE_EXT_REGEX, "").ifEmpty { "txt" }
       val title = displayName.substringBeforeLast('.')
 
       val isOoxmlZip = safeExt == "docx" || safeExt == "pptx" || safeExt == "xlsx" || safeExt == "xlsm"
@@ -1023,7 +1025,7 @@ internal class ReaderView(
         } ?: error("Permission expired or file is unavailable.")
         rawStream.use { input ->
           tempFile.outputStream().use { output ->
-            val buf = ByteArray(64 * 1024)
+            val buf = ByteArray(128 * 1024)
             var copiedBytes = 0L
             while (true) {
               if (cancelled.get()) throw InterruptedException("Cancelled")

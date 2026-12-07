@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Subtle duotone document body & folded corner -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.10"
+        android:pathData="M7,2.75 H14 L19,7.75 V19.25 A2,2 0 0,1 17,21.25 H7 A2,2 0 0,1 5,19.25 V4.75 A2,2 0 0,1 7,2.75 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.22"
+        android:pathData="M14,2.75 V6.25 A1.5,1.5 0 0,0 15.5,7.75 H19 Z" />
+    <!-- Document outline & dog-ear fold -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M7,2.75 H14 L19,7.75 V19.25 A2,2 0 0,1 17,21.25 H7 A2,2 0 0,1 5,19.25 V4.75 A2,2 0 0,1 7,2.75 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M14,2.75 V6.25 A1.5,1.5 0 0,0 15.5,7.75 H19" />
+    <!-- Crisp horizontal PDF ribbon accent bar -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9,13.5 H15 A1,1 0 0,1 16,14.5 V15.5 A1,1 0 0,1 15,16.5 H9 A1,1 0 0,1 8,15.5 V14.5 A1,1 0 0,1 9,13.5 Z" />
+</vector>

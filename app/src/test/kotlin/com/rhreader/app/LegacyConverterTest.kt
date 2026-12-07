@@ -242,4 +242,39 @@ class LegacyConverterTest {
     assertTrue(html.contains("<span class=\"cc\"># indented python comment with don&#39;t</span>"))
     assertTrue(html.contains("<span class=\"ck\">int</span>"))
   }
+
+  @Test
+  fun csvConverterCapsHugeFilesAndEmitsTruncationNote() {
+    val csvFile = tempFolder.newFile("huge.csv")
+    val sb = StringBuilder(64_000)
+    sb.append("ColA,ColB\n")
+    for (r in 1..3025) {
+      sb.append("row").append(r).append(',').append(r).append('\n')
+    }
+    csvFile.writeText(sb.toString())
+    val html = LegacyOfficeToHtml.convertToHtml(csvFile, "csv", darkMode = false)
+    assertTrue(html.contains("row1"))
+    assertTrue(html.contains("Showing up to 3000 rows"))
+    assertFalse(html.contains("row3020"))
+  }
+
+  @Test
+  fun malformedOle2WithDuplicateFatSectorsAndShortBuffersDoesNotOomOrCrash() {
+    assertTrue(LegacyOfficeToHtml.readOleStreams(ByteArray(12)).isEmpty())
+
+    // Craft a 1024-byte OLE2 buffer whose 109 DIFAT entries all point to sector 0 (duplicate FAT loop).
+    val buf = ByteArray(1024)
+    val bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
+    bb.putShort(30, 9) // 512-byte sectors
+    bb.putShort(32, 6) // 64-byte mini sectors
+    bb.putInt(48, 0)   // firstDir = sector 0
+    bb.putInt(60, -2)  // no miniFAT
+    bb.putInt(68, -2)  // no DIFAT chain
+    bb.putInt(72, 0)
+    for (i in 0 until 109) {
+      bb.putInt(76 + i * 4, 0) // duplicate sector 0 repeated 109 times
+    }
+    val streams = LegacyOfficeToHtml.readOleStreams(buf)
+    assertTrue(streams.isEmpty())
+  }
 }

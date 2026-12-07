@@ -12,7 +12,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.Gravity
-import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -20,6 +19,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import com.rhreader.app.converter.OoxmlHelper
 import com.rhreader.app.data.ReaderDatabase
 import com.rhreader.app.pdf.PdfThumbnailCache
 import com.rhreader.app.ui.QuickOpenView
@@ -27,7 +27,6 @@ import com.rhreader.app.ui.ReaderView
 import com.rhreader.app.ui.SpinnerView
 import com.rhreader.app.ui.dp
 import java.io.BufferedInputStream
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipInputStream
 
@@ -52,7 +51,6 @@ class MainActivity : Activity() {
   private var appDarkMode = false
   private var readerSystemBarsDark = false
   private var maxSavedFiles = 0
-  private var volumeKeysEnabled = true
   private var activeDoc: ActiveDocument? = null
   private var resolvingIncoming = false
   private var intentConsumed = false
@@ -71,14 +69,13 @@ class MainActivity : Activity() {
     }
 
   private val cacheCleanupRunnable = Runnable {
-    ioExecutor.execute { runCatching { cleanupStaleCacheFiles() } }
+    ReaderView.ioExecutor.execute { runCatching { cleanupStaleCacheFiles() } }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     maxSavedFiles = loadHistoryLimit()
-    volumeKeysEnabled = loadVolumeKeysEnabled()
-    appDarkMode = false
+    appDarkMode = loadAppDarkMode()
 
     if (savedInstanceState != null) {
       intentConsumed = savedInstanceState.getBoolean(STATE_INTENT_CONSUMED, false)
@@ -104,8 +101,7 @@ class MainActivity : Activity() {
     when {
       launchUri != null -> {
         intentConsumed = true
-        launchedFromExternalApp = true
-        launchResolveIncoming(launchUri)
+        launchResolveIncoming(launchUri, fromExternal = true)
       }
       restoredDoc != null -> {
         openDocumentView(restoredDoc)
@@ -135,7 +131,17 @@ class MainActivity : Activity() {
 
   override fun onStop() {
     super.onStop()
+    flushClosingReader()
     readerView?.onHostStop()
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    @Suppress("DEPRECATION")
+    if (level >= TRIM_MEMORY_UI_HIDDEN) {
+      PdfThumbnailCache.trimMemory()
+      readerView?.onMemoryTrim()
+    }
   }
 
   override fun onDestroy() {
@@ -171,8 +177,7 @@ class MainActivity : Activity() {
     val uri = extractUriFromIntent(intent)
     if (uri != null) {
       intentConsumed = true
-      launchedFromExternalApp = true
-      launchResolveIncoming(uri)
+      launchResolveIncoming(uri, fromExternal = true)
     } else if (intent.action == Intent.ACTION_MAIN) {
       launchedFromExternalApp = false
     }
@@ -184,27 +189,8 @@ class MainActivity : Activity() {
     super.onActivityResult(requestCode, resultCode, data)
     if (requestCode == REQ_PICK_DOCUMENT && resultCode == RESULT_OK) {
       val pickedUri = data?.data ?: return
-      launchResolveIncoming(pickedUri)
+      launchResolveIncoming(pickedUri, fromExternal = false)
     }
-  }
-
-  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    if (volumeKeysEnabled &&
-      (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)
-    ) {
-      val activeReader = readerView
-      if (activeReader != null && activeReader.canHandleVolumeKeys()) {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-          activeReader.handleVolumeKey(event.keyCode)
-          return true
-        }
-        if (event.action == KeyEvent.ACTION_UP) {
-          // Consume ACTION_UP too so Android never triggers a stray volume HUD or beep on release.
-          return true
-        }
-      }
-    }
-    return super.dispatchKeyEvent(event)
   }
 
   @Deprecated("Fallback for API 26-32; API 33+ uses OnBackInvokedDispatcher")
@@ -331,7 +317,7 @@ class MainActivity : Activity() {
   private fun showResolvingSpinner() {
     if (resolvingOverlay != null) return
     val overlay = FrameLayout(this).apply {
-      setBackgroundColor(0xFFECEDF0.toInt())
+      setBackgroundColor(if (appDarkMode) 0xFF151311.toInt() else 0xFFFAF7F4.toInt())
       val spinner = SpinnerView(this@MainActivity, strokeDp = 2.5f)
       addView(spinner, FrameLayout.LayoutParams(dp(28f), dp(28f), Gravity.CENTER))
     }
@@ -368,7 +354,6 @@ class MainActivity : Activity() {
         context = this,
         initialDarkMode = appDarkMode,
         initialHistoryLimit = maxSavedFiles,
-        initialVolumeKeysEnabled = volumeKeysEnabled,
         onPickDocument = {
           launchedFromExternalApp = false
           launchDocumentPicker()
@@ -415,12 +400,9 @@ class MainActivity : Activity() {
         onToggleTheme = {
           val nextDark = !appDarkMode
           appDarkMode = nextDark
+          saveAppDarkMode(nextDark)
           applySystemBarContrast(nextDark)
           quickOpenView?.applyTheme(nextDark)
-        },
-        onToggleVolumeKeys = { enabled ->
-          volumeKeysEnabled = enabled
-          saveVolumeKeysEnabled(enabled)
         },
         onNavStateChanged = { syncPredictiveBackRegistration() },
       ).also { v ->
@@ -443,6 +425,7 @@ class MainActivity : Activity() {
   }
 
   private fun openDocumentView(doc: ActiveDocument) {
+    if (activeDoc?.uriKey == doc.uriKey && readerView != null) return
     flushClosingReader()
     removeResolvingSpinner()
     readerView?.let {
@@ -480,11 +463,9 @@ class MainActivity : Activity() {
     )
     viewer.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
     viewer.alpha = 0f
-    viewer.scaleX = 0.97f
-    viewer.scaleY = 0.97f
     readerView = viewer
     rootContainer.addView(viewer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-    viewer.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160L).start()
+    viewer.animate().alpha(1f).setDuration(65L).start()
   }
 
   private fun flushClosingReader() {
@@ -539,19 +520,7 @@ class MainActivity : Activity() {
     runCatching {
       val parsed = Uri.parse(item.uriKey)
       if (parsed.scheme == "file") return
-      val mime = when (item.extension.lowercase()) {
-        "pdf" -> "application/pdf"
-        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        "xlsx", "xlsm" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        "doc" -> "application/msword"
-        "ppt" -> "application/vnd.ms-powerpoint"
-        "xls" -> "application/vnd.ms-excel"
-        "md", "markdown" -> "text/markdown"
-        "csv" -> "text/csv"
-        "rtf" -> "application/rtf"
-        else -> "text/plain"
-      }
+      val mime = OoxmlHelper.mimeTypeForExtension(item.extension)
       val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = mime
         putExtra(Intent.EXTRA_STREAM, parsed)
@@ -577,23 +546,23 @@ class MainActivity : Activity() {
     }
   }
 
-  private fun launchResolveIncoming(uri: Uri) {
+  private fun launchResolveIncoming(uri: Uri, fromExternal: Boolean = false) {
     val myGen = resolveGen.incrementAndGet()
     resolvingIncoming = true
     syncPredictiveBackRegistration()
     showResolvingSpinner()
 
-    ioExecutor.execute {
-      val resolved = runCatching {
-        tryPersistReadPermission(uri)
-        resolveDocument(uri)
-      }.getOrNull()
+    ReaderView.ioExecutor.execute {
+      val resolved = runCatching { resolveDocument(uri) }.getOrNull()
+      // Persist read grant asynchronously AFTER resolving so Binder IPC never stalls opening!
+      ReaderView.ioExecutor.execute { tryPersistReadPermission(uri) }
 
       mainHandler.post {
-        if (isDestroyed || resolveGen.get() != myGen) return@post
+        if (isDestroyed || isFinishing || resolveGen.get() != myGen) return@post
         resolvingIncoming = false
         removeResolvingSpinner()
         if (resolved != null) {
+          launchedFromExternalApp = fromExternal
           openDocumentView(resolved)
         } else if (activeDoc == null) {
           showHomeScreen()
@@ -611,12 +580,13 @@ class MainActivity : Activity() {
     getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putInt(PREF_MAX_SAVED_FILES, limit.coerceAtLeast(0)).apply()
   }
 
-  private fun loadVolumeKeysEnabled(): Boolean =
-    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(PREF_VOLUME_KEYS, true)
+  private fun loadAppDarkMode(): Boolean =
+    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(PREF_DARK_MODE, false)
 
-  private fun saveVolumeKeysEnabled(enabled: Boolean) {
-    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(PREF_VOLUME_KEYS, enabled).apply()
+  private fun saveAppDarkMode(dark: Boolean) {
+    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(PREF_DARK_MODE, dark).apply()
   }
+
 
   private fun extractUriFromIntent(incoming: Intent?): Uri? {
     if (incoming == null) return null
@@ -695,10 +665,17 @@ class MainActivity : Activity() {
     )
   }
 
-  /** Detects PDF, DOCX, PPTX, RTF, or legacy OLE2 DOC when URIs lack MIME/extension or are misnamed. */
+  /** Detects PDF, DOCX, PPTX, XLSX, RTF, or legacy OLE2 Office when URIs lack MIME/extension or are misnamed. */
   private fun sniffExtensionFromHeader(uri: Uri): String? =
     runCatching {
-      contentResolver.openInputStream(uri)?.use { raw ->
+      val input = if (uri.scheme == "file") {
+        val p = uri.path ?: return@runCatching null
+        val f = java.io.File(p)
+        if (f.exists() && f.canRead()) f.inputStream() else null
+      } else {
+        contentResolver.openInputStream(uri)
+      }
+      input?.use { raw ->
         val stream = BufferedInputStream(raw, 8192)
         stream.mark(16)
         val header = ByteArray(8)
@@ -722,16 +699,22 @@ class MainActivity : Activity() {
           header[2] == 0x03.toByte() && header[3] == 0x04.toByte()
         ) {
           stream.reset()
-          ZipInputStream(stream).use { zis ->
+          val ooxmlExt = ZipInputStream(stream).use { zis ->
             var inspected = 0
-            while (inspected < 128) {
+            var found: String? = null
+            while (inspected < 128 && found == null) {
               val name = zis.nextEntry?.name ?: break
               inspected++
-              if (name.startsWith("word/", ignoreCase = true)) return@use "docx"
-              if (name.startsWith("ppt/", ignoreCase = true)) return@use "pptx"
-              if (name.startsWith("xl/", ignoreCase = true)) return@use "xlsx"
+              found = when {
+                name.startsWith("word/", ignoreCase = true) -> "docx"
+                name.startsWith("ppt/", ignoreCase = true) -> "pptx"
+                name.startsWith("xl/", ignoreCase = true) -> "xlsx"
+                else -> null
+              }
             }
+            found
           }
+          if (ooxmlExt != null) return@use ooxmlExt
         }
         if (read >= 8 &&
           header[0] == 0xD0.toByte() && header[1] == 0xCF.toByte() &&
@@ -767,15 +750,11 @@ class MainActivity : Activity() {
     const val STATE_ACTIVE_NAME = "rh_active_name"
     const val PREFS_NAME = "rh_reader_prefs"
     const val PREF_MAX_SAVED_FILES = "max_saved_files"
-    const val PREF_VOLUME_KEYS = "volume_keys_turn_pages"
+    const val PREF_DARK_MODE = "app_dark_mode"
     const val STATE_ACTIVE_EXT = "rh_active_ext"
     const val STATE_INTENT_CONSUMED = "rh_intent_consumed"
     const val STATE_EXTERNAL_LAUNCH = "rh_external_launch"
     const val STATE_DARK_MODE = "rh_dark_mode"
-
-    val ioExecutor = Executors.newCachedThreadPool { r ->
-      Thread(r, "rh-main-io").apply { isDaemon = true }
-    }
 
     val KNOWN_EXTENSIONS =
       setOf("pdf", "docx", "pptx", "xlsx", "xlsm", "xls", "doc", "ppt", "md", "markdown", "txt", "log", "csv", "tsv", "rtf")

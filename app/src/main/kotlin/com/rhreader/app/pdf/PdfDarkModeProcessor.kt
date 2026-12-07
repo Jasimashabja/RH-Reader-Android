@@ -42,17 +42,23 @@ internal object PdfDarkModeProcessor {
 
     val rowBuf = IntArray(width)
 
-    // Pass 1: Single buffered coarse sample (~2,000-3,500 px) — zero repeat JNI getPixels calls.
-    val sampleStep = maxOf(1, minOf(width, height) / 32)
-    val estSamples = ((width + sampleStep - 1) / sampleStep) * ((height + sampleStep - 1) / sampleStep)
-    val samples = IntArray(estSamples.coerceAtLeast(1))
+    // Pass 1 (Fused): Independent X/Y sampling (~1,024 samples on ANY aspect ratio, zero repeat getPixels).
+    val stepX = maxOf(1, width / 32)
+    val stepY = maxOf(1, height / 32)
+    val mxLim = width / 16
+    val myLim = height / 16
+    val estSamples = ((width + stepX - 1) / stepX) * ((height + stepY - 1) / stepY)
+    val samples = IntArray(estSamples.coerceIn(1, 4096))
     val lumaHist = IntArray(256)
     var sampleCount = 0
     var satCount = 0
     var midCount = 0
+    var edgeTotal = 0
+    var edgeColored = 0
 
     var sy = 0
     while (sy < height) {
+      val yEdge = sy <= myLim || sy + myLim >= height
       bitmap.getPixels(rowBuf, 0, width, 0, sy, width, 1)
       var sx = 0
       while (sx < width) {
@@ -62,15 +68,18 @@ internal object PdfDarkModeProcessor {
         val g = (px ushr 8) and 0xFF
         val b = px and 0xFF
         val luma = (r * 77 + g * 150 + b * 29) ushr 8
-        val mx = maxOf(r, maxOf(g, b))
-        val mn = minOf(r, minOf(g, b))
+        val sat = maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b))
         lumaHist[luma]++
-        if (mx - mn >= 28) satCount++
+        if (sat >= 28) satCount++
         if (luma in 32..220) midCount++
+        if (yEdge || sx <= mxLim || sx + mxLim >= width) {
+          edgeTotal++
+          if (sat >= 18) edgeColored++
+        }
         sampleCount++
-        sx += sampleStep
+        sx += stepX
       }
-      sy += sampleStep
+      sy += stepY
     }
     if (sampleCount == 0) return
 
@@ -115,30 +124,6 @@ internal object PdfDarkModeProcessor {
     val paperFrac = paperCount.toFloat() / usableSamples.toFloat()
     val colorFrac = satCount.toFloat() / sampleCount.toFloat()
     val midFrac = midCount.toFloat() / sampleCount.toFloat()
-
-    // Check outer 6% margins for decorative colored frames (certificates, posters, covers).
-    var edgeTotal = 0
-    var edgeColored = 0
-    val mxLim = width / 16
-    val myLim = height / 16
-    var ey = 0
-    while (ey < height) {
-      val yEdge = ey <= myLim || ey + myLim >= height
-      bitmap.getPixels(rowBuf, 0, width, 0, ey, width, 1)
-      var ex = 0
-      while (ex < width) {
-        if (yEdge || ex <= mxLim || ex + mxLim >= width) {
-          val px = rowBuf[ex]
-          val r = (px ushr 16) and 0xFF
-          val g = (px ushr 8) and 0xFF
-          val b = px and 0xFF
-          edgeTotal++
-          if (maxOf(r, maxOf(g, b)) - minOf(r, minOf(g, b)) >= 18) edgeColored++
-        }
-        ex += sampleStep
-      }
-      ey += sampleStep
-    }
     val edgeColorFrac = if (edgeTotal > 0) edgeColored.toFloat() / edgeTotal.toFloat() else 0f
 
     // Full-bleed photo, colored certificate, poster, or cover -> preserve true colors (gentle 96% dim).
@@ -517,7 +502,8 @@ internal object PdfDarkModeProcessor {
       if (handled) return
     }
 
-    val sampleStep = maxOf(1, minOf(width, height) / 24)
+    val stepX = maxOf(1, width / 24)
+    val stepY = maxOf(1, height / 24)
     val rowBuf = IntArray(width)
     val lumaHist = IntArray(256)
     var samples = 0
@@ -532,9 +518,9 @@ internal object PdfDarkModeProcessor {
         val b = px and 0xFF
         lumaHist[(r * 77 + g * 150 + b * 29) ushr 8]++
         samples++
-        sx += sampleStep
+        sx += stepX
       }
-      sy += sampleStep
+      sy += stepY
     }
     if (samples == 0 || histogramPercentile(lumaHist, samples, 75) < 110) return
 

@@ -94,7 +94,7 @@ internal class PdfCanvasView(
   @Volatile private var singlePageMode = initialSinglePageMode
   @Volatile private var currentPage = initialPage.coerceIn(0, (controller.pageCount - 1).coerceAtLeast(0))
   private var zoom = initialZoom.coerceIn(1f, 4.5f)
-  private var renderScale = zoom
+  private var renderScale = tierScaleForZoom(zoom)
 
   private var topInsetPx = 0
   private var bottomInsetPx = 0
@@ -231,6 +231,7 @@ internal class PdfCanvasView(
   private val ambientShadowRect = RectF()
   private val pageClipPath = Path()
   private val pageRevealMs = HashMap<Int, Long>(16)
+  private val displayedPages = HashSet<Int>(16)
   private val spinnerRect = RectF()
   private val scrollbarRect = RectF()
 
@@ -238,10 +239,10 @@ internal class PdfCanvasView(
   @Volatile private var visibleEndPage = currentPage
 
   private val settleRenderRunnable = Runnable {
-    val clamped = zoom.coerceIn(1f, 4.5f)
-    if (renderScale != clamped) {
-      renderScale = clamped
-      triggerPrefetch()
+    if (isScaling) return@Runnable
+    val targetTier = tierScaleForZoom(zoom)
+    if (renderScale != targetTier) {
+      renderScale = targetTier
       invalidate()
     }
   }
@@ -252,6 +253,7 @@ internal class PdfCanvasView(
       object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
           isScaling = true
+          mainHandler.removeCallbacks(settleRenderRunnable)
           hadMultiTouch = true
           pannedAfterScale = false
           pagerDragX = 0f
@@ -356,6 +358,7 @@ internal class PdfCanvasView(
 
   init {
     pageRevealMs[currentPage] = 0L
+    displayedPages.add(currentPage)
     applyThemeColors()
     controller.onPageSizeRefined = { refinedIdx, _ ->
       if (width > 0 && height > 0) {
@@ -443,7 +446,6 @@ internal class PdfCanvasView(
       null
     }
     readingMode = mode
-    pageRevealMs.clear()
     applyThemeColors()
     if (prevPaper != isPaperMode && width > 0 && height > 0 && controller.pageCount > 0) {
       if (!singlePageMode) {
@@ -460,7 +462,7 @@ internal class PdfCanvasView(
       val end = if (singlePageMode) start else visibleEndPage.coerceIn(start, controller.pageCount - 1)
       for (i in start..end) {
         val reqW = renderWidthForPage(i, renderScale)
-        if (controller.getExactCachedPage(i, reqW, readingMode) == null) {
+        if (controller.getSufficientCachedPage(i, reqW, readingMode) == null) {
           controller.requestPage(
             pageIndex = i,
             requestedWidthPx = reqW,
@@ -492,6 +494,7 @@ internal class PdfCanvasView(
     panY = 0f
     currentPage = target
     if (!singlePageMode && width > 0 && height > 0) {
+      if (pageHeights[0] <= 0f) rebuildContinuousLayout()
       val topMargin = topInsetPx + baseTopPadPx
       scrollYPos = clampScrollY(pageTops[target] - topMargin)
       initialScrollPending = false
@@ -583,15 +586,25 @@ internal class PdfCanvasView(
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
     if (w <= 0 || h <= 0 || controller.pageCount == 0) return
+    val hadPreviousLayout = oldw > 0 && oldh > 0 && !initialScrollPending
+    val anchor = if (!singlePageMode && hadPreviousLayout) captureContinuousAnchor(oldh * 0.5f) else null
     isScrubbingFastBar = false
     cancelFlingAndAnimations()
-    panX = 0f
-    panY = 0f
     pagerDragX = 0f
     rebuildContinuousLayout()
+    if (w != oldw) {
+      panX = 0f
+      panY = 0f
+    } else {
+      clampPanInPlace()
+    }
     if (!singlePageMode) {
-      val topMargin = topInsetPx + baseTopPadPx
-      scrollYPos = clampScrollY(pageTops[currentPage] - topMargin)
+      if (anchor != null) {
+        scrollYPos = clampScrollY(anchorToScrollY(anchor.first, anchor.second, h * 0.5f))
+      } else {
+        val topMargin = topInsetPx + baseTopPadPx
+        scrollYPos = clampScrollY(pageTops[currentPage] - topMargin)
+      }
       initialScrollPending = false
     }
     triggerPrefetch()
@@ -756,7 +769,6 @@ internal class PdfCanvasView(
 
     if (zoomChanged) {
       onZoomChanged(zoom.coerceIn(1f, 4.5f))
-      if (zoom in 1f..4.5f) scheduleRenderScaleUpdate()
     }
     updateActiveContinuousPage()
     invalidate()
@@ -765,7 +777,7 @@ internal class PdfCanvasView(
   private fun startSmoothZoomTo(targetZoom: Float, durationMs: Long = 190L) {
     zoomAnimActive = true
     zoomAnimStartMs = SystemClock.uptimeMillis()
-    zoomAnimDurationMs = durationMs
+    zoomAnimDurationMs = durationMs.coerceAtLeast(1L)
     zoomAnimFromZoom = zoom
     zoomAnimTargetZoom = targetZoom.coerceIn(1f, 4.5f)
     zoomAnimFromPanX = panX
@@ -821,7 +833,7 @@ internal class PdfCanvasView(
       if (t >= 1f) {
         zoomAnimActive = false
         zoom = zoomAnimTargetZoom
-        renderScale = zoomAnimTargetZoom
+        renderScale = tierScaleForZoom(zoomAnimTargetZoom)
         panX = zoomAnimTargetPanX
         panY = zoomAnimTargetPanY
         if (!singlePageMode) {
@@ -842,7 +854,7 @@ internal class PdfCanvasView(
 
   private fun scheduleRenderScaleUpdate() {
     mainHandler.removeCallbacks(settleRenderRunnable)
-    mainHandler.postDelayed(settleRenderRunnable, 110L)
+    mainHandler.postDelayed(settleRenderRunnable, 85L)
   }
 
   private fun cancelFlingAndAnimations() {
@@ -868,18 +880,27 @@ internal class PdfCanvasView(
     lastScrollActivityMs = SystemClock.uptimeMillis()
   }
 
+  private fun tierScaleForZoom(z: Float): Float =
+    if (z > ZOOM_HI_RES_THRESHOLD) 2.0f else 1.0f
+
+  /**
+   * 2-tier resolution strategy:
+   * - Base Tier (zoom <= 1.45x): 1.25x in Paper Mode (compensates for auto-crop on Render #1 with
+   *   zero post-crop re-render!) or 1.12x in White/Dark Mode.
+   * - Zoom Tier (zoom > 1.45x): single Hi-Res 2048px tier covering 1.45x..4.5x.
+   */
   private fun renderWidthForPage(pageIndex: Int, scale: Float = renderScale): Int {
     if (width <= 0 || height <= 0) return 1024
     val rawAspect = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
-    val cropScale = if (isPaperMode) (1f / controller.getPageCrop(pageIndex).widthFrac).coerceIn(1f, 1.55f) else 1f
     val availH = (height - topInsetPx - bottomInsetPx - (baseTopPadPx * 2f).roundToInt()).coerceAtLeast(180)
-    return PdfDocumentController.fittedWidthPx(
+    return PdfDocumentController.tierWidthPx(
       viewportWidthPx = width,
       viewportHeightPx = availH,
       aspectRatio = rawAspect,
       singlePageMode = singlePageMode,
       horizontalInsetPx = (activeSideInsetPx() * 2f).roundToInt(),
-      scale = (scale * cropScale).coerceIn(1f, 4.5f),
+      scale = scale,
+      isPaperMode = isPaperMode,
     )
   }
 
@@ -887,7 +908,7 @@ internal class PdfCanvasView(
     if (width <= 0 || height <= 0 || controller.pageCount <= 1) return
     controller.prefetchAround(
       centerPage = currentPage,
-      widthProvider = { idx -> renderWidthForPage(idx, renderScale) },
+      widthProvider = { idx -> renderWidthForPage(idx, 1f) },
       singlePageMode = singlePageMode,
       mode = readingMode,
       onReady = { idx ->
@@ -1121,7 +1142,7 @@ internal class PdfCanvasView(
           canvas.drawText(numStr, cx, textY, paperFooterNumPaint)
         }
 
-        if (controller.getExactCachedPage(i, reqW, readingMode) == null && !controller.isPageFailed(i, reqW, readingMode)) {
+        if (controller.getSufficientCachedPage(i, reqW, readingMode) == null && !controller.isPageFailed(i, reqW, readingMode)) {
           controller.requestPage(
             pageIndex = i,
             requestedWidthPx = reqW,
@@ -1142,7 +1163,7 @@ internal class PdfCanvasView(
       val grainScale = zoom.coerceIn(1f, 2.5f)
       val offX = if (singlePageMode) (panX + pagerDragX) else panX
       val offY = if (singlePageMode) (panY + modeGlideY) else (-scrollYPos + modeGlideY)
-      val tileSpan = 128f * grainScale
+      val tileSpan = 256f * grainScale
       val modX = ((offX % tileSpan) + tileSpan) % tileSpan
       val modY = ((offY % tileSpan) + tileSpan) % tileSpan
       val gSave = canvas.save()
@@ -1205,12 +1226,21 @@ internal class PdfCanvasView(
   }
 
   private fun computeRevealAlpha(pageIndex: Int, isTargetMode: Boolean): Int {
-    if (!isTargetMode) return 255
+    if (!isTargetMode) {
+      if (displayedPages.size >= 64) displayedPages.clear()
+      displayedPages.add(pageIndex)
+      return 255
+    }
+    if (pageIndex in displayedPages && pageIndex !in pageRevealMs) {
+      return 255
+    }
     val now = SystemClock.uptimeMillis()
     val start = pageRevealMs[pageIndex]
     if (start == null) {
       if (pageRevealMs.size >= 48) pageRevealMs.clear()
       pageRevealMs[pageIndex] = now
+      if (displayedPages.size >= 64) displayedPages.clear()
+      displayedPages.add(pageIndex)
       return 210
     }
     val elapsed = now - start
@@ -1378,7 +1408,7 @@ internal class PdfCanvasView(
       }
     }
 
-    if (controller.getExactCachedPage(pageIndex, reqW, readingMode) == null && !controller.isPageFailed(pageIndex, reqW, readingMode)) {
+    if (controller.getSufficientCachedPage(pageIndex, reqW, readingMode) == null && !controller.isPageFailed(pageIndex, reqW, readingMode)) {
       controller.requestPage(
         pageIndex = pageIndex,
         requestedWidthPx = reqW,
@@ -1634,12 +1664,15 @@ internal class PdfCanvasView(
       }
 
       MotionEvent.ACTION_UP -> {
+        isScaling = false
         handleRelease()
         recycleVelocityTracker()
         activePointerId = MotionEvent.INVALID_POINTER_ID
       }
 
       MotionEvent.ACTION_CANCEL -> {
+        isScaling = false
+        mainHandler.removeCallbacks(settleRenderRunnable)
         releaseAllEdges()
         if (zoom < 1f) {
           startSmoothZoomTo(1f, durationMs = 175L)
@@ -1828,9 +1861,11 @@ internal class PdfCanvasView(
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
     isScrubbingFastBar = false
+    isScaling = false
     controller.onPageSizeRefined = null
     controller.onPageCropRefined = null
     pageRevealMs.clear()
+    displayedPages.clear()
     mainHandler.removeCallbacks(settleRenderRunnable)
     cancelFlingAndAnimations()
     recycleVelocityTracker()
@@ -1838,15 +1873,20 @@ internal class PdfCanvasView(
 
   private companion object {
     const val MIN_RUBBER_ZOOM = 0.88f
+    const val ZOOM_HI_RES_THRESHOLD = 1.45f
     const val MAX_RUBBER_ZOOM = 4.95f
     const val SCROLLER_NONE = 0
     const val SCROLLER_CONTINUOUS = 1
     const val SCROLLER_SINGLE_PAN = 2
     const val SCROLLER_PAGER_SNAP = 3
 
-    // Process-wide shared 64 KB seamless 128x128 cold-press cotton-rag fiber grain (neutral stone, zero yellow specks).
+    // Process-wide lazily-allocated seamless 256x256 3-layer matte cotton-rag paper texture:
+    // Layer 1: Soft organic pulp density clouding (32px seamless bilinear field)
+    // Layer 2: Fine velvety matte mineral tooth (eliminates glossy OLED look)
+    // Layer 3: Subtle wispy cotton-rag paper filaments (420 organic threads, zero yellow specks)
     val paperGrainPaint: Paint by lazy {
-      val sz = 128
+      val sz = 256
+      val mask = 255
       val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
       val raw = IntArray(sz * sz)
       var s = 0x7A4D19E5
@@ -1854,34 +1894,88 @@ internal class PdfCanvasView(
         s = s * 1664525 + 1013904223
         raw[i] = (s ushr 24) and 0xFF
       }
-      val px = IntArray(sz * sz)
+
+      // Coarse 8x8 seamless pulp-density lattice (each cell spans 32px)
+      val coarse = IntArray(64)
+      for (i in coarse.indices) {
+        s = s * 1664525 + 1013904223
+        coarse[i] = ((s ushr 24) and 0xFF) - 128
+      }
+
+      // Signed matte height field (-128..+127)
+      val field = IntArray(sz * sz)
       for (y in 0 until sz) {
-        val yPrev = ((y - 1) and 127) * sz
+        val yPrev = ((y - 1) and mask) * sz
         val yCur = y * sz
-        val yNext = ((y + 1) and 127) * sz
+        val yNext = ((y + 1) and mask) * sz
+        val cy0 = (y ushr 5) and 7
+        val cy1 = (cy0 + 1) and 7
+        val fy = y and 31
+        val iy = 32 - fy
+
         for (x in 0 until sz) {
-          val xPrev = (x - 1) and 127
-          val xNext = (x + 1) and 127
-          // Soft horizontal cotton filament smoothing + fine isotropic tooth
-          val xPrev2 = (x - 2) and 127
-          val xNext2 = (x + 2) and 127
+          val xPrev = (x - 1) and mask
+          val xNext = (x + 1) and mask
+          val xPrev2 = (x - 2) and mask
+          val xNext2 = (x + 2) and mask
+
+          // Bilinear seamless pulp clouding
+          val cx0 = (x ushr 5) and 7
+          val cx1 = (cx0 + 1) and 7
+          val fx = x and 31
+          val ix = 32 - fx
+          val c00 = coarse[(cy0 shl 3) or cx0]
+          val c10 = coarse[(cy0 shl 3) or cx1]
+          val c01 = coarse[(cy1 shl 3) or cx0]
+          val c11 = coarse[(cy1 shl 3) or cx1]
+          val pulpCloud = ((c00 * ix + c10 * fx) * iy + (c01 * ix + c11 * fx) * fy) shr 10
+
+          // Laid horizontal cotton weave + fine isotropic matte mineral tooth
           val fine = raw[yCur + x]
-          val longFiber = (raw[yCur + xPrev2] + raw[yCur + xPrev] * 2 + fine * 2 + raw[yCur + xNext] * 2 + raw[yCur + xNext2]) ushr 3
-          val vertFiber = (raw[yPrev + x] + fine * 2 + raw[yNext + x]) ushr 2
-          val blend = (longFiber * 5 + vertFiber * 3 + fine * 2) / 10
-          if (blend >= 133) {
-            // Subtle pale matte cotton filament catchlight
-            val a = ((blend - 133) / 13).coerceIn(1, 11)
-            px[yCur + x] = (a shl 24) or 0x00FCF9F4
-          } else if (blend <= 121) {
-            // Subtle neutral mineral cotton tooth (zero yellow cast!)
-            val a = ((121 - blend) / 13).coerceIn(1, 11)
-            px[yCur + x] = (a shl 24) or 0x0049433C
-          } else {
-            px[yCur + x] = 0
-          }
+          val laid = (raw[yCur + xPrev2] + raw[yCur + xPrev] * 2 + fine * 2 + raw[yCur + xNext] * 2 + raw[yCur + xNext2]) ushr 3
+          val vert = (raw[yPrev + x] + fine * 2 + raw[yNext + x]) ushr 2
+          val microTooth = ((laid * 4 + vert * 3 + fine * 3) / 10) - 128
+
+          field[yCur + x] = ((microTooth * 7 + pulpCloud * 3) / 10).coerceIn(-120, 120)
         }
       }
+
+      // Layer 3: Scatter 420 subtle seamless cotton-rag micro-filaments (3-9px long)
+      for (f in 0 until 420) {
+        s = s * 1664525 + 1013904223
+        var fx = (s ushr 24) and mask
+        var fy = (s ushr 16) and mask
+        val len = 3 + ((s ushr 12) and 7)
+        val dx = if (((s ushr 11) and 1) == 0) 1 else -1
+        val dyStep = ((s ushr 9) and 3) - 1 // -1, 0, 1, or 2
+        val bright = ((s ushr 8) and 1) == 0
+        val delta = if (bright) 28 else -26
+        for (step in 0 until len) {
+          val idx = (fy and mask) * sz + (fx and mask)
+          field[idx] = (field[idx] + delta).coerceIn(-128, 127)
+          fx += dx
+          if (step % 3 == 1 && dyStep != 2) fy += dyStep
+        }
+      }
+
+      val px = IntArray(sz * sz)
+      for (i in px.indices) {
+        val v = field[i]
+        px[i] = when {
+          v >= 6 -> {
+            // Soft pale matte cotton catchlight (#FDFBF5)
+            val a = (5 + (v - 6) / 4).coerceIn(5, 22)
+            (a shl 24) or 0x00FDFBF5
+          }
+          v <= -6 -> {
+            // Warm neutral mineral paper pore / cotton fiber shadow (#5B4F42)
+            val a = (5 + (-v - 6) / 4).coerceIn(5, 24)
+            (a shl 24) or 0x005B4F42
+          }
+          else -> 0
+        }
+      }
+
       bmp.setPixels(px, 0, sz, 0, 0, sz, sz)
       Paint(Paint.FILTER_BITMAP_FLAG).apply {
         shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)

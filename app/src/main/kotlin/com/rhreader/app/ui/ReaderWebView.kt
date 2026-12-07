@@ -300,8 +300,6 @@ internal class ReaderWebView(
     activeFindQuery = null
     activeFindCallback = null
     if (destroyed) return
-    activeFindQuery = null
-    activeFindCallback = null
     setFindListener(null)
     runCatching { clearMatches() }
   }
@@ -320,10 +318,13 @@ internal class ReaderWebView(
     if (destroyed) return
     destroyed = true
     loadGeneration++
+    activeFindQuery = null
+    activeFindCallback = null
     removeCallbacks(null)
     setFindListener(null)
     runCatching { clearMatches() }
     setOnScrollChangeListener(null)
+    webViewClient = WebViewClient()
     stopLoading()
     loadUrl("about:blank")
     removeAllViews()

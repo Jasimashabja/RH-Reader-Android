@@ -140,21 +140,22 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     orientation = VERTICAL
     gravity = Gravity.CENTER_HORIZONTAL
     setOnTouchListener { v, ev ->
+      if (!isShownState) return@setOnTouchListener false
       when (ev.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
           v.animate().cancel()
           if (currentMode == ReadingMode.PAPER) {
-            v.animate().alpha(0.76f).setDuration(80L).setInterpolator(SnappyOutInterpolator).start()
+            v.animate().alpha(0.76f).setDuration(80L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
           } else {
-            v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80L).setInterpolator(SnappyOutInterpolator).start()
+            v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
           }
         }
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
           v.animate().cancel()
           if (currentMode == ReadingMode.PAPER) {
-            v.animate().alpha(if (isShownState) 1f else 0f).setDuration(140L).setInterpolator(SnappyOutInterpolator).start()
+            v.animate().alpha(1f).setDuration(140L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
           } else {
-            v.animate().scaleX(1f).scaleY(1f).setDuration(140L).setInterpolator(SnappyOutInterpolator).start()
+            v.animate().scaleX(1f).scaleY(1f).setDuration(140L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
           }
         }
       }

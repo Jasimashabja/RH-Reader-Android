@@ -26,6 +26,7 @@ import kotlin.math.roundToInt
  *   equations (<m:oMath>/<m:t>), <p:style> theme fillRef/fontRef, and properly composed nested groups.
  */
 object PptxToHtml {
+    private const val MAX_GROUP_DEPTH = 24
     private const val EMU_PER_INCH = 914400.0
 
     private fun finiteDouble(raw: String?): Double? = raw?.toDoubleOrNull()?.takeIf { it.isFinite() }
@@ -579,7 +580,12 @@ object PptxToHtml {
         parentTransform: GroupTransform?,
         slideBg: String?,
         sb: StringBuilder,
+        nestingDepth: Int = 0,
     ) {
+        if (nestingDepth >= MAX_GROUP_DEPTH) {
+            skipElement(p)
+            return
+        }
         val gDepth = p.depth
         var composedTransform: GroupTransform? = parentTransform
         while (true) {
@@ -604,7 +610,7 @@ object PptxToHtml {
                 "sp" -> parseShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutInfo, presDefaultStyles, mediaCache, composedTransform, slideBg, sb)
                 "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, layoutInfo.placeholders, mediaCache, composedTransform, sb)
                 "graphicFrame" -> parseTableFrame(p, slideWIn, slideHIn, theme, layoutInfo.txStyles.other, presDefaultStyles, composedTransform, sb)
-                "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutInfo, presDefaultStyles, mediaCache, composedTransform, slideBg, sb)
+                "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutInfo, presDefaultStyles, mediaCache, composedTransform, slideBg, sb, nestingDepth + 1)
             }
         }
     }

@@ -15,6 +15,7 @@ import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -29,6 +30,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 internal val SnappyOutInterpolator: Interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
+
+internal val TypefaceSansBold: Typeface by lazy { Typeface.create("sans-serif", Typeface.BOLD) }
+internal val TypefaceMedium: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.NORMAL) }
+internal val TypefaceMediumBold: Typeface by lazy { Typeface.create("sans-serif-medium", Typeface.BOLD) }
 
 internal fun Context.dp(value: Float): Int =
   (value * resources.displayMetrics.density).roundToInt()

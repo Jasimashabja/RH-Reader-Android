@@ -195,6 +195,10 @@ internal class ReadingModePillView(
   }
 
   private fun positionThumb(animate: Boolean) {
+    if (!isAttachedToWindow || visibility != VISIBLE) {
+      isSlidingThumb = false
+      return
+    }
     val activeSeg = segments.firstOrNull { it.mode == currentMode } ?: return
     val targetW = activeSeg.container.width
     val targetH = activeSeg.container.height

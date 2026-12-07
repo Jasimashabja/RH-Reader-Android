@@ -189,4 +189,57 @@ class XlsxToHtmlTest {
     assertTrue(html.contains("background:#1E3A8A;color:#f8fafc;"))
     assertTrue(html.contains("rowspan=\"2\""))
   }
+
+  @Test
+  fun implicitRowIndicesDoNotOverwriteAfterEmptyRowsAndDarkFillGetsTcDarkClass() {
+    val xlsx = tempFolder.newFile("implicit_rows.xlsx")
+    writeZip(
+      xlsx,
+      mapOf(
+        "xl/workbook.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                    xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <sheets><sheet name="Implicit" sheetId="1" r:id="rId1"/></sheets>
+          </workbook>
+        """.trimIndent(),
+        "xl/_rels/workbook.xml.rels" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+          </Relationships>
+        """.trimIndent(),
+        "xl/styles.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <fonts count="1"><font/></fonts>
+            <fills count="2">
+              <fill><patternFill patternType="none"/></fill>
+              <fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/></patternFill></fill>
+            </fills>
+            <cellXfs count="2">
+              <xf numFmtId="0" fontId="0" fillId="0"/>
+              <xf numFmtId="0" fontId="0" fillId="1"/>
+            </cellXfs>
+          </styleSheet>
+        """.trimIndent(),
+        "xl/worksheets/sheet1.xml" to """
+          <?xml version="1.0" encoding="UTF-8"?>
+          <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+            <sheetData>
+              <row><c s="1" t="inlineStr"><is><t>RowOne</t></is></c></row>
+              <row/>
+              <row><c t="inlineStr"><is><t>RowThree</t></is></c></row>
+            </sheetData>
+          </worksheet>
+        """.trimIndent(),
+      ),
+    )
+
+    val html = XlsxToHtml.convertToHtml(xlsx, darkMode = false)
+    assertTrue(html.contains("RowOne"))
+    assertTrue(html.contains("RowThree"))
+    assertTrue(html.contains("class=\"tc-dark\""))
+  }
 }

@@ -353,6 +353,7 @@ object XlsxToHtml {
         var maxCol = -1
         var truncatedRows = false
         var truncatedCols = false
+        var nextRowIdx = 0
 
         var ev = parser.eventType
         while (ev != XmlPullParser.END_DOCUMENT) {
@@ -361,7 +362,8 @@ object XlsxToHtml {
                     "row" -> {
                         val rowDepth = parser.depth
                         val explicitRow = attrAnyNs(parser, "r")?.toIntOrNull()?.minus(1)?.takeIf { it >= 0 }
-                        val rowIdx = explicitRow ?: (if (maxRow < 0) 0 else maxRow + 1)
+                        val rowIdx = explicitRow ?: nextRowIdx
+                        nextRowIdx = rowIdx + 1
                         if (rowIdx >= MAX_ROWS_PER_SHEET) {
                             truncatedRows = true
                             skipElement(parser)
@@ -443,21 +445,28 @@ object XlsxToHtml {
                 if (coveredCells.contains(k)) continue
                 val merge = mergeOrigins[k]
                 val cell = rowCells?.get(c)
+                val xf = cell?.xf
+                val isDarkFill = xf?.fillHex != null && OoxmlHelper.isDarkHexColor(xf.fillHex)
                 out.append("<td")
-                if (cell?.isNumeric == true) out.append(" class=\"num\"")
+                val tdClass = when {
+                    cell?.isNumeric == true && isDarkFill -> "num tc-dark"
+                    cell?.isNumeric == true -> "num"
+                    isDarkFill -> "tc-dark"
+                    else -> ""
+                }
+                if (tdClass.isNotEmpty()) out.append(" class=\"").append(tdClass).append('"')
                 if (merge != null) {
                     val cs = merge.c1 - merge.c0 + 1
                     val rs = merge.r1 - merge.r0 + 1
                     if (cs > 1) out.append(" colspan=\"").append(cs).append('"')
                     if (rs > 1) out.append(" rowspan=\"").append(rs).append('"')
                 }
-                val xf = cell?.xf
                 if (xf != null && (xf.bold || xf.fillHex != null)) {
                     out.append(" style=\"")
                     if (xf.bold) out.append("font-weight:700;")
                     if (xf.fillHex != null) {
                         out.append("background:#").append(xf.fillHex).append(';')
-                        if (OoxmlHelper.isDarkHexColor(xf.fillHex)) out.append("color:#f8fafc;")
+                        if (isDarkFill) out.append("color:#f8fafc;")
                     }
                     out.append('"')
                 }

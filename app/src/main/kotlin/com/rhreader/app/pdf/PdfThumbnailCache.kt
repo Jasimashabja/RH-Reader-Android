@@ -14,7 +14,9 @@ import android.util.LruCache
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
 
@@ -30,15 +32,21 @@ internal object PdfThumbnailCache {
   private const val MAX_DISK_FILES = 64
 
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val loaderExecutor = Executors.newSingleThreadExecutor { r ->
+  private val loaderExecutor = ThreadPoolExecutor(
+    1,
+    1,
+    15L,
+    TimeUnit.SECONDS,
+    LinkedBlockingQueue(),
+  ) { r ->
     Thread(r, "rh-thumb-loader").apply {
       isDaemon = true
       priority = Thread.MIN_PRIORITY + 1
     }
-  }
+  }.apply { allowCoreThreadTimeOut(true) }
 
   private val cacheEpoch = AtomicInteger(0)
-  private val memCache = object : LruCache<String, Bitmap>(4 * 1024 * 1024) {
+  private val memCache = object : LruCache<String, Bitmap>(2560 * 1024) {
     override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
   }
   private val inFlight = ConcurrentHashMap<String, MutableList<(Bitmap?) -> Unit>>()
@@ -100,6 +108,10 @@ internal object PdfThumbnailCache {
     }
   }
 
+  fun trimMemory() {
+    memCache.evictAll()
+  }
+
   fun clearAllAsync(context: Context) {
     cacheEpoch.incrementAndGet()
     memCache.evictAll()
@@ -118,7 +130,8 @@ internal object PdfThumbnailCache {
     val diskFile = File(thumbDir, "${hashKey(uriKey)}.webp")
 
     if (diskFile.exists() && diskFile.length() in 128L..512_000L) {
-      val decoded = runCatching { BitmapFactory.decodeFile(diskFile.absolutePath) }.getOrNull()
+      val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
+      val decoded = runCatching { BitmapFactory.decodeFile(diskFile.absolutePath, opts) }.getOrNull()
       if (decoded != null) return decoded
       runCatching { diskFile.delete() }
     }

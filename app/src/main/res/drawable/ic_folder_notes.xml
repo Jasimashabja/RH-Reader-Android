@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Subtle duotone badge behind Markdown # symbol -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillAlpha="0.12"
+        android:pathData="M5,4 H11 A1.75,1.75 0 0,1 12.75,5.75 V10.25 A1.75,1.75 0 0,1 11,12 H5 A1.75,1.75 0 0,1 3.25,10.25 V5.75 A1.75,1.75 0 0,1 5,4 Z" />
+    <!-- Crisp `#` glyph + aligned heading and body lines -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M6.5,5.25 V10.75 M9.5,5.25 V10.75 M4.75,6.85 H11.25 M4.75,9.15 H11.25 M15,6.85 H19.75 M15,9.5 H18.25 M4.5,15.25 H19.75 M4.5,18.75 H15.25" />
+</vector>

@@ -13,7 +13,7 @@ import com.rhreader.app.ReadingMode
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.PriorityBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -129,10 +129,16 @@ class PdfDocumentController private constructor(
     }
   }
 
-  /** Pipelines Smart Dark Mode pixel processing across CPU cores while next page rasterizes. */
-  private val darkModeExecutor = Executors.newFixedThreadPool(2) { r ->
+  /** Pipelines Smart Dark & Paper Mode pixel processing; threads auto-retire after 15s idle. */
+  private val darkModeExecutor = ThreadPoolExecutor(
+    2,
+    2,
+    15L,
+    TimeUnit.SECONDS,
+    LinkedBlockingQueue(),
+  ) { r ->
     Thread(r, "rh-pdf-dark").apply { isDaemon = true }
-  }
+  }.apply { allowCoreThreadTimeOut(true) }
 
   private val cachedWidthsByPage = HashMap<PageIndexMode, MutableSet<Int>>()
   private val indexLock = Any()
@@ -201,10 +207,21 @@ class PdfDocumentController private constructor(
   fun isPageFailed(pageIndex: Int, requestedWidthPx: Int, mode: ReadingMode): Boolean =
     failedKeys.containsKey(PageCacheKey(pageIndex, bucketWidth(requestedWidthPx), mode))
 
-  fun getExactCachedPage(pageIndex: Int, preferredWidthPx: Int, mode: ReadingMode): Bitmap? {
+  /**
+   * Returns a cached bitmap for ([pageIndex], [mode]) whose resolution is >= [minWidthPx].
+   * Prevents useless re-renders when zooming out from a already-cached Hi-Res page!
+   */
+  fun getSufficientCachedPage(pageIndex: Int, minWidthPx: Int, mode: ReadingMode): Bitmap? {
     if (closed.get() || pageIndex !in 0 until pageCount) return null
-    val exactWidth = bucketWidth(preferredWidthPx)
-    return bitmapCache.get(PageCacheKey(pageIndex, exactWidth, mode))
+    val neededWidth = bucketWidth(minWidthPx)
+    bitmapCache.get(PageCacheKey(pageIndex, neededWidth, mode))?.let { return it }
+
+    val modeKey = PageIndexMode(pageIndex, mode)
+    val candidateWidth = synchronized(indexLock) {
+      cachedWidthsByPage[modeKey]?.filter { it >= neededWidth }?.minOrNull()
+    } ?: return null
+
+    return bitmapCache.get(PageCacheKey(pageIndex, candidateWidth, mode))
   }
 
   fun getBestCachedPage(pageIndex: Int, preferredWidthPx: Int, mode: ReadingMode): Bitmap? {
@@ -214,7 +231,9 @@ class PdfDocumentController private constructor(
 
     val modeKey = PageIndexMode(pageIndex, mode)
     val candidateWidth = synchronized(indexLock) {
-      cachedWidthsByPage[modeKey]?.minByOrNull { kotlin.math.abs(it - exactWidth) }
+      val widths = cachedWidthsByPage[modeKey] ?: return@synchronized null
+      // Prefer the smallest width >= exactWidth (sharp downscale), else the highest cached width.
+      widths.filter { it >= exactWidth }.minOrNull() ?: widths.maxOrNull()
     } ?: return null
 
     return bitmapCache.get(PageCacheKey(pageIndex, candidateWidth, mode))
@@ -235,7 +254,7 @@ class PdfDocumentController private constructor(
     if (closed.get() || pageIndex !in 0 until pageCount) return
     val targetWidth = bucketWidth(requestedWidthPx)
     val key = PageCacheKey(pageIndex, targetWidth, mode)
-    if (bitmapCache.get(key) != null) return
+    if (getSufficientCachedPage(pageIndex, targetWidth, mode) != null) return
 
     val candidate = InFlightRender(
       isStillRelevant = isStillRelevant,
@@ -266,7 +285,7 @@ class PdfDocumentController private constructor(
             inFlight.remove(key, entry)
             return@Runnable
           }
-          if (bitmapCache.get(key) != null) {
+          if (getSufficientCachedPage(pageIndex, targetWidth, mode) != null) {
             inFlight.remove(key, entry)
             mainHandler.post { if (!closed.get()) entry.onReady(pageIndex) }
             return@Runnable
@@ -303,8 +322,8 @@ class PdfDocumentController private constructor(
 
           failedKeys.remove(key)
 
-          // Detect horizontal outer paper margins once per page so Paper Mode auto-crops seamlessly.
-          val needsCropProbe = synchronized(sizeLock) { knownCrops[pageIndex] == null }
+          // Detect outer paper margins only in Paper Mode (zero wasted CPU during White/Dark opens).
+          val needsCropProbe = mode == ReadingMode.PAPER && synchronized(sizeLock) { knownCrops[pageIndex] == null }
           if (needsCropProbe) {
             val detected = runCatching { PdfDarkModeProcessor.detectContentCrop(rawBitmap) }.getOrNull()
             val crop = if (detected != null) PdfContentCrop(detected[0], detected[1], detected[2], detected[3]) else PdfContentCrop()
@@ -369,10 +388,21 @@ class PdfDocumentController private constructor(
     }
     bmp.setHasAlpha(false)
     bitmapCache.put(key, bmp)
+    if (closed.get()) {
+      // Remove from cache without calling recycle(): UI thread may hold a reference mid-onDraw().
+      bitmapCache.remove(key)
+      inFlight.remove(key, entry)
+      return
+    }
     if (bitmapCache.get(key) === bmp) {
       val modeKey = PageIndexMode(key.pageIndex, key.mode)
-      synchronized(indexLock) {
-        cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }.add(key.widthPx)
+      val obsoleteSmallerWidths = synchronized(indexLock) {
+        val widths = cachedWidthsByPage.getOrPut(modeKey) { HashSet(2) }
+        widths.add(key.widthPx)
+        widths.filter { it < key.widthPx }
+      }
+      for (oldW in obsoleteSmallerWidths) {
+        bitmapCache.remove(PageCacheKey(key.pageIndex, oldW, key.mode))
       }
     } else {
       // Bitmap exceeded cache budget and was immediately evicted; avoid infinite re-render loop.
@@ -389,7 +419,7 @@ class PdfDocumentController private constructor(
     aspect: Float,
     targetWidth: Int,
   ): Bitmap? {
-    val maxPixels = (cacheBytes.toLong() / 8L).coerceAtLeast(1_500_000L)
+    val maxPixels = (cacheBytes.toLong() / 16L).coerceIn(1_500_000L, 4_800_000L)
     return try {
       rasterizeRawBitmap(page, aspect, targetWidth, maxPixels)
     } catch (_: OutOfMemoryError) {
@@ -423,7 +453,7 @@ class PdfDocumentController private constructor(
         val idx = centerPage + delta
         if (idx in 0 until pageCount) {
           val reqW = widthProvider(idx)
-          if (getExactCachedPage(idx, reqW, mode) == null && !isPageFailed(idx, reqW, mode)) {
+          if (getSufficientCachedPage(idx, reqW, mode) == null && !isPageFailed(idx, reqW, mode)) {
             requestPage(
               pageIndex = idx,
               requestedWidthPx = reqW,
@@ -453,6 +483,7 @@ class PdfDocumentController private constructor(
   fun closeAsync() {
     if (!closed.compareAndSet(false, true)) return
     onPageSizeRefined = null
+    onPageCropRefined = null
     prefetchGen.incrementAndGet()
     pendingPrefetchRunnable?.let { mainHandler.removeCallbacks(it) }
     darkModeExecutor.shutdownNow()
@@ -479,18 +510,21 @@ class PdfDocumentController private constructor(
   }
 
   companion object {
-    private const val MAX_RENDER_WIDTH_PX = 2304 // Exact multiple of 128px bucket step
-    private const val MAX_RENDER_HEIGHT_PX = 3600
+    internal const val MAX_RENDER_WIDTH_PX = 2048 // Exact multiple of 128px bucket step
+    private const val MAX_RENDER_HEIGHT_PX = 3200
+    private const val MAX_TEMP_PDF_BYTES = 256L * 1024L * 1024L
 
     private fun computeCacheBytes(): Int =
-      minOf(Runtime.getRuntime().maxMemory() / 5L, 96L * 1024L * 1024L)
-        .coerceAtLeast(24L * 1024L * 1024L)
+      minOf(Runtime.getRuntime().maxMemory() / 7L, 48L * 1024L * 1024L)
+        .coerceAtLeast(18L * 1024L * 1024L)
         .toInt()
 
     internal fun bucketWidth(rawWidth: Int): Int {
       val clamped = rawWidth.coerceIn(240, MAX_RENDER_WIDTH_PX)
       return ((clamped + 127) / 128) * 128
     }
+
+    internal const val ZOOM_HI_RES_THRESHOLD = 1.45f
 
     internal fun fittedWidthPx(
       viewportWidthPx: Int,
@@ -507,6 +541,37 @@ class PdfDocumentController private constructor(
         contentW
       }
       return (base * scale).toInt().coerceAtLeast(240)
+    }
+
+    /**
+     * 2-tier resolution width shared by both Frame-1 pre-render and PdfCanvasView:
+     * - Base Tier (scale <= 1.45x): 1.25x in Paper Mode (sharp under auto-crop with zero re-render)
+     *   or 1.12x in White/Dark Mode.
+     * - Zoom Tier (scale > 1.45x): single Hi-Res 2048px tier covering 1.45x..4.5x.
+     */
+    internal fun tierWidthPx(
+      viewportWidthPx: Int,
+      viewportHeightPx: Int,
+      aspectRatio: Float,
+      singlePageMode: Boolean,
+      horizontalInsetPx: Int,
+      scale: Float,
+      isPaperMode: Boolean,
+    ): Int {
+      val baseFitted = fittedWidthPx(
+        viewportWidthPx = viewportWidthPx,
+        viewportHeightPx = viewportHeightPx,
+        aspectRatio = aspectRatio,
+        singlePageMode = singlePageMode,
+        horizontalInsetPx = horizontalInsetPx,
+        scale = 1f,
+      )
+      return if (scale > ZOOM_HI_RES_THRESHOLD) {
+        minOf(MAX_RENDER_WIDTH_PX, (baseFitted * 2.05f).toInt()).coerceAtLeast(1536)
+      } else {
+        val oversample = if (isPaperMode) 1.25f else 1.12f
+        minOf(MAX_RENDER_WIDTH_PX, (baseFitted * oversample).toInt()).coerceAtLeast(240)
+      }
     }
 
     private fun rasterizeRawBitmap(
@@ -580,18 +645,29 @@ class PdfDocumentController private constructor(
         if (renderer == null) {
           val copied = File.createTempFile("rh_pdf_", ".pdf", context.cacheDir)
           tempFile = copied
-          context.contentResolver.openInputStream(uri)?.use { input ->
+          val rawStream = try {
+            context.contentResolver.openInputStream(uri)
+          } catch (se: SecurityException) {
+            throw IllegalStateException("Permission expired. Please re-open this file from Open Document.", se)
+          } ?: error("Permission expired or file is unavailable.")
+          var totalCopied = 0L
+          rawStream.use { input ->
             copied.outputStream().use { output ->
-              val buf = ByteArray(64 * 1024)
+              val buf = ByteArray(128 * 1024)
               while (true) {
                 if (cancelled.get()) throw InterruptedException("Cancelled")
                 val read = input.read(buf)
                 if (read < 0) break
                 if (read == 0) continue
+                totalCopied += read
+                if (totalCopied > MAX_TEMP_PDF_BYTES) {
+                  error("This PDF exceeds the 256 MB stream cache limit.")
+                }
                 output.write(buf, 0, read)
               }
             }
-          } ?: error("Cannot read PDF stream")
+          }
+          if (totalCopied <= 0L) error("This PDF file is empty or unreadable.")
           if (cancelled.get()) throw InterruptedException("Cancelled")
           pfd = ParcelFileDescriptor.open(copied, ParcelFileDescriptor.MODE_READ_ONLY)
           try {
@@ -639,21 +715,24 @@ class PdfDocumentController private constructor(
         if (count > 0) {
           handle.renderer.openPage(probeIdx).use { page ->
             defaultSize = PdfPageSize(page.width.coerceAtLeast(1), page.height.coerceAtLeast(1))
-            val targetW = fittedWidthPx(
+            val targetW = tierWidthPx(
               viewportWidthPx = viewportWidthPx,
               viewportHeightPx = viewportHeightPx,
               aspectRatio = defaultSize.aspectRatio,
               singlePageMode = singlePageMode,
               horizontalInsetPx = horizontalInsetPx,
               scale = zoom,
+              isPaperMode = (readingMode == ReadingMode.PAPER),
             )
             bucketW = bucketWidth(targetW)
             firstBitmap = runCatching {
-              val preMaxPixels = (computeCacheBytes().toLong() / 8L).coerceAtLeast(1_500_000L)
+              val preMaxPixels = (computeCacheBytes().toLong() / 16L).coerceIn(1_500_000L, 4_800_000L)
               val bmp = rasterizeRawBitmap(page, defaultSize.aspectRatio, bucketW, preMaxPixels)
-              firstCrop = PdfDarkModeProcessor.detectContentCrop(bmp)
-                ?.let { PdfContentCrop(it[0], it[1], it[2], it[3]) }
-                ?: PdfContentCrop()
+              if (readingMode == ReadingMode.PAPER) {
+                firstCrop = PdfDarkModeProcessor.detectContentCrop(bmp)
+                  ?.let { PdfContentCrop(it[0], it[1], it[2], it[3]) }
+                  ?: PdfContentCrop()
+              }
               when (readingMode) {
                 ReadingMode.DARK -> PdfDarkModeProcessor.applyInPlace(bmp)
                 ReadingMode.PAPER -> PdfDarkModeProcessor.applyPaperModeInPlace(bmp)
