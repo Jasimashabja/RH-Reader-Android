@@ -70,4 +70,13 @@ class FolderCategoryTest {
       }
     }
   }
+
+  @Test
+  fun fromExtensionStripsLeadingDotAndIncludesOtherInAllCategories() {
+    assertEquals(FolderCategory.PDF, FolderCategory.fromExtension(".pdf"))
+    assertEquals(FolderCategory.WORD, FolderCategory.fromExtension(".DOCX"))
+    assertEquals(FolderCategory.OTHER, FolderCategory.fromExtension(".epub"))
+    assertEquals(6, FolderCategory.allCategories.size)
+    assertEquals(FolderCategory.OTHER, FolderCategory.allCategories.last())
+  }
 }

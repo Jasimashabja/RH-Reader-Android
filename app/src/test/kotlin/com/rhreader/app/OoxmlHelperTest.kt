@@ -97,4 +97,28 @@ class OoxmlHelperTest {
     assertEquals(true, result[0].pinned)
     assertEquals("Syllabus.pdf", result[1].displayName)
   }
+
+  @Test
+  fun slideDeckProgressAndPaginatedClassificationAreAccurate() {
+    assertTrue(QuickOpenView.isSlideDeckExtension("pptx"))
+    assertTrue(QuickOpenView.isSlideDeckExtension(".PPT"))
+    assertFalse(QuickOpenView.isSlideDeckExtension("pdf"))
+    assertTrue(QuickOpenView.isPaginatedExtension("pdf"))
+    assertTrue(QuickOpenView.isPaginatedExtension("pptx"))
+    assertFalse(QuickOpenView.isPaginatedExtension("docx"))
+
+    val deck = SavedDocumentState(
+      uriKey = "content://slides/1",
+      displayName = "Lecture.pptx",
+      extension = "pptx",
+      pageIndex = 3,
+      totalPages = 10,
+      scrollY = 0,
+      zoom = 1f,
+      darkMode = false,
+      singlePageMode = true,
+      lastOpenedMs = 5000L,
+    )
+    assertEquals(0.4f, QuickOpenView.computeProgressFraction(deck), 0.001f)
+  }
 }

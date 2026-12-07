@@ -9,7 +9,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.View
 import kotlin.math.roundToInt
@@ -63,7 +62,7 @@ internal class DocThumbView(
     color = 0xFFFFFFFF.toInt()
     textAlign = Paint.Align.CENTER
     textSize = context.dpF(7.8f)
-    typeface = Typeface.create("sans-serif", Typeface.BOLD)
+    typeface = TypefaceSansBold
     letterSpacing = 0.04f
   }
 
@@ -90,7 +89,7 @@ internal class DocThumbView(
       "docx", "doc", "rtf" -> 0xFF1F4E8C.toInt()
       "xlsx", "xlsm", "xls", "csv", "tsv" -> 0xFF1E6648.toInt()
       "pptx", "ppt" -> 0xFFA64B1B.toInt()
-      else -> 0xFF563B7E.toInt()
+      else -> 0xFF363C52.toInt()
     }
 
     if (heroStyle) {

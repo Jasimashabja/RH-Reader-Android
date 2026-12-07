@@ -282,10 +282,59 @@ class PptxAndPptTest {
       zos.closeEntry()
     }
 
-    val html = PptxToHtml.convertToHtml(pptx, darkMode = false)
+    val compiled = PptxToHtml.compile(pptx)
+    assertEquals(1, compiled.mediaAssets.size)
+    val webViewHtml = compiled.renderForWebView(ReadingMode.WHITE)
+    assertTrue(webViewHtml.contains("https://rh.local/m/0"))
+    assertFalse(webViewHtml.contains("data:image/png;base64,"))
+    val html = compiled.render(darkMode = false)
     assertTrue(html.contains("data:image/png;base64,"))
     assertTrue(html.contains("colspan=\"2\""))
     assertTrue(html.contains("MergedHeader"))
     assertFalse(html.contains("SKIP_ME"))
+  }
+
+  @Test
+  fun pptxSinglePageDeckModeOmitsScrollSnapStopAndHeavySvgFilters() {
+    val file = tempFolder.newFile("fast_deck.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, body: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(body.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "[Content_Types].xml",
+        """<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/></Types>""",
+      )
+      put(
+        "_rels/.rels",
+        """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>""",
+      )
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldSz cx="12192000" cy="6858000"/><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="4572000" cy="914400"/></a:xfrm></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>Hello Slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>""",
+      )
+    }
+
+    val compiled = PptxToHtml.compile(file)
+    assertTrue(compiled.isSlideDeck)
+    assertEquals(1, compiled.slides.size)
+    val singleHtml = compiled.renderSingleSlideForWebView(0, ReadingMode.PAPER)
+    assertTrue(singleHtml.contains("Hello Slide"))
+    assertTrue(singleHtml.contains("touch-action: manipulation"))
+    assertFalse(singleHtml.contains("scroll-snap-stop: always"))
+    assertFalse(singleHtml.contains("scroll-snap-type"))
+    assertFalse(singleHtml.contains("feTurbulence"))
+    val contHtml = compiled.renderForWebView(ReadingMode.WHITE, singlePageMode = false)
+    assertTrue(contHtml.contains("content-visibility: auto"))
   }
 }

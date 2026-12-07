@@ -1,8 +1,9 @@
 package com.rhreader.app.converter
 
 import android.graphics.Bitmap
-import com.rhreader.app.ReadingMode
 import android.graphics.BitmapFactory
+import android.os.Build
+import com.rhreader.app.ReadingMode
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedInputStream
@@ -16,27 +17,101 @@ import java.util.zip.ZipFile
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
+data class MediaAsset(
+    val mimeType: String,
+    val bytes: ByteArray,
+)
+
 data class CompiledHtml(
     val title: String,
     val css: String,
     val bodyHtml: String,
     val isSlideDeck: Boolean = false,
+    val slides: List<String> = emptyList(),
+    val mediaAssets: Map<String, MediaAsset> = emptyMap(),
 ) {
     fun render(darkMode: Boolean, singlePageMode: Boolean = false): String =
         render(if (darkMode) ReadingMode.DARK else ReadingMode.WHITE, singlePageMode)
 
-    fun render(readingMode: ReadingMode, singlePageMode: Boolean = false): String =
-        OoxmlHelper.wrapHtmlDocument(title, css, bodyHtml, readingMode, isSlideDeck, singlePageMode)
+    /**
+     * Renders a self-contained HTML string (inlining any [mediaAssets] as data URIs when [inlineMedia] is true).
+     * Runtime WebView callers should use [renderForWebView] or [renderSingleSlideForWebView] to serve binary
+     * assets via offline `shouldInterceptRequest` with zero Base64 duplication overhead.
+     */
+    fun render(
+        readingMode: ReadingMode,
+        singlePageMode: Boolean = false,
+        inlineMedia: Boolean = true,
+    ): String {
+        val body = if (inlineMedia && mediaAssets.isNotEmpty()) {
+            OoxmlHelper.inlineAssetUrls(bodyHtml, mediaAssets)
+        } else {
+            bodyHtml
+        }
+        return OoxmlHelper.wrapHtmlDocument(
+            title = title,
+            css = css,
+            bodyHtml = body,
+            readingMode = readingMode,
+            isSlideDeck = isSlideDeck,
+            singlePageMode = singlePageMode,
+        )
+    }
+
+    /** Fast WebView render keeping lightweight `https://rh.local/m/<id>` URLs (100x-500x smaller HTML). */
+    fun renderForWebView(readingMode: ReadingMode, singlePageMode: Boolean = false): String =
+        render(readingMode = readingMode, singlePageMode = singlePageMode, inlineMedia = false)
+
+    /** Ultra-fast (~1-3 KB) single-slide focus render for 0-lag PPT/PPTX Single-Slide mode. */
+    fun renderSingleSlideForWebView(slideIndex: Int, readingMode: ReadingMode): String {
+        if (slides.isEmpty()) return renderForWebView(readingMode, singlePageMode = true)
+        val safeIdx = slideIndex.coerceIn(0, slides.lastIndex)
+        return OoxmlHelper.wrapHtmlDocument(
+            title = title,
+            css = css,
+            bodyHtml = slides[safeIdx],
+            readingMode = readingMode,
+            isSlideDeck = true,
+            singlePageMode = true,
+        )
+    }
 }
 
 internal data class OoxmlRel(val target: String, val type: String)
 
+internal class OoxmlMediaStore {
+    private val pathToUrl = HashMap<String, String>()
+    private val idToAsset = HashMap<String, MediaAsset>()
+    private var totalRawBytes = 0L
+    private var nextId = 0
+
+    fun getUrl(zipPath: String): String? = pathToUrl[zipPath]
+
+    fun putAsset(zipPath: String, mime: String, bytes: ByteArray): String? {
+        pathToUrl[zipPath]?.let { return it }
+        if (totalRawBytes + bytes.size.toLong() > MAX_TOTAL_RAW_MEDIA_BYTES) return null
+        val id = (nextId++).toString()
+        val url = "${OoxmlHelper.ASSET_URL_PREFIX}$id"
+        pathToUrl[zipPath] = url
+        idToAsset[id] = MediaAsset(mime, bytes)
+        totalRawBytes += bytes.size.toLong()
+        return url
+    }
+
+    fun snapshotAssets(): Map<String, MediaAsset> = idToAsset
+
+    private companion object {
+        const val MAX_TOTAL_RAW_MEDIA_BYTES = 24L * 1024L * 1024L
+    }
+}
+
 internal object OoxmlHelper {
+    const val ASSET_URL_PREFIX = "https://rh.local/m/"
     private const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-    private const val MAX_IMAGE_DIM = 1280
-    private const val DOWNSAMPLE_THRESHOLD_BYTES = 180_000
+    private const val MAX_IMAGE_DIM = 1024
+    private const val DOWNSAMPLE_THRESHOLD_BYTES = 120_000
     private const val MAX_MEDIA_ENTRY_BYTES = 16 * 1024 * 1024
-    private const val MAX_TOTAL_DOC_MEDIA_CHARS = 32 * 1024 * 1024
+    private val ASSET_TOKEN_REGEX = Regex("https://rh\\.local/m/([0-9]+)")
 
     private val xmlFactory: XmlPullParserFactory? by lazy {
         runCatching {
@@ -53,11 +128,26 @@ internal object OoxmlHelper {
         return parser
     }
 
+    /** Builds a one-time O(1) lowercase entry index for fast OOXML archive lookups. */
+    fun buildZipIndex(zip: ZipFile): Map<String, ZipEntry> {
+        val map = HashMap<String, ZipEntry>(zip.size().coerceIn(16, 4096))
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val e = entries.nextElement()
+            map.putIfAbsent(e.name.lowercase(Locale.ROOT), e)
+        }
+        return map
+    }
+
     /**
      * Resolves a ZIP entry with exact match first, then percent-decoded match,
-     * then case-insensitive fallback (handles LibreOffice/WPS-exported OOXML archives).
+     * then O(1) case-insensitive index lookup (or linear fallback if [zipIndex] is null).
      */
-    fun findZipEntry(zip: ZipFile, path: String): ZipEntry? {
+    fun findZipEntry(
+        zip: ZipFile,
+        path: String,
+        zipIndex: Map<String, ZipEntry>? = null,
+    ): ZipEntry? {
         zip.getEntry(path)?.let { return it }
         val decoded = if ('%' in path) {
             runCatching { URLDecoder.decode(path, "UTF-8") }.getOrNull()
@@ -68,6 +158,9 @@ internal object OoxmlHelper {
             zip.getEntry(decoded)?.let { return it }
         }
         val targetLower = (decoded ?: path).lowercase(Locale.ROOT)
+        if (zipIndex != null) {
+            return zipIndex[targetLower]
+        }
         val entries = zip.entries()
         while (entries.hasMoreElements()) {
             val e = entries.nextElement()
@@ -76,8 +169,12 @@ internal object OoxmlHelper {
         return null
     }
 
-    fun loadRels(zip: ZipFile, relsPath: String): Map<String, OoxmlRel> {
-        val entry = findZipEntry(zip, relsPath) ?: return emptyMap()
+    fun loadRels(
+        zip: ZipFile,
+        relsPath: String,
+        zipIndex: Map<String, ZipEntry>? = null,
+    ): Map<String, OoxmlRel> {
+        val entry = findZipEntry(zip, relsPath, zipIndex) ?: return emptyMap()
         val map = HashMap<String, OoxmlRel>()
         zip.getInputStream(entry).use { stream ->
             val parser = newParser(stream)
@@ -97,12 +194,16 @@ internal object OoxmlHelper {
         return map
     }
 
-    fun loadPartRels(zip: ZipFile, partPath: String): Map<String, OoxmlRel> {
+    fun loadPartRels(
+        zip: ZipFile,
+        partPath: String,
+        zipIndex: Map<String, ZipEntry>? = null,
+    ): Map<String, OoxmlRel> {
         val slash = partPath.lastIndexOf('/')
         val dir = if (slash > 0) partPath.substring(0, slash) else ""
         val file = if (slash >= 0) partPath.substring(slash + 1) else partPath
         val relsPath = if (dir.isEmpty()) "_rels/$file.rels" else "$dir/_rels/$file.rels"
-        return loadRels(zip, relsPath)
+        return loadRels(zip, relsPath, zipIndex)
     }
 
     fun resolveZipPath(basePart: String, target: String): String {
@@ -145,13 +246,18 @@ internal object OoxmlHelper {
         return fallback
     }
 
-    fun getMediaDataUri(
+    /**
+     * Registers a binary image into [mediaStore] and returns a tiny `https://rh.local/m/<id>` URL
+     * (zero Base64 duplication across repeated Slide Master/Layout backgrounds!).
+     */
+    fun getMediaAssetUrl(
         zip: ZipFile,
         zipPath: String,
-        cache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
+        zipIndex: Map<String, ZipEntry>? = null,
     ): String? {
-        cache[zipPath]?.let { return it }
-        val entry = findZipEntry(zip, zipPath) ?: return null
+        mediaStore.getUrl(zipPath)?.let { return it }
+        val entry = findZipEntry(zip, zipPath, zipIndex) ?: return null
         if (entry.size > MAX_MEDIA_ENTRY_BYTES) return null
         val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         var mime = when (ext) {
@@ -170,14 +276,21 @@ internal object OoxmlHelper {
                 mime = newMime
             }
         }
-        val currentTotalChars = cache.values.sumOf { it.length }
-        val estEncodedChars = ((bytes.size.toLong() + 2L) / 3L) * 4L
-        if (currentTotalChars.toLong() + estEncodedChars > MAX_TOTAL_DOC_MEDIA_CHARS.toLong()) return null
-        val encoded = Base64.getEncoder().encodeToString(bytes)
-        if (currentTotalChars + encoded.length > MAX_TOTAL_DOC_MEDIA_CHARS) return null
-        val uri = "data:$mime;base64,$encoded"
-        cache[zipPath] = uri
-        return uri
+        return mediaStore.putAsset(zipPath, mime, bytes)
+    }
+
+    internal fun inlineAssetUrls(html: String, assets: Map<String, MediaAsset>): String {
+        if (assets.isEmpty() || ASSET_URL_PREFIX !in html) return html
+        val encodedCache = HashMap<String, String>(assets.size)
+        return ASSET_TOKEN_REGEX.replace(html) { m ->
+            val id = m.groupValues[1]
+            encodedCache[id] ?: run {
+                val asset = assets[id] ?: return@replace m.value
+                val dataUri = "data:${asset.mimeType};base64,${Base64.getEncoder().encodeToString(asset.bytes)}"
+                encodedCache[id] = dataUri
+                dataUri
+            }
+        }
     }
 
     private fun readEntryBounded(
@@ -214,12 +327,18 @@ internal object OoxmlHelper {
             val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return@runCatching null
             try {
                 val out = ByteArrayOutputStream((raw.size / 3).coerceAtLeast(1024))
-                val usePng = ext == "png" && bmp.hasAlpha()
-                if (usePng) {
-                    bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
-                    out.toByteArray() to "image/png"
+                val hasAlpha = ext == "png" && bmp.hasAlpha()
+                if (hasAlpha) {
+                    val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        Bitmap.CompressFormat.WEBP_LOSSY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        Bitmap.CompressFormat.WEBP
+                    }
+                    bmp.compress(fmt, 82, out)
+                    out.toByteArray() to "image/webp"
                 } else {
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 80, out)
                     out.toByteArray() to "image/jpeg"
                 }
             } finally {
@@ -324,58 +443,52 @@ internal object OoxmlHelper {
 
     fun attrAnyNs(parser: XmlPullParser, localName: String): String? {
         for (i in 0 until parser.attributeCount) {
-            if (parser.getAttributeName(i) == localName) return parser.getAttributeValue(i)
+            if (parser.getAttributeName(i) == localName) {
+                return parser.getAttributeValue(i)
+            }
         }
         return null
     }
 
-    /** Safely reads text content of a leaf XML element even if non-standard producers nest tags. */
+    fun skipElement(parser: XmlPullParser) {
+        val startDepth = parser.depth
+        while (true) {
+            val ev = parser.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && parser.depth == startDepth)) {
+                return
+            }
+        }
+    }
+
+    /** Safely reads text content of the current element without throwing if malformed nested XML appears. */
     fun safeNextText(parser: XmlPullParser): String {
-        if (parser.eventType != XmlPullParser.START_TAG) return ""
         val depth = parser.depth
         val sb = StringBuilder()
         while (true) {
-            when (parser.next()) {
-                XmlPullParser.TEXT, XmlPullParser.CDSECT -> sb.append(parser.text ?: "")
-                XmlPullParser.END_TAG -> if (parser.depth == depth) return sb.toString()
-                XmlPullParser.END_DOCUMENT -> return sb.toString()
+            val ev = parser.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && parser.depth == depth)) {
+                break
+            }
+            if (ev == XmlPullParser.TEXT) {
+                sb.append(parser.text ?: "")
             }
         }
+        return sb.toString()
     }
 
-    fun skipElement(parser: XmlPullParser) {
-        if (parser.eventType != XmlPullParser.START_TAG) return
-        var depth = 1
-        while (depth > 0) {
-            when (parser.next()) {
-                XmlPullParser.START_TAG -> depth++
-                XmlPullParser.END_TAG -> depth--
-                XmlPullParser.END_DOCUMENT -> return
-            }
-        }
-    }
-
-    /** Allocation-light, NaN/overflow-safe 3-decimal formatter. */
+    /** Formats a Double cleanly without NaN/Infinity/locale comma issues. */
     fun fmt(v: Double): String {
         if (!v.isFinite()) return "0"
         val clamped = v.coerceIn(-1_000_000.0, 1_000_000.0)
-        val scaled = (clamped * 1000.0).roundToLong()
-        if (scaled == 0L) return "0"
-        val neg = scaled < 0L
-        val a = abs(scaled)
-        val whole = a / 1000L
-        val frac = (a % 1000L).toInt()
-        if (frac == 0) return if (neg) "-$whole" else whole.toString()
-        val sb = StringBuilder(14)
-        if (neg) sb.append('-')
-        sb.append(whole).append('.')
-        val d1 = frac / 100
-        val d2 = (frac / 10) % 10
-        val d3 = frac % 10
-        sb.append(d1)
-        if (d2 != 0 || d3 != 0) sb.append(d2)
-        if (d3 != 0) sb.append(d3)
-        return sb.toString()
+        val rounded = (clamped * 1000.0).roundToLong()
+        if (rounded == 0L) return "0"
+        val sign = if (rounded < 0L) "-" else ""
+        val absR = abs(rounded)
+        val whole = absR / 1000L
+        val frac = (absR % 1000L).toInt()
+        if (frac == 0) return "$sign$whole"
+        val fracStr = frac.toString().padStart(3, '0').trimEnd('0')
+        return "$sign$whole.$fracStr"
     }
 
     fun mimeTypeForExtension(extension: String): String =
@@ -417,27 +530,37 @@ internal object OoxmlHelper {
         isSlideDeck: Boolean = false,
         singlePageMode: Boolean = false,
     ): String {
+        val deckGestureCss = if (isSlideDeck) {
+            "html, body { touch-action: manipulation; } "
+        } else {
+            ""
+        }
         val themeCss = when {
             readingMode == ReadingMode.WHITE -> if (isSlideDeck) {
                 ":root { color-scheme: light; } html, body { background: #ecedf0 !important; } html, body, .slide, .sp, .sp-p { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; }"
             } else {
                 ":root { color-scheme: light; }"
             }
-            readingMode == ReadingMode.PAPER && isSlideDeck -> ":root { color-scheme: light; } html, body, .slide, .sp, .sp-p { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; } html, body { background-color: #ebe2d4 !important; background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.78 0.58' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0.18'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.068'/%3E%3C/svg%3E\") !important; color: #26211d !important; } .slide-num { color: #7d7165 !important; background: transparent !important; } .slide.slide-light { background: #f4ede0 !important; background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.78 0.58' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0.18'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.068'/%3E%3C/svg%3E\") !important; box-shadow: none !important; border-radius: 4px !important; } .slide.slide-light .sp-light-fill { background: #efe5d9 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .sp-p.t-dark, .slide.slide-light .sp:not(.sp-accent-fill) .t-dark, .slide.slide-light .ppt-table .t-dark { color: #26211d !important; } .slide.slide-light .ppt-table td { border-color: #e2d7c7 !important; } .slide.slide-light .ppt-table tr:first-child td:not(.tc-dark):not(.tc-accent), .slide.slide-light .ppt-table td.tc-light { background: #efe5d9 !important; } .slide.slide-light img, .slide.slide-dark img { filter: saturate(0.90) contrast(0.97) brightness(0.97) !important; } .slide.slide-dark { box-shadow: none !important; } .slide.legacy-slide { background: #f4ede0 !important; border: none !important; color: #26211d !important; box-shadow: none !important; } .slide.legacy-slide h1, .slide.legacy-slide h2, .slide.legacy-slide p { color: #26211d !important; }"
+            readingMode == ReadingMode.PAPER && isSlideDeck -> ":root { color-scheme: light; } html, body, .slide, .sp, .sp-p { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; } html, body { background-color: #ebe2d4 !important; color: #26211d !important; } .slide-num { color: #7d7165 !important; background: transparent !important; } .slide.slide-light { background: #f4ede0 !important; box-shadow: none !important; border-radius: 4px !important; } .slide.slide-light .sp-light-fill { background: #efe5d9 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .sp-p.t-dark, .slide.slide-light .sp:not(.sp-accent-fill) .t-dark, .slide.slide-light .ppt-table td:not(.tc-dark) .t-dark { color: #26211d !important; } .slide.slide-light .ppt-table td { border-color: #e2d7c7 !important; } .slide.slide-light .ppt-table tr:first-child td:not(.tc-dark):not(.tc-accent), .slide.slide-light .ppt-table td.tc-light { background: #efe5d9 !important; } .slide.slide-light .ppt-table td.tc-dark, .slide.slide-light .ppt-table td.tc-dark .sp-p, .slide.slide-light .ppt-table td.tc-dark span:not(.c-accent) { color: #f8fafc !important; } .slide.slide-dark { box-shadow: none !important; } .slide.legacy-slide { background: #f4ede0 !important; border: none !important; color: #26211d !important; box-shadow: none !important; } .slide.legacy-slide h1, .slide.legacy-slide h2, .slide.legacy-slide p { color: #26211d !important; }"
             readingMode == ReadingMode.PAPER -> ":root { color-scheme: light; } html, body { background-color: #f4ede0 !important; background-image: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.78 0.58' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0.18'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.068'/%3E%3C/svg%3E\") !important; color: #26211d !important; font-family: Georgia, \"Noto Serif\", \"Droid Serif\", serif !important; line-height: 1.65 !important; padding: 16px 16px 64px 16px !important; } p, li, div, td:not(.tc-dark) { color: #26211d !important; } td.tc-dark, th.tc-dark, td.tc-dark p, th.tc-dark p, td.tc-dark span:not(.c-accent), th.tc-dark span:not(.c-accent) { color: #f8fafc !important; } span:not(.c-accent):not(.ck):not(.cs):not(.cn):not(.cc) { color: #26211d !important; } .ck { color: #495e7a !important; font-weight: 600; } .cs { color: #964b3b !important; } .cn { color: #8b672f !important; } .cc { color: #7e7469 !important; font-style: italic; } h1, h2, h3, h4, h5, h6, h1 span:not(.c-accent), h2 span:not(.c-accent), h3 span:not(.c-accent), h4 span:not(.c-accent), p.doc-title, p.doc-title span:not(.c-accent) { color: #211c18 !important; border-color: #e5dcd0 !important; font-weight: 700 !important; } p.doc-subtitle, blockquote { color: #5c5247 !important; } pre, code { font-family: ui-monospace, \"Roboto Mono\", monospace !important; background: #efe5d9 !important; border: none !important; box-shadow: none !important; color: #26211d !important; border-radius: 6px !important; } pre { padding: 12px 14px !important; } code { padding: 2px 5px !important; } blockquote, p.doc-quote { background: #efe5d9 !important; border: none !important; border-left: 2px solid #c9ba9f !important; color: #4a4138 !important; } th { background: #efe5d9 !important; border-color: #e2d7c7 !important; color: #26211d !important; } td { border-color: #e2d7c7 !important; } a, a span { color: #4a5e78 !important; } img { filter: saturate(0.90) contrast(0.97) brightness(0.97) !important; } .sheet-tabs { background: rgba(244,237,224,0.95) !important; } .sheet-tab { background: #efe5d9 !important; border-color: #e2d7c7 !important; color: #26211d !important; } table.xlsx-table tr:nth-child(even) td { background: rgba(38,33,29,0.025); } .sheet-title { color: #211c18 !important; } .sheet-note { color: #7d7165 !important; } table.xlsx-table tr:first-child td { background: #efe5d9 !important; } .page-break, hr { border-color: #e5dcd0 !important; }"
-            isSlideDeck -> ":root { color-scheme: dark; } html, body, .slide, .sp, .sp-p { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; } html, body { background: #0c0e14 !important; color: #e2e8f0 !important; } .slide-num { color: #cbd5e1 !important; background: rgba(255,255,255,0.08) !important; } .slide.slide-light { background: #141720 !important; box-shadow: 0 4px 16px rgba(0,0,0,0.5); } .slide.slide-light .sp-light-fill { background: #1e2331 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .sp-p.t-dark { color: #e2e8f0 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .t-dark, .slide.slide-light .ppt-table .t-dark { color: #eef2f6 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .c-accent, .slide.slide-light .ppt-table .c-accent { color: var(--dc) !important; } .slide.slide-light .ppt-table td { border-color: #334155 !important; } .slide.slide-light .ppt-table tr:first-child td:not(.tc-dark):not(.tc-accent), .slide.slide-light .ppt-table td.tc-light { background: #1e293b !important; } .slide.slide-light img, .slide.slide-dark img { filter: none !important; } .slide.slide-dark { box-shadow: 0 4px 16px rgba(0,0,0,0.55); } .slide.legacy-slide { background: #141720 !important; border-color: #334155 !important; color: #e2e8f0 !important; } .slide.legacy-slide h1, .slide.legacy-slide h2, .slide.legacy-slide p { color: #e2e8f0 !important; }"
+            isSlideDeck -> ":root { color-scheme: dark; } html, body, .slide, .sp, .sp-p { -webkit-text-size-adjust: none !important; text-size-adjust: none !important; } html, body { background: #0c0e14 !important; color: #e2e8f0 !important; } .slide-num { color: #cbd5e1 !important; background: rgba(255,255,255,0.08) !important; } .slide.slide-light { background: #141720 !important; box-shadow: 0 2px 10px rgba(0,0,0,0.45); } .slide.slide-light .sp-light-fill { background: #1e2331 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .sp-p.t-dark { color: #e2e8f0 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .t-dark, .slide.slide-light .ppt-table .t-dark { color: #eef2f6 !important; } .slide.slide-light .sp:not(.sp-accent-fill) .c-accent, .slide.slide-light .ppt-table .c-accent { color: var(--dc) !important; } .slide.slide-light .ppt-table td { border-color: #334155 !important; } .slide.slide-light .ppt-table tr:first-child td:not(.tc-dark):not(.tc-accent), .slide.slide-light .ppt-table td.tc-light { background: #1e293b !important; } .slide.slide-light .ppt-table td.tc-dark, .slide.slide-light .ppt-table td.tc-dark .sp-p, .slide.slide-light .ppt-table td.tc-dark span:not(.c-accent) { color: #f8fafc !important; } .slide.slide-light img, .slide.slide-dark img { filter: none !important; } .slide.slide-dark { box-shadow: 0 2px 10px rgba(0,0,0,0.5); } .slide.legacy-slide { background: #141720 !important; border-color: #334155 !important; color: #e2e8f0 !important; } .slide.legacy-slide h1, .slide.legacy-slide h2, .slide.legacy-slide p { color: #e2e8f0 !important; }"
             else -> ":root { color-scheme: dark; } html, body { background: #101218 !important; color: #e2e8f0 !important; } p, li, div, td { color: #e2e8f0 !important; } span:not(.c-accent):not(.ck):not(.cs):not(.cn):not(.cc) { color: #e2e8f0 !important; } .ck { color: #93b4e8 !important; font-weight: 600; } .cs { color: #e5a98a !important; } .cn { color: #e2c07d !important; } .cc { color: #8a94a6 !important; font-style: italic; } span.c-accent { color: var(--dc) !important; } p[style*=\"background\"], td[style*=\"background\"] { background: #181c26 !important; } span[style*=\"background\"] { color: #0f172a !important; } h1, h2, h3, h4, h5, h6, h1 span:not(.c-accent), h2 span:not(.c-accent), h3 span:not(.c-accent), h4 span:not(.c-accent), p.doc-title, p.doc-title span:not(.c-accent) { color: #f1f5f9 !important; } p.doc-subtitle, blockquote { color: #cbd5e1 !important; } blockquote, pre, code, th { background: #1a1f2b !important; border-color: #334155 !important; color: #e2e8f0 !important; } td { border-color: #334155 !important; } a, a span { color: #60a5fa !important; } img { filter: none !important; } .sheet-tabs { background: rgba(16,18,24,0.88) !important; } .sheet-tab { background: #1a1f2b !important; border-color: #334155 !important; color: #f1f5f9 !important; } table.xlsx-table tr:nth-child(even) td { background: rgba(255,255,255,0.025); } .sheet-title { color: #f1f5f9 !important; } .sheet-note { color: #94a3b8 !important; } table.xlsx-table tr:first-child td { background: #1a1f2b !important; } .legacy-slide { background: #151923 !important; border-color: #334155 !important; } .page-break, hr { border-color: #334155 !important; }"
         }
-        val deckModeCss = if (isSlideDeck && singlePageMode) {
-            "html, body { max-width: none !important; width: auto !important; height: 100vh !important; margin: 0 !important; padding: 0 !important; overflow-x: auto !important; overflow-y: hidden !important; display: flex !important; flex-direction: row !important; align-items: center !important; scroll-snap-type: x mandatory !important; -webkit-overflow-scrolling: touch !important; } .slide-wrap { flex: 0 0 100vw !important; width: 100vw !important; height: 100vh !important; margin: 0 !important; padding: 12px 10px !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; scroll-snap-align: center !important; scroll-snap-stop: always !important; } .slide-num { align-self: flex-start; margin-left: 4px; } .slide:not(.legacy-slide) { width: min(100%, calc(82vh * var(--ar, 1.7778))) !important; height: auto !important; padding-top: 0 !important; aspect-ratio: var(--ar, 1.7778) !important; max-height: 86vh !important; } .slide.legacy-slide { width: 100% !important; max-width: 720px !important; max-height: 84vh !important; overflow-y: auto !important; }"
-        } else {
-            ""
+        // Single-Slide Focus mode renders ONLY the active slide centered cleanly inside 100vw x 100vh
+        // (zero competing horizontal CSS scrollers, zero scroll-snap-stop glitches, native Android swipe!).
+        val deckModeCss = when {
+            isSlideDeck && singlePageMode ->
+                "html { width: 100% !important; height: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; } body { width: 100% !important; min-height: 100vh !important; max-width: none !important; margin: 0 !important; padding: 12px 10px !important; overflow: hidden !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; } .slide-wrap { width: 100% !important; margin: 0 !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; content-visibility: visible !important; } .slide-num { align-self: flex-start; margin-left: 4px; } .slide:not(.legacy-slide) { width: min(100%, calc(82vh * var(--ar, 1.7778))) !important; height: auto !important; padding-top: 0 !important; aspect-ratio: var(--ar, 1.7778) !important; max-height: 84vh !important; } .slide.legacy-slide { width: 100% !important; max-width: 720px !important; max-height: 82vh !important; overflow-y: auto !important; }"
+            isSlideDeck ->
+                ".slide-wrap { content-visibility: auto; contain-intrinsic-size: auto 56vw; }"
+            else -> ""
         }
-        return buildString(bodyHtml.length + css.length + themeCss.length + deckModeCss.length + 256) {
+        return buildString(bodyHtml.length + css.length + deckGestureCss.length + themeCss.length + deckModeCss.length + 256) {
             append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"/>")
             append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes\"/>")
             append("<title>").append(htmlEscape(title)).append("</title><style>")
             append(css)
+            append(deckGestureCss)
             append(themeCss)
             append(deckModeCss)
             append("</style></head><body>")

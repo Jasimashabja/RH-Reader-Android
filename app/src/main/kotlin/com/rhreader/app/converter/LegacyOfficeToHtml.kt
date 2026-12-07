@@ -17,6 +17,7 @@ object LegacyOfficeToHtml {
     private const val MAX_BINARY_BYTES = 32 * 1024 * 1024 // 32 MB guard for legacy OLE2 .doc/.ppt
     private const val MAX_CSV_ROWS = 3000
     private const val MAX_CSV_COLS = 100
+    private const val MAX_PPT_SLIDES = 300
     private val inlineCode = Regex("`([^`]+)`")
     private val inlineImage = Regex("!\\[([^\\]]*)]\\(([^)\\s]+)\\)")
     private val inlineLink = Regex("\\[([^\\]]+)]\\(([^)\\s]+)\\)")
@@ -53,13 +54,15 @@ object LegacyOfficeToHtml {
     /** Compiles directly from an InputStream with zero temporary disk file creation. */
     fun compileStream(title: String, ext: String, input: InputStream): CompiledHtml {
         var detectedSlideDeck = false
+        var slideFragments: List<String> = emptyList()
         val bodyHtml = when (ext.lowercase()) {
             "md", "markdown" -> markdownToHtml(readTextBounded(input))
             "csv", "tsv" -> csvToHtml(readTextBounded(input))
             "rtf" -> rtfToHtml(readTextBounded(input))
             "doc", "ppt", "xls" -> {
-                val (html, isDeck) = convertLegacyBinary(readBytesBounded(input, MAX_BINARY_BYTES), ext.lowercase())
+                val (html, isDeck, slides) = convertLegacyBinary(readBytesBounded(input, MAX_BINARY_BYTES), ext.lowercase())
                 detectedSlideDeck = isDeck
+                slideFragments = slides
                 html
             }
             else -> {
@@ -68,9 +71,19 @@ object LegacyOfficeToHtml {
             }
         }
 
-        val css = "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.6; color: #181a1f; background: #ffffff; overflow-wrap: break-word; } h1, h2, h3, h4 { color: #0f172a; margin: 14px 0 6px 0; } h1 { font-size: 22px; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; } h2 { font-size: 18px; } h3 { font-size: 16px; } p { margin: 0 0 8px 0; white-space: pre-wrap; } hr { border: none; border-top: 1px solid #cbd5e1; margin: 16px 0; } ul, ol { margin: 4px 0 10px 0; padding-left: 22px; } li { margin: 3px 0; } a { color: #1d4ed8; text-decoration: underline; } pre, code { font-family: ui-monospace, monospace; font-size: 13.5px; background: #f8fafc; } .ck { color: #2b4c7e; font-weight: 600; } .cs { color: #9a3412; } .cn { color: #854d0e; } .cc { color: #64748b; font-style: italic; } pre { padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; white-space: pre-wrap; overflow-wrap: break-word; } pre.plain { background: transparent; border: none; padding: 0; font-size: 14px; line-height: 1.48; } blockquote { border-left: 3px solid #9C8468; border-radius: 0 6px 6px 0; margin: 8px 0; padding: 6px 12px; color: #475569; background: #f8fafc; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; } table { border-collapse: collapse; width: 100%; font-size: 13.5px; } th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; } th { background: #f1f5f9; font-weight: 700; } .slide-wrap { margin-bottom: 16px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .legacy-slide { width: 100%; padding: 16px; border: 1px solid #cbd5e1; border-radius: 10px; background: #ffffff; box-shadow: 0 4px 14px rgba(0,0,0,0.08); overflow-y: auto; } .legacy-slide h1 { font-size: 18px; color: #1e3a5f; }"
+        val css = if (detectedSlideDeck) {
+            "* { box-sizing: border-box; } html, body { margin: 0; padding: 12px 12px 64px 12px; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.56; color: #181a1f; background: #ecedf0; overflow-wrap: break-word; } .slide-wrap { max-width: 720px; margin: 0 auto 14px auto; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .legacy-slide { width: 100%; padding: 18px 16px; border: 1px solid #d5dbe3; border-radius: 10px; background: #ffffff; box-shadow: 0 2px 8px rgba(0,0,0,0.07); } .legacy-slide h2 { margin: 0 0 10px 0; font-size: 19px; line-height: 1.3; color: #0f172a; } .legacy-slide p { margin: 0 0 8px 0; white-space: pre-wrap; } .legacy-slide p:last-child { margin-bottom: 0; }"
+        } else {
+            "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.6; color: #181a1f; background: #ffffff; overflow-wrap: break-word; } h1, h2, h3, h4 { color: #0f172a; margin: 14px 0 6px 0; } h1 { font-size: 22px; border-bottom: 1px solid #e2e8f0; padding-bottom: 5px; } h2 { font-size: 18px; } h3 { font-size: 16px; } p { margin: 0 0 8px 0; white-space: pre-wrap; } hr { border: none; border-top: 1px solid #cbd5e1; margin: 16px 0; } ul, ol { margin: 4px 0 10px 0; padding-left: 22px; } li { margin: 3px 0; } a { color: #1d4ed8; text-decoration: underline; } pre, code { font-family: ui-monospace, monospace; font-size: 13.5px; background: #f8fafc; } .ck { color: #2b4c7e; font-weight: 600; } .cs { color: #9a3412; } .cn { color: #854d0e; } .cc { color: #64748b; font-style: italic; } pre { padding: 10px; border: 1px solid #e2e8f0; border-radius: 6px; white-space: pre-wrap; overflow-wrap: break-word; } pre.plain { background: transparent; border: none; padding: 0; font-size: 14px; line-height: 1.48; } blockquote { border-left: 3px solid #9C8468; border-radius: 0 6px 6px 0; margin: 8px 0; padding: 6px 12px; color: #475569; background: #f8fafc; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 8px 0; } table { border-collapse: collapse; width: 100%; font-size: 13.5px; } th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; } th { background: #f1f5f9; font-weight: 700; }"
+        }
 
-        return CompiledHtml(title = title, css = css, bodyHtml = bodyHtml, isSlideDeck = detectedSlideDeck)
+        return CompiledHtml(
+            title = title,
+            css = css,
+            bodyHtml = bodyHtml,
+            isSlideDeck = detectedSlideDeck,
+            slides = slideFragments,
+        )
     }
 
     private fun readBytesBounded(input: InputStream, maxBytes: Int): ByteArray {
@@ -668,13 +681,14 @@ object LegacyOfficeToHtml {
         return sb.toString()
     }
 
-    private fun convertLegacyBinary(bytes: ByteArray, ext: String): Pair<String, Boolean> {
+    private fun convertLegacyBinary(bytes: ByteArray, ext: String): Triple<String, Boolean, List<String>> {
+        if (bytes.size < 8) return Triple("<p>Empty legacy document.</p>", false, emptyList())
         val isOle2 = bytes.size >= 512 &&
             ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getLong(0) == -0x1ee54e5e1fee3030L
         if (!isOle2) {
             val probe = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart()
             if (probe.startsWith("{\\rtf", ignoreCase = true)) {
-                return rtfToHtml(String(bytes, Charsets.UTF_8)) to false
+                return Triple(rtfToHtml(String(bytes, Charsets.UTF_8)), false, emptyList())
             }
             if (probe.startsWith("<html", ignoreCase = true) ||
                 probe.startsWith("<!doctype", ignoreCase = true) ||
@@ -682,10 +696,10 @@ object LegacyOfficeToHtml {
                 probe.startsWith("<body", ignoreCase = true) ||
                 probe.startsWith("<table", ignoreCase = true)
             ) {
-                return sanitizeHtmlDocumentFallback(String(bytes, Charsets.UTF_8)) to false
+                return Triple(sanitizeHtmlDocumentFallback(String(bytes, Charsets.UTF_8)), false, emptyList())
             }
             val msg = if (bytes.size < 512) "<p>Unsupported or corrupted legacy file.</p>" else "<p>Unsupported binary document format.</p>"
-            return msg to false
+            return Triple(msg, false, emptyList())
         }
 
         val streams = readOleStreams(bytes)
@@ -693,39 +707,46 @@ object LegacyOfficeToHtml {
         val hasWordStream = streams.containsKey("WordDocument")
         val xlsStream = streams["Workbook"] ?: streams["Book"]
 
-        // Auto-detect actual OLE2 stream type so misnamed or extensionless .xls/.ppt/.doc files always open!
         if (ext == "xls" || (xlsStream != null && !hasWordStream && !hasPptStream)) {
-            val wb = xlsStream ?: return "<p>No readable worksheet found in this .xls file.</p>" to false
-            return extractXlsHtml(wb) to false
+            val wb = xlsStream ?: return Triple("<p>No readable worksheet found in this .xls file.</p>", false, emptyList())
+            return Triple(extractXlsHtml(wb), false, emptyList())
         }
         if (ext == "ppt" || (hasPptStream && !hasWordStream)) {
-            val ppt = streams["PowerPoint Document"] ?: return "<p>No readable slide text found.</p>" to true
-            val slides = extractPptSlides(ppt, streams["Current User"])
+            val ppt = streams["PowerPoint Document"]
+                ?: return Triple("<p>No readable slide text found.</p>", true, emptyList())
+            val slides = extractPptSlides(ppt, streams["Current User"]).take(MAX_PPT_SLIDES)
+            val fragments = ArrayList<String>(slides.size)
             val sb = StringBuilder()
             for ((i, s) in slides.withIndex()) {
-                sb.append("<div class=\"slide-wrap\"><div class=\"slide-num\">Slide ")
+                val slideSb = StringBuilder(512)
+                slideSb.append("<div class=\"slide-wrap\" id=\"slide-").append(i)
+                    .append("\"><div class=\"slide-num\">Slide ")
                     .append(i + 1).append(" / ").append(slides.size)
                     .append("</div><section class=\"slide legacy-slide\">")
                 for ((idx, block) in s.withIndex()) {
                     val lines = block.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
                     if (lines.isEmpty()) continue
                     if (idx == 0 && lines.size == 1 && lines[0].length <= 120) {
-                        sb.append("<h2>").append(htmlEscape(lines[0])).append("</h2>")
+                        slideSb.append("<h2>").append(htmlEscape(lines[0])).append("</h2>")
                     } else {
                         for (line in lines) {
-                            sb.append("<p>").append(htmlEscape(line)).append("</p>")
+                            slideSb.append("<p>").append(htmlEscape(line)).append("</p>")
                         }
                     }
                 }
-                sb.append("</section></div>")
+                slideSb.append("</section></div>")
+                val frag = slideSb.toString()
+                fragments.add(frag)
+                sb.append(frag)
             }
             val html = sb.toString().ifEmpty { "<p>No readable slide text found.</p>" }
-            return html to true
+            return Triple(html, true, fragments)
         }
 
-        val wordDoc = streams["WordDocument"] ?: return "<p>Unable to read legacy .doc file.</p>" to false
+        val wordDoc = streams["WordDocument"]
+            ?: return Triple("<p>Unable to read legacy .doc file.</p>", false, emptyList())
         val paras = extractDocParagraphs(wordDoc, streams)
-        return paras.joinToString("") { "<p>${htmlEscape(it)}</p>" } to false
+        return Triple(paras.joinToString("") { "<p>${htmlEscape(it)}</p>" }, false, emptyList())
     }
 
     internal fun cleanWordBinaryText(raw: String): List<String> {
@@ -1041,7 +1062,7 @@ object LegacyOfficeToHtml {
                                     if (sp + 12 <= sEnd) curPersistId = bb.getInt(sp + 8)
                                 }
                                 0x0FA0, 0x0FA8 -> {
-                                    decodeTextAtom(sType, sp + 8, sLen.toInt())?.let { curSltTexts.add(it) }
+                                    decodeTextAtom(sType, sp + 8, (sEnd - (sp + 8)).coerceAtLeast(0))?.let { curSltTexts.add(it) }
                                 }
                             }
                             if (sEnd <= sp + 8 && sLen > 0) break

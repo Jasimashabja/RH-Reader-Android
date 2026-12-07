@@ -14,6 +14,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.LocalDate
 import java.util.Locale
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.math.abs
 import kotlin.math.floor
@@ -57,10 +58,11 @@ object XlsxToHtml {
 
     fun compile(file: File): CompiledHtml {
         ZipFile(file).use { zip ->
-            val wbPath = findWorkbookPath(zip)
-            val wbEntry = OoxmlHelper.findZipEntry(zip, wbPath)
+            val zipIndex = OoxmlHelper.buildZipIndex(zip)
+            val wbPath = findWorkbookPath(zip, zipIndex)
+            val wbEntry = OoxmlHelper.findZipEntry(zip, wbPath, zipIndex)
                 ?: throw IllegalArgumentException("Invalid .xlsx file: missing workbook.xml")
-            val wbRels = OoxmlHelper.loadPartRels(zip, wbPath)
+            val wbRels = OoxmlHelper.loadPartRels(zip, wbPath, zipIndex)
 
             var use1904Dates = false
             val sheets = ArrayList<Pair<String, String>>() // (sheetName, rId)
@@ -89,14 +91,14 @@ object XlsxToHtml {
                 }
             }
 
-            val sharedStrings = loadSharedStrings(zip, wbPath, wbRels)
-            val cellXfs = loadStyles(zip, wbPath, wbRels)
+            val sharedStrings = loadSharedStrings(zip, zipIndex, wbPath, wbRels)
+            val cellXfs = loadStyles(zip, zipIndex, wbPath, wbRels)
 
             val resolvedSheets = ArrayList<Pair<String, String>>(sheets.size)
             for ((name, rId) in sheets) {
                 val rel = wbRels[rId] ?: continue
                 val sheetPath = OoxmlHelper.resolveZipPath(wbPath, rel.target)
-                if (OoxmlHelper.findZipEntry(zip, sheetPath) != null) {
+                if (OoxmlHelper.findZipEntry(zip, sheetPath, zipIndex) != null) {
                     resolvedSheets.add(name to sheetPath)
                 }
             }
@@ -118,7 +120,7 @@ object XlsxToHtml {
             } else {
                 for ((idx, pair) in resolvedSheets.withIndex()) {
                     val (sheetName, sheetPath) = pair
-                    val sheetEntry = OoxmlHelper.findZipEntry(zip, sheetPath) ?: continue
+                    val sheetEntry = OoxmlHelper.findZipEntry(zip, sheetPath, zipIndex) ?: continue
                     bodySb.append("<section class=\"sheet-section\" id=\"s").append(idx).append("\">")
                     bodySb.append("<div class=\"sheet-title\">").append(htmlEscape(sheetName)).append("</div>")
                     zip.getInputStream(sheetEntry).use { stream ->
@@ -145,9 +147,9 @@ object XlsxToHtml {
         }
     }
 
-    private fun findWorkbookPath(zip: ZipFile): String {
-        if (OoxmlHelper.findZipEntry(zip, "xl/workbook.xml") != null) return "xl/workbook.xml"
-        val rootRels = OoxmlHelper.loadRels(zip, "_rels/.rels")
+    private fun findWorkbookPath(zip: ZipFile, zipIndex: Map<String, ZipEntry>): String {
+        if (OoxmlHelper.findZipEntry(zip, "xl/workbook.xml", zipIndex) != null) return "xl/workbook.xml"
+        val rootRels = OoxmlHelper.loadRels(zip, "_rels/.rels", zipIndex)
         val docRel = rootRels.values.firstOrNull { it.type.contains("officeDocument", ignoreCase = true) }
         if (docRel != null) return docRel.target.trimStart('/')
         return "xl/workbook.xml"
@@ -155,12 +157,13 @@ object XlsxToHtml {
 
     private fun loadSharedStrings(
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         wbPath: String,
         wbRels: Map<String, OoxmlRel>,
     ): List<String> {
         val rel = wbRels.values.firstOrNull { it.type.contains("sharedStrings", ignoreCase = true) }
         val ssPath = if (rel != null) OoxmlHelper.resolveZipPath(wbPath, rel.target) else "xl/sharedStrings.xml"
-        val entry = OoxmlHelper.findZipEntry(zip, ssPath) ?: return emptyList()
+        val entry = OoxmlHelper.findZipEntry(zip, ssPath, zipIndex) ?: return emptyList()
 
         val list = ArrayList<String>(256)
         zip.getInputStream(entry).use { stream ->
@@ -189,12 +192,13 @@ object XlsxToHtml {
 
     private fun loadStyles(
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         wbPath: String,
         wbRels: Map<String, OoxmlRel>,
     ): List<CellXf> {
         val rel = wbRels.values.firstOrNull { it.type.contains("styles", ignoreCase = true) }
         val stPath = if (rel != null) OoxmlHelper.resolveZipPath(wbPath, rel.target) else "xl/styles.xml"
-        val entry = OoxmlHelper.findZipEntry(zip, stPath) ?: return emptyList()
+        val entry = OoxmlHelper.findZipEntry(zip, stPath, zipIndex) ?: return emptyList()
 
         val customNumFmts = HashMap<Int, String>()
         val fonts = ArrayList<FontStyle>()

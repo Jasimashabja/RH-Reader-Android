@@ -138,6 +138,8 @@ internal class JumpToPageOverlayView(
   private var initialPageOnOpen = 1
   private var selectedPage = 1
   private var docProgressPct = 0
+  private var slideCurrentOneBased = 0
+  private var slideTotalCount = 0
   private var docTextZoomPct = 100
   private var scrubChangedPage = false
   private var returnTargetPage: Int? = null
@@ -466,7 +468,7 @@ internal class JumpToPageOverlayView(
       setOnEditorActionListener { _, actionId, _ ->
         if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
           submit()
-          true
+          false
         } else {
           false
         }
@@ -742,6 +744,8 @@ internal class JumpToPageOverlayView(
     textZoomPercent: Int,
     documentTitle: String? = null,
     canShare: Boolean = true,
+    currentSlideOneBased: Int = 0,
+    totalSlides: Int = 0,
   ) {
     isPdfSheet = false
     isSlideDeckSheet = isSlideDeck
@@ -749,6 +753,8 @@ internal class JumpToPageOverlayView(
     findActive = false
     setBackgroundColor(0x47000000)
 
+    slideCurrentOneBased = currentSlideOneBased
+    slideTotalCount = totalSlides
     docProgressPct = (progressFraction.coerceIn(0f, 1f) * 100f).roundToInt()
     singlePageActive = singlePageMode
     docTextZoomPct = textZoomPercent.coerceIn(80, 150)
@@ -780,6 +786,7 @@ internal class JumpToPageOverlayView(
   }
 
   private fun animateSheetIn() {
+    isDismissing = false
     animate().cancel()
     sheet.animate().cancel()
     alpha = 0f
@@ -1089,6 +1096,15 @@ internal class JumpToPageOverlayView(
 
       val tailStart = ssb.length
       ssb.append(" / ").append(totalPages.toString()).append("  ·  ").append("$pct%")
+      ssb.setSpan(RelativeSizeSpan(0.72f), tailStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      ssb.setSpan(ForegroundColorSpan(secondary), tailStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    } else if (isSlideDeckSheet && slideTotalCount > 0) {
+      val curStr = slideCurrentOneBased.coerceIn(1, slideTotalCount).toString()
+      ssb.append(curStr)
+      ssb.setSpan(StyleSpan(Typeface.BOLD), 0, curStr.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      ssb.setSpan(ForegroundColorSpan(primary), 0, curStr.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+      val tailStart = ssb.length
+      ssb.append(" / ").append(slideTotalCount.toString()).append("  ·  Slides")
       ssb.setSpan(RelativeSizeSpan(0.72f), tailStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
       ssb.setSpan(ForegroundColorSpan(secondary), tailStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     } else {

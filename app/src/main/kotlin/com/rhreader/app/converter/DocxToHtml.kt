@@ -11,6 +11,7 @@ import com.rhreader.app.converter.OoxmlHelper.sanitizeHref
 import com.rhreader.app.converter.OoxmlHelper.skipElement
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 /**
@@ -39,20 +40,26 @@ object DocxToHtml {
 
     fun compile(file: File): CompiledHtml {
         ZipFile(file).use { zip ->
-            val docPath = if (OoxmlHelper.findZipEntry(zip, "word/document.xml") != null) {
+            val zipIndex = OoxmlHelper.buildZipIndex(zip)
+            val docPath = if (OoxmlHelper.findZipEntry(zip, "word/document.xml", zipIndex) != null) {
                 "word/document.xml"
             } else {
-                OoxmlHelper.loadRels(zip, "_rels/.rels").values
+                val rawTarget = OoxmlHelper.loadRels(zip, "_rels/.rels", zipIndex).values
                     .firstOrNull { it.type.contains("officeDocument", ignoreCase = true) }
-                    ?.target?.trimStart('/') ?: "word/document.xml"
+                    ?.target
+                if (!rawTarget.isNullOrBlank()) {
+                    OoxmlHelper.resolveZipPath("", rawTarget)
+                } else {
+                    "word/document.xml"
+                }
             }
-            val docEntry = OoxmlHelper.findZipEntry(zip, docPath)
+            val docEntry = OoxmlHelper.findZipEntry(zip, docPath, zipIndex)
                 ?: throw IllegalArgumentException("Invalid .docx file: missing word/document.xml")
-            val rels = OoxmlHelper.loadPartRels(zip, docPath)
-            val styles = loadStyles(zip)
+            val rels = OoxmlHelper.loadPartRels(zip, docPath, zipIndex)
+            val styles = loadStyles(zip, zipIndex)
             val resolvedCache = HashMap<String, StyleInfo>()
-            val numbering = loadNumbering(zip)
-            val mediaCache = HashMap<String, String>()
+            val numbering = loadNumbering(zip, zipIndex)
+            val mediaStore = OoxmlMediaStore()
 
             val bodySb = StringBuilder(32768)
             val listStack = ArrayDeque<Triple<String, String, Int>>()
@@ -77,7 +84,7 @@ object DocxToHtml {
                             styles,
                             resolvedCache,
                             numbering,
-                            mediaCache,
+                            mediaStore,
                             listStack,
                             0,
                             ::closeListsDownTo,
@@ -89,9 +96,9 @@ object DocxToHtml {
             }
             closeListsDownTo(0)
 
-            val css = "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; color: #181a1f; background: #ffffff; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.5; overflow-wrap: break-word; word-wrap: break-word; } p { margin: 0 0 8px 0; } h1, h2, h3, h4, h5, h6 { color: #0f172a; line-height: 1.26; margin: 16px 0 6px 0; } h1 { font-size: 23px; font-weight: 700; color: #1e3a5f; } h2 { font-size: 19px; font-weight: 700; color: #1e3a5f; } h3 { font-size: 16.5px; font-weight: 700; color: #2b4c7e; } h4 { font-size: 15.5px; font-weight: 600; color: #334155; } p.doc-title { font-size: 26px; font-weight: 700; color: #0f172a; margin-bottom: 4px; line-height: 1.2; } p.doc-subtitle { font-size: 16px; color: #475569; margin-bottom: 14px; } .doc-math { font-style: italic; font-family: Georgia, serif; } p.doc-quote { border-left: 3px solid #9C8468; padding: 6px 12px; margin: 8px 0; color: #475569; background: #f8fafc; font-style: italic; } ul, ol { margin: 4px 0 8px 0; padding-left: 22px; } li { margin: 3px 0; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 12px 0; } table { border-collapse: collapse; width: 100%; font-size: 14px; } td, th { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; } th { font-weight: 700; background: #f1f5f9; } td.tc-dark, th.tc-dark, td.tc-dark p, th.tc-dark p { color: #f8fafc; } img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 3px; } a { color: #1d4ed8; text-decoration: underline; } .page-break { border-top: 1px dashed #cbd5e1; margin: 18px 0; height: 0; }"
+            val css = "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; color: #181a1f; background: #ffffff; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.5; overflow-wrap: break-word; word-wrap: break-word; } p { margin: 0 0 8px 0; } h1, h2, h3, h4, h5, h6 { color: #0f172a; line-height: 1.26; margin: 16px 0 6px 0; } h1 { font-size: 23px; font-weight: 700; color: #1e3a5f; } h2 { font-size: 19px; font-weight: 700; color: #1e3a5f; } h3 { font-size: 16.5px; font-weight: 700; color: #2b4c7e; } h4 { font-size: 15.5px; font-weight: 600; color: #334155; } p.doc-title { font-size: 26px; font-weight: 700; color: #0f172a; margin-bottom: 4px; line-height: 1.2; } p.doc-subtitle { font-size: 16px; color: #475569; margin-bottom: 14px; } .doc-math { font-style: italic; font-family: Georgia, serif; } p.doc-quote { border-left: 3px solid #9C8468; padding: 6px 12px; margin: 8px 0; color: #475569; background: #f8fafc; font-style: italic; } ul, ol { margin: 4px 0 8px 0; padding-left: 22px; } li { margin: 3px 0; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 12px 0; } table { border-collapse: collapse; width: 100%; font-size: 14px; } td:not(.tc-dark), th:not(.tc-dark) { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; } td.tc-dark, th.tc-dark { border: 1px solid #334155; padding: 6px 8px; vertical-align: top; text-align: left; } th { font-weight: 700; background: #f1f5f9; } td.tc-dark, th.tc-dark, td.tc-dark p, th.tc-dark p, td.tc-dark span:not(.c-accent), th.tc-dark span:not(.c-accent) { color: #f8fafc; } img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 3px; } a { color: #1d4ed8; text-decoration: underline; } .page-break { border-top: 1px dashed #cbd5e1; margin: 18px 0; height: 0; }"
 
-            return CompiledHtml(title = file.nameWithoutExtension, css = css, bodyHtml = bodySb.toString(), isSlideDeck = false)
+            return CompiledHtml(title = file.nameWithoutExtension, css = css, bodyHtml = bodySb.toString(), isSlideDeck = false, mediaAssets = mediaStore.snapshotAssets())
         }
     }
 
@@ -103,7 +110,7 @@ object DocxToHtml {
         styles: Map<String, StyleInfo>,
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         listStack: ArrayDeque<Triple<String, String, Int>>,
         nestingDepth: Int = 0,
         closeListsDownTo: (Int) -> Unit,
@@ -118,13 +125,13 @@ object DocxToHtml {
             if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == bodyDepth)) break
             if (ev != XmlPullParser.START_TAG) continue
             when (p.name) {
-                "p" -> parseParagraph(p, sb, zip, rels, styles, resolvedCache, numbering, mediaCache, listStack, closeListsDownTo)
+                "p" -> parseParagraph(p, sb, zip, rels, styles, resolvedCache, numbering, mediaStore, listStack, closeListsDownTo)
                 "tbl" -> {
                     closeListsDownTo(0)
-                    parseTable(p, sb, zip, rels, styles, resolvedCache, numbering, mediaCache, nestingDepth + 1)
+                    parseTable(p, sb, zip, rels, styles, resolvedCache, numbering, mediaStore, nestingDepth + 1)
                 }
                 "sdt", "sdtContent", "ins" -> parseBodyChildren(
-                    p, sb, zip, rels, styles, resolvedCache, numbering, mediaCache, listStack, nestingDepth + 1, closeListsDownTo,
+                    p, sb, zip, rels, styles, resolvedCache, numbering, mediaStore, listStack, nestingDepth + 1, closeListsDownTo,
                 )
                 else -> skipElement(p)
             }
@@ -139,7 +146,7 @@ object DocxToHtml {
         styles: Map<String, StyleInfo>,
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         listStack: ArrayDeque<Triple<String, String, Int>>,
         closeListsDownTo: (Int) -> Unit,
     ) {
@@ -227,7 +234,7 @@ object DocxToHtml {
                         }
                     }
                 }
-                "r" -> hasPageBreakAfter = parseRun(p, inner, zip, rels, resolvedStyle, mediaCache) || hasPageBreakAfter
+                "r" -> hasPageBreakAfter = parseRun(p, inner, zip, rels, resolvedStyle, mediaStore) || hasPageBreakAfter
                 "hyperlink" -> {
                     val rId = relIdAttr(p, "id")
                     val href = sanitizeHref(if (!rId.isNullOrEmpty()) rels[rId]?.target else null)
@@ -238,7 +245,7 @@ object DocxToHtml {
                         if (hev == XmlPullParser.END_DOCUMENT || (hev == XmlPullParser.END_TAG && p.depth == hDepth)) break
                         if (hev == XmlPullParser.START_TAG) {
                             when (p.name) {
-                                "r" -> hasPageBreakAfter = parseRun(p, inner, zip, rels, resolvedStyle, mediaCache) || hasPageBreakAfter
+                                "r" -> hasPageBreakAfter = parseRun(p, inner, zip, rels, resolvedStyle, mediaStore) || hasPageBreakAfter
                                 "del" -> skipElement(p)
                             }
                         }
@@ -252,7 +259,7 @@ object DocxToHtml {
                         if (sev == XmlPullParser.END_DOCUMENT || (sev == XmlPullParser.END_TAG && p.depth == sDepth)) break
                         if (sev == XmlPullParser.START_TAG) {
                             when (p.name) {
-                                "r" -> hasPageBreakAfter = parseRun(p, inner, zip, rels, resolvedStyle, mediaCache) || hasPageBreakAfter
+                                "r" -> hasPageBreakAfter = parseRun(p, inner, zip, rels, resolvedStyle, mediaStore) || hasPageBreakAfter
                                 "hyperlink" -> {
                                     val rId = relIdAttr(p, "id")
                                     val href = sanitizeHref(if (!rId.isNullOrEmpty()) rels[rId]?.target else null)
@@ -263,7 +270,7 @@ object DocxToHtml {
                                         if (hev == XmlPullParser.END_DOCUMENT || (hev == XmlPullParser.END_TAG && p.depth == hDepth)) break
                                         if (hev == XmlPullParser.START_TAG) {
                                             when (p.name) {
-                                                "r" -> hasPageBreakAfter = parseRun(p, inner, zip, rels, resolvedStyle, mediaCache) || hasPageBreakAfter
+                                                "r" -> hasPageBreakAfter = parseRun(p, inner, zip, rels, resolvedStyle, mediaStore) || hasPageBreakAfter
                                                 "del" -> skipElement(p)
                                             }
                                         }
@@ -372,7 +379,7 @@ object DocxToHtml {
         zip: ZipFile,
         rels: Map<String, OoxmlRel>,
         pStyle: StyleInfo,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
     ): Boolean {
         val rDepth = p.depth
         var bold = pStyle.bold ?: false
@@ -468,22 +475,22 @@ object DocxToHtml {
                             "Fallback" -> skipElement(p)
                             "drawing" -> {
                                 flushText()
-                                parseDrawingImage(p, inner, zip, rels, mediaCache)
+                                parseDrawingImage(p, inner, zip, rels, mediaStore)
                             }
                             "pict" -> {
                                 flushText()
-                                parsePictImage(p, inner, zip, rels, mediaCache)
+                                parsePictImage(p, inner, zip, rels, mediaStore)
                             }
                         }
                     }
                 }
                 "drawing" -> {
                     flushText()
-                    parseDrawingImage(p, inner, zip, rels, mediaCache)
+                    parseDrawingImage(p, inner, zip, rels, mediaStore)
                 }
                 "pict" -> {
                     flushText()
-                    parsePictImage(p, inner, zip, rels, mediaCache)
+                    parsePictImage(p, inner, zip, rels, mediaStore)
                 }
                 else -> skipElement(p)
             }
@@ -497,7 +504,7 @@ object DocxToHtml {
         inner: StringBuilder,
         zip: ZipFile,
         rels: Map<String, OoxmlRel>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
     ) {
         val dDepth = p.depth
         var relId: String? = null
@@ -527,7 +534,7 @@ object DocxToHtml {
                 }
             }
         }
-        if (!relId.isNullOrEmpty()) appendRelImage(relId, inner, zip, rels, mediaCache)
+        if (!relId.isNullOrEmpty()) appendRelImage(relId, inner, zip, rels, mediaStore)
         if (txbxBuf.isNotEmpty()) {
             inner.append("<div style=\"border-left:2px solid #94a3b8;padding:4px 8px;margin:4px 0;\">")
                 .append(txbxBuf)
@@ -540,7 +547,7 @@ object DocxToHtml {
         inner: StringBuilder,
         zip: ZipFile,
         rels: Map<String, OoxmlRel>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
     ) {
         val dDepth = p.depth
         var relId: String? = null
@@ -551,7 +558,7 @@ object DocxToHtml {
                 relId = relIdAttr(p, "id") ?: attrAnyNs(p, "id")
             }
         }
-        if (!relId.isNullOrEmpty()) appendRelImage(relId, inner, zip, rels, mediaCache)
+        if (!relId.isNullOrEmpty()) appendRelImage(relId, inner, zip, rels, mediaStore)
     }
 
     private fun appendRelImage(
@@ -559,11 +566,11 @@ object DocxToHtml {
         inner: StringBuilder,
         zip: ZipFile,
         rels: Map<String, OoxmlRel>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
     ) {
         val rel = rels[relId] ?: return
         val zipPath = OoxmlHelper.resolveZipPath("word/document.xml", rel.target)
-        val uri = OoxmlHelper.getMediaDataUri(zip, zipPath, mediaCache) ?: return
+        val uri = OoxmlHelper.getMediaAssetUrl(zip, zipPath, mediaStore) ?: return
         inner.append("<img loading=\"lazy\" decoding=\"async\" src=\"").append(uri).append("\" />")
     }
 
@@ -575,7 +582,7 @@ object DocxToHtml {
         styles: Map<String, StyleInfo>,
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         nestingDepth: Int = 0,
     ) {
         if (nestingDepth >= MAX_NESTING_DEPTH) {
@@ -605,7 +612,7 @@ object DocxToHtml {
                                 if (pev == XmlPullParser.START_TAG && p.name == "tblHeader") isHeader = true
                             }
                         }
-                        "tc" -> parseTableCell(p, rowSb, isHeader, zip, rels, styles, resolvedCache, numbering, mediaCache, nestingDepth + 1)
+                        "tc" -> parseTableCell(p, rowSb, isHeader, zip, rels, styles, resolvedCache, numbering, mediaStore, nestingDepth + 1)
                         else -> skipElement(p)
                     }
                 }
@@ -626,7 +633,7 @@ object DocxToHtml {
         styles: Map<String, StyleInfo>,
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         nestingDepth: Int = 0,
     ) {
         if (nestingDepth >= MAX_NESTING_DEPTH) {
@@ -660,12 +667,12 @@ object DocxToHtml {
                         }
                     }
                 }
-                "p" -> parseParagraph(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaCache, dummyStack) {
+                "p" -> parseParagraph(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaStore, dummyStack) {
                     while (dummyStack.size > it) cellBody.append("</").append(dummyStack.removeLast().first).append('>')
                 }
-                "tbl" -> parseTable(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaCache, nestingDepth + 1)
+                "tbl" -> parseTable(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaStore, nestingDepth + 1)
                 "sdt", "sdtContent", "ins" -> parseBodyChildren(
-                    p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaCache, dummyStack, nestingDepth + 1,
+                    p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaStore, dummyStack, nestingDepth + 1,
                 ) {
                     while (dummyStack.size > it) cellBody.append("</").append(dummyStack.removeLast().first).append('>')
                 }
@@ -687,8 +694,8 @@ object DocxToHtml {
         rowSb.append('>').append(if (cellBody.isEmpty()) "&nbsp;" else cellBody).append("</").append(tag).append('>')
     }
 
-    private fun loadStyles(zip: ZipFile): Map<String, StyleInfo> {
-        val entry = OoxmlHelper.findZipEntry(zip, "word/styles.xml") ?: return emptyMap()
+    private fun loadStyles(zip: ZipFile, zipIndex: Map<String, ZipEntry>): Map<String, StyleInfo> {
+        val entry = OoxmlHelper.findZipEntry(zip, "word/styles.xml", zipIndex) ?: return emptyMap()
         val dict = HashMap<String, StyleInfo>()
         zip.getInputStream(entry).use { stream ->
             val p = OoxmlHelper.newParser(stream)
@@ -788,8 +795,8 @@ object DocxToHtml {
         return resolved
     }
 
-    private fun loadNumbering(zip: ZipFile): Map<Pair<String, Int>, NumLevel> {
-        val entry = OoxmlHelper.findZipEntry(zip, "word/numbering.xml") ?: return emptyMap()
+    private fun loadNumbering(zip: ZipFile, zipIndex: Map<String, ZipEntry>): Map<Pair<String, Int>, NumLevel> {
+        val entry = OoxmlHelper.findZipEntry(zip, "word/numbering.xml", zipIndex) ?: return emptyMap()
         val absMap = HashMap<String, MutableMap<Int, NumLevel>>()
         val numToAbs = HashMap<String, String>()
         val result = HashMap<Pair<String, Int>, NumLevel>()

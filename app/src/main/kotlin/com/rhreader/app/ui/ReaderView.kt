@@ -39,6 +39,7 @@ import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 /** Pure timestamp-free key so HUD fades/taps never trigger spurious SQLite writes. */
 private data class PersistedReadingKey(
@@ -114,6 +115,7 @@ internal class ReaderView(
   private var hudShown = false
   private var themeToggleShown = false
   private var lastJumpOriginPage: Int? = null
+  private var lastSlideToggleMs = 0L
   private var bookmarks: List<Int> = emptyList()
 
   private val showLoadingRunnable = Runnable {
@@ -237,7 +239,11 @@ internal class ReaderView(
         if (targetIdx != currentPage) {
           lastJumpOriginPage = currentPage + 1
         }
-        pdfCanvasView?.jumpToPage(targetIdx)
+        if (isPdf) {
+          pdfCanvasView?.jumpToPage(targetIdx)
+        } else {
+          jumpToHtmlSlide(targetIdx)
+        }
         pulseHud(force = true)
       },
       onToggleSinglePageMode = {
@@ -356,18 +362,29 @@ internal class ReaderView(
     jumpOverlay?.let { if (it.visibility == VISIBLE) it.applyReadingMode(mode) }
     pdfCanvasView?.setReadingMode(mode)
 
-    // Re-wrap HTML in <1ms on a background thread without re-parsing XML/ZIP!
+    // Re-wrap HTML in <1ms without re-parsing XML/ZIP or re-encoding Base64 images!
     val compiled = compiledHtml
     val activeWeb = webView
     if (compiled != null && activeWeb != null) {
       val gen = htmlRenderGen.incrementAndGet()
+      val isDeckSingle = singlePageMode && compiled.isSlideDeck && compiled.slides.isNotEmpty()
+      val slideIdx = currentPage
       ioExecutor.execute {
         runCatching {
           if (cancelled.get() || htmlRenderGen.get() != gen) return@runCatching
-          val nextHtml = compiled.render(mode, singlePageMode)
+          val nextHtml = if (isDeckSingle) {
+            compiled.renderSingleSlideForWebView(slideIdx, mode)
+          } else {
+            compiled.renderForWebView(mode, singlePageMode = false)
+          }
           mainHandler.post {
             if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == mode) {
-              activeWeb.loadDocumentHtml(nextHtml, mode, initialScrollY = 0, horizontalMode = singlePageMode && compiled.isSlideDeck)
+              activeWeb.loadDocumentHtml(
+                html = nextHtml,
+                readingMode = mode,
+                initialScrollY = 0,
+                singleSlideMode = isDeckSingle,
+              )
             }
           }
         }
@@ -509,14 +526,23 @@ internal class ReaderView(
           val compiled = compileFuture.get()
           if (cancelled.get()) return@Runnable
           val restoredScrollY = saved?.scrollY ?: 0
-          val restoredSingle = (saved?.singlePageMode == true) && compiled.isSlideDeck
+          val restoredSingle = (saved?.singlePageMode == true) && compiled.isSlideDeck && compiled.slides.isNotEmpty()
+          val restoredSlide = if (compiled.slides.isNotEmpty()) {
+            (saved?.pageIndex ?: 0).coerceIn(0, compiled.slides.lastIndex)
+          } else {
+            0
+          }
           val effectiveMode = saved?.savedReadingMode
             ?: if (saved?.darkMode == true) ReadingMode.DARK else defaultOpenMode
-          val firstHtml = compiled.render(effectiveMode, restoredSingle)
+          val firstHtml = if (restoredSingle) {
+            compiled.renderSingleSlideForWebView(restoredSlide, effectiveMode)
+          } else {
+            compiled.renderForWebView(effectiveMode, singlePageMode = false)
+          }
           mainHandler.post {
             if (cancelled.get()) return@post
             syncInitialResolvedMode(effectiveMode)
-            mountHtmlViewer(compiled, firstHtml, effectiveMode, restoredScrollY, restoredSingle)
+            mountHtmlViewer(compiled, firstHtml, effectiveMode, restoredScrollY, restoredSlide, restoredSingle)
           }
         } catch (_: InterruptedException) {
           compileFuture.cancel(true)
@@ -616,16 +642,23 @@ internal class ReaderView(
     firstHtml: String,
     initialOpenMode: ReadingMode,
     restoredScrollY: Int,
+    restoredSlideIndex: Int,
     restoredSingle: Boolean,
   ) {
     activeFutures.clear()
     removeLoadingOverlay()
     compiledHtml = compiled
     zoom = 1f
-    currentPage = 0
-    totalPages = 0
+    val slideCount = if (compiled.isSlideDeck) compiled.slides.size else 0
+    totalPages = slideCount
+    currentPage = if (slideCount > 0) restoredSlideIndex.coerceIn(0, slideCount - 1) else 0
     scrollY = restoredScrollY
-    singlePageMode = restoredSingle
+    singlePageMode = restoredSingle && slideCount > 0
+    htmlProgress = if (slideCount > 1) {
+      currentPage.toFloat() / (slideCount - 1).toFloat()
+    } else {
+      0f
+    }
     stateLoaded = true
 
     val wv = runCatching {
@@ -635,18 +668,27 @@ internal class ReaderView(
           val moved = nextY != scrollY
           scrollY = nextY
           htmlProgress = progress
-          hudPill.updateProgress(progress, singlePageMode = singlePageMode && compiled.isSlideDeck, onClickPill = { onHudPillClicked() })
+          if (compiled.isSlideDeck && totalPages > 0 && !singlePageMode) {
+            val estSlide = (progress * (totalPages - 1)).roundToInt().coerceIn(0, totalPages - 1)
+            currentPage = estSlide
+          }
+          updateHtmlHud()
           if (moved) {
             pulseHud(force = false)
             schedulePersistIfChanged()
           }
         },
         onSingleTapCallback = { toggleHudOnTap() },
-        onDoubleTapCallback = if (compiled.isSlideDeck) {
-          {
+        onDoubleTapCallback = if (compiled.isSlideDeck && slideCount > 0) {
+          { tapDocFrac ->
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            toggleHtmlSlideSinglePageMode()
+            toggleHtmlSlideSinglePageMode(tappedDocFraction = tapDocFrac)
           }
+        } else {
+          null
+        },
+        onSlideSwipeCallback = if (compiled.isSlideDeck && slideCount > 1) {
+          { delta -> stepHtmlSlide(delta) }
         } else {
           null
         },
@@ -656,6 +698,7 @@ internal class ReaderView(
       return
     }
     webView = wv
+    wv.setMediaAssets(compiled.mediaAssets)
     if (!compiled.isSlideDeck) {
       wv.setDocumentTextZoom(prefs.officeTextScale)
     }
@@ -663,16 +706,55 @@ internal class ReaderView(
       topMargin = topInsetPx
       bottomMargin = bottomInsetPx
     }
-    wv.alpha = 0f
+    if (!compiled.isSlideDeck) {
+      wv.alpha = 0f
+    }
     addView(wv, 0, lp)
-    wv.animate().alpha(1f).setDuration(55L).setInterpolator(SnappyOutInterpolator).start()
+    if (!compiled.isSlideDeck) {
+      wv.animate().alpha(1f).setDuration(55L).setInterpolator(SnappyOutInterpolator).start()
+    }
 
-    val htmlToLoad = if (readingMode == initialOpenMode && !singlePageMode) firstHtml else compiled.render(readingMode, singlePageMode)
-    wv.loadDocumentHtml(htmlToLoad, readingMode, restoredScrollY, horizontalMode = singlePageMode && compiled.isSlideDeck)
-    hudPill.updateProgress(htmlProgress, singlePageMode = singlePageMode && (compiledHtml?.isSlideDeck == true), onClickPill = { onHudPillClicked() })
+    val isDeckSingle = singlePageMode && compiled.isSlideDeck && slideCount > 0
+    val htmlToLoad = when {
+      readingMode == initialOpenMode -> firstHtml
+      isDeckSingle -> compiled.renderSingleSlideForWebView(currentPage, readingMode)
+      else -> compiled.renderForWebView(readingMode, singlePageMode = false)
+    }
+    val targetFrac = if (!isDeckSingle && slideCount > 1 && restoredScrollY <= 0 && currentPage > 0) {
+      currentPage.toFloat() / (slideCount - 1).toFloat()
+    } else {
+      null
+    }
+    wv.loadDocumentHtml(
+      html = htmlToLoad,
+      readingMode = readingMode,
+      initialScrollY = restoredScrollY,
+      singleSlideMode = isDeckSingle,
+      targetFraction = targetFrac,
+    )
+    updateHtmlHud()
     pulseHud(force = true)
     showThemeToggle(autoHideMs = 5000L)
     schedulePersistIfChanged()
+  }
+
+  private fun updateHtmlHud() {
+    val isDeck = compiledHtml?.isSlideDeck == true
+    if (isDeck && totalPages > 0) {
+      hudPill.updatePaginated(
+        currentPageOneBased = (currentPage + 1).coerceIn(1, totalPages),
+        totalPages = totalPages,
+        zoom = 1f,
+        singlePageMode = singlePageMode,
+        onClickPill = { onHudPillClicked() },
+      )
+    } else {
+      hudPill.updateProgress(
+        fraction = htmlProgress,
+        singlePageMode = false,
+        onClickPill = { onHudPillClicked() },
+      )
+    }
   }
 
   private fun setContentBlur(blurred: Boolean) {
@@ -687,27 +769,106 @@ internal class ReaderView(
     webView?.setRenderEffect(effect)
   }
 
-  private fun toggleHtmlSlideSinglePageMode() {
+  private fun toggleHtmlSlideSinglePageMode(tappedDocFraction: Float? = null) {
     val compiled = compiledHtml ?: return
-    if (!compiled.isSlideDeck) return
+    if (!compiled.isSlideDeck || compiled.slides.isEmpty()) return
+    val now = android.os.SystemClock.uptimeMillis()
+    if (now - lastSlideToggleMs < 240L) return
+    lastSlideToggleMs = now
+
     val nextSingle = !singlePageMode
+    if (nextSingle && tappedDocFraction != null && totalPages > 0) {
+      currentPage = (tappedDocFraction * totalPages).toInt().coerceIn(0, totalPages - 1)
+    }
     singlePageMode = nextSingle
     val targetMode = readingMode
-    hudPill.updateProgress(htmlProgress, singlePageMode = nextSingle, onClickPill = { onHudPillClicked() })
+    val targetSlide = currentPage.coerceIn(0, compiled.slides.lastIndex)
+    if (totalPages > 1) {
+      htmlProgress = targetSlide.toFloat() / (totalPages - 1).toFloat()
+    }
+    updateHtmlHud()
     pulseHud(force = true)
     schedulePersistIfChanged()
+
     val gen = htmlRenderGen.incrementAndGet()
-    ioExecutor.execute {
-      runCatching {
-        if (cancelled.get() || htmlRenderGen.get() != gen) return@runCatching
-        val nextHtml = compiled.render(targetMode, nextSingle)
-        mainHandler.post {
-          if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == targetMode && singlePageMode == nextSingle) {
-            webView?.loadDocumentHtml(nextHtml, targetMode, initialScrollY = 0, horizontalMode = nextSingle)
+    if (nextSingle) {
+      // Single-Slide Focus mode builds a tiny ~2 KB HTML fragment instantaneously (< 0.1 ms)!
+      val slideHtml = compiled.renderSingleSlideForWebView(targetSlide, targetMode)
+      webView?.loadDocumentHtml(
+        html = slideHtml,
+        readingMode = targetMode,
+        initialScrollY = 0,
+        singleSlideMode = true,
+      )
+    } else {
+      val restoreFrac = if (totalPages > 1) targetSlide.toFloat() / (totalPages - 1).toFloat() else 0f
+      ioExecutor.execute {
+        runCatching {
+          if (cancelled.get() || htmlRenderGen.get() != gen) return@runCatching
+          val nextHtml = compiled.renderForWebView(targetMode, singlePageMode = false)
+          mainHandler.post {
+            if (!cancelled.get() && htmlRenderGen.get() == gen && readingMode == targetMode && !singlePageMode) {
+              webView?.loadDocumentHtml(
+                html = nextHtml,
+                readingMode = targetMode,
+                initialScrollY = 0,
+                singleSlideMode = false,
+                targetFraction = restoreFrac,
+              )
+            }
           }
         }
       }
     }
+  }
+
+  private fun stepHtmlSlide(delta: Int): Boolean {
+    val compiled = compiledHtml ?: return false
+    if (!compiled.isSlideDeck || !singlePageMode || compiled.slides.size <= 1) return false
+    val nextIdx = (currentPage + delta).coerceIn(0, compiled.slides.lastIndex)
+    if (nextIdx == currentPage) return false
+    currentPage = nextIdx
+    htmlProgress = nextIdx.toFloat() / (compiled.slides.size - 1).toFloat()
+    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    val slideHtml = compiled.renderSingleSlideForWebView(nextIdx, readingMode)
+    webView?.loadDocumentHtml(
+      html = slideHtml,
+      readingMode = readingMode,
+      initialScrollY = 0,
+      singleSlideMode = true,
+      slideEnterDirection = delta,
+    )
+    updateHtmlHud()
+    pulseHud(force = true)
+    schedulePersistIfChanged()
+    return true
+  }
+
+  private fun jumpToHtmlSlide(targetIdx: Int) {
+    val compiled = compiledHtml ?: return
+    if (!compiled.isSlideDeck || compiled.slides.isEmpty()) return
+    val safeIdx = targetIdx.coerceIn(0, compiled.slides.lastIndex)
+    val delta = if (safeIdx > currentPage) 1 else if (safeIdx < currentPage) -1 else 0
+    currentPage = safeIdx
+    htmlProgress = if (compiled.slides.size > 1) safeIdx.toFloat() / (compiled.slides.size - 1).toFloat() else 0f
+    if (singlePageMode) {
+      val slideHtml = compiled.renderSingleSlideForWebView(safeIdx, readingMode)
+      webView?.loadDocumentHtml(
+        html = slideHtml,
+        readingMode = readingMode,
+        initialScrollY = 0,
+        singleSlideMode = true,
+        slideEnterDirection = delta,
+      )
+    } else {
+      val wv = webView
+      if (wv != null && compiled.slides.size > 1) {
+        val targetY = (htmlProgress * wv.maxVerticalScroll).roundToInt().coerceAtLeast(0)
+        wv.scrollTo(0, targetY)
+      }
+    }
+    updateHtmlHud()
+    schedulePersistIfChanged()
   }
 
   private fun toggleBookmark(pageZeroBased: Int): List<Int> {
@@ -770,6 +931,8 @@ internal class ReaderView(
         textZoomPercent = webView?.getDocumentTextZoom() ?: prefs.officeTextScale,
         documentTitle = displayName,
         canShare = uri.scheme != "file",
+        currentSlideOneBased = if (isDeck && totalPages > 0) currentPage + 1 else 0,
+        totalSlides = if (isDeck) totalPages else 0,
       )
     }
     showThemeToggle(autoHideMs = 0L)

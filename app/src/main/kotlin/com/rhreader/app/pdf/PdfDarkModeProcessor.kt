@@ -6,16 +6,15 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin, low-memory Smart Dark Mode processor for rasterized PDF pages:
+ * Pure-Kotlin, low-memory Smart Dark Mode & Visual-Comfort Paper Mode processor for rasterized PDF pages:
  * 1. Leaves already-dark PDFs (dark slides/notes) 100% untouched.
  * 2. Leaves full-bleed color photos/covers/comics un-inverted (gentle 96% dim).
- * 3. Detects embedded photos & raster figures via single-pass adaptive paper-color block analysis + BFS,
- *    preserving true colors with pixel-exact halo-free boundaries and caption protection.
+ * 3. Detects embedded photos & figures via dual-tier block analysis:
+ *      - High-precision photo seed BFS (rejects flat pastel/gray code & callout boxes).
+ *      - Contiguous off-paper backdrop growth (preserves studio walls & overlaid photo text cleanly).
+ *      - Solid rectangle reconstruction + enclosed hole fill + pixel-exact straight edge snapping.
  * 4. Applies exact HSL hue-preserving lightness reflection to text, paper, and vector graphics
- *    so white paper becomes obsidian (#0E1016), black ink becomes soft off-white, and colored
- *    headings/diagrams retain their true hue.
- *
- * Uses horizontal strip buffers (~250-500 KB) so max-zoom pages never cause GC spikes or OOM.
+ *    so white paper becomes obsidian (#0E1016) and colored headings/diagrams retain their true hue.
  */
 internal object PdfDarkModeProcessor {
   private const val STRIP_ROWS = 64
@@ -23,6 +22,14 @@ internal object PdfDarkModeProcessor {
   private const val CELL_RIM: Byte = 1
   private const val CELL_CORE: Byte = 2
   private const val CELL_EXT_RING: Byte = 3
+  private const val MAX_PHOTO_RECTS = 32
+
+  private data class PhotoRect(
+    var x0: Int,
+    var y0: Int,
+    var x1: Int,
+    var y1: Int,
+  )
 
   fun applyInPlace(bitmap: Bitmap) {
     val width = bitmap.width
@@ -135,12 +142,13 @@ internal object PdfDarkModeProcessor {
       return
     }
 
-    // Pass 2: Coarse block-grid embedded image/photo detector.
+    // Pass 2: Coarse block-grid embedded image/photo + subtle off-paper backdrop detector.
     val block = maxOf(12, width / 64)
     val gw = (width + block - 1) / block
     val gh = (height + block - 1) / block
     val totalCells = gw * gh
     val grid = BooleanArray(totalCells)
+    val offPaperBg = BooleanArray(totalCells)
     val blockSat = IntArray(totalCells)
     val blockLumaMask = IntArray(totalCells)
     val blockAvgLuma = IntArray(totalCells)
@@ -172,6 +180,7 @@ internal object PdfDarkModeProcessor {
         val xs3 = x1
 
         var nonPaper = 0
+        var offPaperPx = 0
         var colorful = 0
         var trueMid = 0
         var midTone = 0
@@ -196,10 +205,12 @@ internal object PdfDarkModeProcessor {
             val mx = maxOf(r, maxOf(g, b))
             val mn = minOf(r, minOf(g, b))
             val luma = (r * 77 + g * 150 + b * 29) ushr 8
+            val dr = abs(r - bgR)
+            val dg = abs(g - bgG)
+            val db = abs(b - bgB)
 
-            if (abs(r - bgR) > 22 || abs(g - bgG) > 22 || abs(b - bgB) > 22) {
-              nonPaper++
-            }
+            if (dr >= 7 || dg >= 7 || db >= 7) offPaperPx++
+            if (dr > 22 || dg > 22 || db > 22) nonPaper++
             if (mx - mn >= 22) colorful++
             if (luma in 50..226) trueMid++
             if (luma in 20..236) midTone++
@@ -210,13 +221,16 @@ internal object PdfDarkModeProcessor {
           }
         }
 
-        if (nonPaper < 11) continue
-        val avgL = lumaSum ushr 4
+        val idx = gy * gw + gx
+        val paperPx = 16 - offPaperPx
+        if (offPaperPx >= 12 && !(paperPx >= 5 && veryDark >= 2 && colorful == 0)) {
+          offPaperBg[idx] = true
+        }
 
-        // Bimodal text-on-pastel guard: bright uniform pastel (>226) + dark ink with near-zero midtones.
+        if (nonPaper < 11) continue
         if (brightPastel >= 9 && trueMid <= 1) continue
 
-        val idx = gy * gw + gx
+        val avgL = lumaSum ushr 4
         blockSat[idx] = colorful
         blockLumaMask[idx] = lumaMask
         blockAvgLuma[idx] = avgL
@@ -231,11 +245,11 @@ internal object PdfDarkModeProcessor {
       }
     }
 
-    // Pass 3: Connected components (BFS) to keep real embedded photos & discard tiny text/icon noise.
+    // Pass 3a: Connected components (BFS) on photo seeds (rejects flat pastel/gray text boxes).
     val visited = BooleanArray(totalCells)
-    val keepMask = BooleanArray(totalCells)
+    val seedMask = BooleanArray(totalCells)
     val queue = IntArray(totalCells)
-    var hasKeptRegions = false
+    var hasSeeds = false
 
     for (start in 0 until totalCells) {
       if (!grid[start] || visited[start]) continue
@@ -296,23 +310,176 @@ internal object PdfDarkModeProcessor {
       val avgCompSat = satSum.toFloat() / cnt.toFloat()
       val avgTrueMid = midSum.toFloat() / cnt.toFloat()
 
-      // Reject flat bright pastel boxes & flat monochrome gray text boxes; keep all real photos & portraits.
       if (avgCompLuma > 220 && avgTrueMid < 2.0f) continue
       if (avgCompSat < 3.0f && distinctBuckets < 3 && avgCompLuma > 85) continue
 
-      hasKeptRegions = true
-      if (cnt * 100 >= bw * bh * 55) {
-        for (ry in minY..maxY) {
-          val rowBase = ry * gw
-          for (rx in minX..maxX) keepMask[rowBase + rx] = true
+      hasSeeds = true
+      for (k in 0 until cnt) seedMask[queue[k]] = true
+    }
+
+    // Fast path: pure text/vector page
+    if (!hasSeeds) {
+      val stripBuf = IntArray(width * minOf(STRIP_ROWS, height))
+      var y = 0
+      while (y < height) {
+        val rows = minOf(STRIP_ROWS, height - y)
+        bitmap.getPixels(stripBuf, 0, width, 0, y, width, rows)
+        val count = width * rows
+        for (i in 0 until count) stripBuf[i] = invertLightnessPreserveHue(stripBuf[i])
+        bitmap.setPixels(stripBuf, 0, width, 0, y, width, rows)
+        y += rows
+      }
+      return
+    }
+
+    // Pass 3b: Grow confirmed seeds across contiguous off-paper photo backdrops + reconstruct solid rects.
+    val growVisited = BooleanArray(totalCells)
+    val keepMask = BooleanArray(totalCells)
+    val gridRects = ArrayList<PhotoRect>(8)
+    var hasIrregular = false
+
+    for (start in 0 until totalCells) {
+      if (!seedMask[start] || growVisited[start]) continue
+      var qHead = 0
+      var qTail = 0
+      queue[qTail++] = start
+      growVisited[start] = true
+
+      var minX = start % gw
+      var maxX = minX
+      var minY = start / gw
+      var maxY = minY
+      var sMinX = minX; var sMaxX = minX; var sMinY = minY; var sMaxY = minY
+      var seedCnt = 0
+
+      while (qHead < qTail) {
+        val cur = queue[qHead++]
+        val cy = cur / gw
+        val cx = cur % gw
+        if (cx < minX) minX = cx
+        if (cx > maxX) maxX = cx
+        if (cy < minY) minY = cy
+        if (cy > maxY) maxY = cy
+        if (seedMask[cur]) {
+          seedCnt++
+          if (cx < sMinX) sMinX = cx
+          if (cx > sMaxX) sMaxX = cx
+          if (cy < sMinY) sMinY = cy
+          if (cy > sMaxY) sMaxY = cy
         }
+
+        if (cx > 0) {
+          val n = cur - 1
+          if ((seedMask[n] || grid[n] || offPaperBg[n]) && !growVisited[n]) {
+            growVisited[n] = true; queue[qTail++] = n
+          }
+        }
+        if (cx + 1 < gw) {
+          val n = cur + 1
+          if ((seedMask[n] || grid[n] || offPaperBg[n]) && !growVisited[n]) {
+            growVisited[n] = true; queue[qTail++] = n
+          }
+        }
+        if (cy > 0) {
+          val n = cur - gw
+          if ((seedMask[n] || grid[n] || offPaperBg[n]) && !growVisited[n]) {
+            growVisited[n] = true; queue[qTail++] = n
+          }
+        }
+        if (cy + 1 < gh) {
+          val n = cur + gw
+          if ((seedMask[n] || grid[n] || offPaperBg[n]) && !growVisited[n]) {
+            growVisited[n] = true; queue[qTail++] = n
+          }
+        }
+      }
+
+      val grownCnt = qTail
+      val runaway = (grownCnt > (totalCells * 85) / 100 && colorFrac < 0.12f)
+      if (runaway) {
+        val sbw = sMaxX - sMinX + 1
+        val sbh = sMaxY - sMinY + 1
+        if (seedCnt * 100 >= sbw * sbh * 45 && gridRects.size < MAX_PHOTO_RECTS) {
+          gridRects.add(PhotoRect(sMinX, sMinY, sMaxX, sMaxY))
+        } else {
+          hasIrregular = true
+          for (k in 0 until grownCnt) {
+            if (seedMask[queue[k]]) keepMask[queue[k]] = true
+          }
+        }
+        continue
+      }
+
+      val bw = maxX - minX + 1
+      val bh = maxY - minY + 1
+      if (grownCnt * 100 >= bw * bh * 40 && gridRects.size < MAX_PHOTO_RECTS) {
+        gridRects.add(PhotoRect(minX, minY, maxX, maxY))
       } else {
-        for (k in 0 until cnt) keepMask[queue[k]] = true
+        hasIrregular = true
+        for (k in 0 until grownCnt) keepMask[queue[k]] = true
+        for (ry in (minY + 1) until maxY) {
+          val rb = ry * gw
+          var firstX = maxX + 1
+          var lastX = minX
+          for (rx in minX..maxX) {
+            if (keepMask[rb + rx]) {
+              if (firstX > maxX) firstX = rx
+              lastX = rx
+            }
+          }
+          if (firstX < lastX) {
+            for (rx in (firstX + 1) until lastX) {
+              if (!keepMask[rb + rx]) {
+                var hasAbove = false
+                var hasBelow = false
+                for (ay in minY until ry) {
+                  if (keepMask[ay * gw + rx]) { hasAbove = true; break }
+                }
+                if (hasAbove) {
+                  for (by in (ry + 1)..maxY) {
+                    if (keepMask[by * gw + rx]) { hasBelow = true; break }
+                  }
+                }
+                if (hasAbove && hasBelow) keepMask[rb + rx] = true
+              }
+            }
+          }
+        }
       }
     }
 
-    // Build halo-free boundary map: CORE (100% preserved), RIM (paper margin cleaned), EXT_RING (photo straddle preserved, black captions inverted).
-    val cellType = if (hasKeptRegions) ByteArray(totalCells) else null
+    // Merge strictly overlapping grid rectangles before pixel snapping.
+    var mergedAny = true
+    while (mergedAny && gridRects.size > 1) {
+      mergedAny = false
+      outerMerge@ for (i in gridRects.indices) {
+        for (j in (i + 1) until gridRects.size) {
+          val a = gridRects[i]
+          val b = gridRects[j]
+          if (a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1) {
+            a.x0 = minOf(a.x0, b.x0)
+            a.y0 = minOf(a.y0, b.y0)
+            a.x1 = maxOf(a.x1, b.x1)
+            a.y1 = maxOf(a.y1, b.y1)
+            gridRects.removeAt(j)
+            mergedAny = true
+            break@outerMerge
+          }
+        }
+      }
+    }
+
+    // Snap each solid photo rectangle to exact 1-pixel straight boundaries + compute adaptive night dim.
+    val pxRects = ArrayList<PhotoRect>(gridRects.size)
+    val pxDimMul = IntArray(gridRects.size)
+    for ((ri, gr) in gridRects.withIndex()) {
+      val snapped = snapPhotoRect(bitmap, rowBuf, width, height, block, bgR, bgG, bgB, gr)
+      pxRects.add(snapped)
+      pxDimMul[ri] = computeRectDimFactor(bitmap, snapped)
+    }
+
+    // Build halo-free cell map only when irregular non-rectangular shapes also exist.
+    val cellType = if (hasIrregular) ByteArray(totalCells) else null
     if (cellType != null) {
       for (gy in 0 until gh) {
         val rowBase = gy * gw
@@ -348,6 +515,9 @@ internal object PdfDarkModeProcessor {
 
     // Pass 4: Strip-based pixel transform (~500 KB buffer, zero per-pixel allocations).
     val stripBuf = IntArray(width * minOf(STRIP_ROWS, height))
+    val segX0 = IntArray(MAX_PHOTO_RECTS)
+    val segX1 = IntArray(MAX_PHOTO_RECTS)
+    val segMul = IntArray(MAX_PHOTO_RECTS)
     var y = 0
     while (y < height) {
       val rows = minOf(STRIP_ROWS, height - y)
@@ -355,57 +525,79 @@ internal object PdfDarkModeProcessor {
 
       for (row in 0 until rows) {
         val py = y + row
-        val gyBase = (py / block) * gw
         val off = row * width
 
-        if (cellType == null) {
-          for (x in 0 until width) {
-            stripBuf[off + x] = invertLightnessPreserveHue(stripBuf[off + x])
+        var segN = 0
+        for ((ri, r) in pxRects.withIndex()) {
+          if (py in r.y0..r.y1 && segN < MAX_PHOTO_RECTS) {
+            segX0[segN] = r.x0
+            segX1[segN] = r.x1
+            segMul[segN] = pxDimMul[ri]
+            segN++
           }
-        } else {
-          var gx = 0
-          var x = 0
-          while (x < width) {
-            val endX = minOf(width, x + block)
-            when (cellType[gyBase + gx]) {
-              CELL_CORE -> {
-                for (pxIdx in (off + x) until (off + endX)) {
-                  stripBuf[pxIdx] = dimTrueColor(stripBuf[pxIdx])
-                }
+        }
+
+        if (cellType == null) {
+          if (segN == 0) {
+            for (x in 0 until width) stripBuf[off + x] = invertLightnessPreserveHue(stripBuf[off + x])
+          } else {
+            for (a in 1 until segN) {
+              val kx0 = segX0[a]; val kx1 = segX1[a]; val km = segMul[a]
+              var b = a
+              while (b > 0 && segX0[b - 1] > kx0) {
+                segX0[b] = segX0[b - 1]; segX1[b] = segX1[b - 1]; segMul[b] = segMul[b - 1]; b--
               }
-              CELL_RIM -> {
-                for (pxIdx in (off + x) until (off + endX)) {
-                  val px = stripBuf[pxIdx]
-                  val r = (px ushr 16) and 0xFF
-                  val g = (px ushr 8) and 0xFF
-                  val b = px and 0xFF
-                  val isPaper = abs(r - bgR) <= 14 && abs(g - bgG) <= 14 && abs(b - bgB) <= 14
-                  stripBuf[pxIdx] = if (isPaper) invertLightnessPreserveHue(px) else dimTrueColor(px)
-                }
-              }
-              CELL_EXT_RING -> {
-                for (pxIdx in (off + x) until (off + endX)) {
-                  val px = stripBuf[pxIdx]
-                  val r = (px ushr 16) and 0xFF
-                  val g = (px ushr 8) and 0xFF
-                  val b = px and 0xFF
-                  val isPaper = abs(r - bgR) <= 14 && abs(g - bgG) <= 14 && abs(b - bgB) <= 14
-                  val mx = maxOf(r, maxOf(g, b))
-                  val mn = minOf(r, minOf(g, b))
-                  val luma = (r * 77 + g * 150 + b * 29) ushr 8
-                  val isNeutralBlackInk = luma < 52 && (mx - mn) < 18
-                  stripBuf[pxIdx] =
-                    if (isPaper || isNeutralBlackInk) invertLightnessPreserveHue(px) else dimTrueColor(px)
-                }
-              }
-              else -> {
-                for (pxIdx in (off + x) until (off + endX)) {
-                  stripBuf[pxIdx] = invertLightnessPreserveHue(stripBuf[pxIdx])
-                }
+              segX0[b] = kx0; segX1[b] = kx1; segMul[b] = km
+            }
+            var curX = 0
+            for (s in 0 until segN) {
+              val rx0 = maxOf(curX, segX0[s])
+              val rx1 = segX1[s]
+              val mul = segMul[s]
+              for (x in curX until rx0) stripBuf[off + x] = invertLightnessPreserveHue(stripBuf[off + x])
+              if (rx1 >= rx0) {
+                for (x in rx0..rx1) stripBuf[off + x] = dimTrueColorMul(stripBuf[off + x], mul)
+                curX = rx1 + 1
               }
             }
-            x = endX
-            gx++
+            for (x in curX until width) stripBuf[off + x] = invertLightnessPreserveHue(stripBuf[off + x])
+          }
+        } else {
+          val gyBase = (py / block) * gw
+          for (x in 0 until width) {
+            var matchedMul = 0
+            for (s in 0 until segN) {
+              if (x in segX0[s]..segX1[s]) { matchedMul = segMul[s]; break }
+            }
+            val pxIdx = off + x
+            if (matchedMul > 0) {
+              stripBuf[pxIdx] = dimTrueColorMul(stripBuf[pxIdx], matchedMul)
+              continue
+            }
+            when (cellType[gyBase + (x / block)]) {
+              CELL_CORE -> stripBuf[pxIdx] = dimTrueColor(stripBuf[pxIdx])
+              CELL_RIM -> {
+                val px = stripBuf[pxIdx]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val isPaper = abs(r - bgR) <= 14 && abs(g - bgG) <= 14 && abs(b - bgB) <= 14
+                stripBuf[pxIdx] = if (isPaper) invertLightnessPreserveHue(px) else dimTrueColor(px)
+              }
+              CELL_EXT_RING -> {
+                val px = stripBuf[pxIdx]
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val isPaper = abs(r - bgR) <= 14 && abs(g - bgG) <= 14 && abs(b - bgB) <= 14
+                val mx = maxOf(r, maxOf(g, b))
+                val mn = minOf(r, minOf(g, b))
+                val luma = (r * 77 + g * 150 + b * 29) ushr 8
+                val isNeutralBlackInk = luma < 52 && (mx - mn) < 18
+                stripBuf[pxIdx] = if (isPaper || isNeutralBlackInk) invertLightnessPreserveHue(px) else dimTrueColor(px)
+              }
+              else -> stripBuf[pxIdx] = invertLightnessPreserveHue(stripBuf[pxIdx])
+            }
           }
         }
       }
@@ -413,6 +605,125 @@ internal object PdfDarkModeProcessor {
       bitmap.setPixels(stripBuf, 0, width, 0, y, width, rows)
       y += rows
     }
+    for ((ri, r) in pxRects.withIndex()) {
+      cleanRectCorners(bitmap, r, bgR, bgG, bgB, pxDimMul[ri])
+    }
+  }
+
+  private fun countRowNonPaper(
+    bitmap: Bitmap,
+    rowBuf: IntArray,
+    y: Int,
+    x0: Int,
+    x1: Int,
+    bgR: Int,
+    bgG: Int,
+    bgB: Int,
+    samples: Int,
+  ): Int {
+    val span = (x1 - x0).coerceAtLeast(0)
+    val len = span + 1
+    bitmap.getPixels(rowBuf, 0, len, x0, y, len, 1)
+    var hits = 0
+    for (i in 0 until samples) {
+      val off = if (samples > 1) (span * i) / (samples - 1) else 0
+      val px = rowBuf[off]
+      val r = (px ushr 16) and 0xFF
+      val g = (px ushr 8) and 0xFF
+      val b = px and 0xFF
+      if (abs(r - bgR) >= 7 || abs(g - bgG) >= 7 || abs(b - bgB) >= 7) hits++
+    }
+    return hits
+  }
+
+  private fun countColNonPaper(
+    bitmap: Bitmap,
+    x: Int,
+    y0: Int,
+    y1: Int,
+    bgR: Int,
+    bgG: Int,
+    bgB: Int,
+    samples: Int,
+  ): Int {
+    val span = (y1 - y0).coerceAtLeast(0)
+    var hits = 0
+    for (i in 0 until samples) {
+      val y = y0 + if (samples > 1) (span * i) / (samples - 1) else 0
+      val px = bitmap.getPixel(x, y)
+      val r = (px ushr 16) and 0xFF
+      val g = (px ushr 8) and 0xFF
+      val b = px and 0xFF
+      if (abs(r - bgR) >= 7 || abs(g - bgG) >= 7 || abs(b - bgB) >= 7) hits++
+    }
+    return hits
+  }
+
+  private fun snapPhotoRect(
+    bitmap: Bitmap,
+    rowBuf: IntArray,
+    width: Int,
+    height: Int,
+    block: Int,
+    bgR: Int,
+    bgG: Int,
+    bgB: Int,
+    gr: PhotoRect,
+  ): PhotoRect {
+    var px0 = gr.x0 * block
+    var py0 = gr.y0 * block
+    var px1 = minOf(width - 1, (gr.x1 + 1) * block - 1)
+    var py1 = minOf(height - 1, (gr.y1 + 1) * block - 1)
+
+    if (countRowNonPaper(bitmap, rowBuf, py0, px0, px1, bgR, bgG, bgB, 32) >= 4) {
+      var steps = 0
+      while (py0 > 0 && steps < block && countRowNonPaper(bitmap, rowBuf, py0 - 1, px0, px1, bgR, bgG, bgB, 32) >= 4) {
+        py0--; steps++
+      }
+    } else {
+      var steps = 0
+      while (py0 < py1 && steps < block && countRowNonPaper(bitmap, rowBuf, py0, px0, px1, bgR, bgG, bgB, 48) < 2) {
+        py0++; steps++
+      }
+    }
+
+    if (countRowNonPaper(bitmap, rowBuf, py1, px0, px1, bgR, bgG, bgB, 32) >= 4) {
+      var steps = 0
+      while (py1 + 1 < height && steps < block && countRowNonPaper(bitmap, rowBuf, py1 + 1, px0, px1, bgR, bgG, bgB, 32) >= 4) {
+        py1++; steps++
+      }
+    } else {
+      var steps = 0
+      while (py1 > py0 && steps < block && countRowNonPaper(bitmap, rowBuf, py1, px0, px1, bgR, bgG, bgB, 48) < 2) {
+        py1--; steps++
+      }
+    }
+
+    if (countColNonPaper(bitmap, px0, py0, py1, bgR, bgG, bgB, 32) >= 4) {
+      var steps = 0
+      while (px0 > 0 && steps < block && countColNonPaper(bitmap, px0 - 1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
+        px0--; steps++
+      }
+    } else {
+      var steps = 0
+      while (px0 < px1 && steps < block && countColNonPaper(bitmap, px0, py0, py1, bgR, bgG, bgB, 48) < 2) {
+        px0++; steps++
+      }
+    }
+
+    if (countColNonPaper(bitmap, px1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
+      var steps = 0
+      while (px1 + 1 < width && steps < block && countColNonPaper(bitmap, px1 + 1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
+        px1++; steps++
+      }
+    } else {
+      var steps = 0
+      while (px1 > px0 && steps < block && countColNonPaper(bitmap, px1, py0, py1, bgR, bgG, bgB, 48) < 2) {
+        px1--; steps++
+      }
+    }
+
+    return PhotoRect(px0, py0, px1, py1)
   }
 
   private fun dimFullPageInPlace(bitmap: Bitmap, width: Int, height: Int) {
@@ -431,7 +742,7 @@ internal object PdfDarkModeProcessor {
   }
 
   private fun histogramPercentile(hist: IntArray, total: Int, pct: Int): Int {
-    val target = (total * pct) / 100
+    val target = ((total.toLong() * pct.toLong()) / 100L).toInt()
     var acc = 0
     for (i in 0..255) {
       acc += hist[i]
@@ -457,13 +768,74 @@ internal object PdfDarkModeProcessor {
     return (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
   }
 
-  /** Gentle 96% brightness attenuation for preserved photos with zero color inversion. */
-  internal fun dimTrueColor(argb: Int): Int {
-    val r = (((argb ushr 16) and 0xFF) * 246) ushr 8
-    val g = (((argb ushr 8) and 0xFF) * 246) ushr 8
-    val b = ((argb and 0xFF) * 246) ushr 8
+  private fun computeRectDimFactor(bitmap: Bitmap, r: PhotoRect): Int {
+    val w = (r.x1 - r.x0 + 1).coerceAtLeast(1)
+    val h = (r.y1 - r.y0 + 1).coerceAtLeast(1)
+    var lumaSum = 0
+    var count = 0
+    for (sy in 0 until 8) {
+      val py = r.y0 + if (h > 1) ((h - 1) * sy) / 7 else 0
+      for (sx in 0 until 8) {
+        val px = r.x0 + if (w > 1) ((w - 1) * sx) / 7 else 0
+        val argb = bitmap.getPixel(px, py)
+        val rr = (argb ushr 16) and 0xFF
+        val gg = (argb ushr 8) and 0xFF
+        val bb = argb and 0xFF
+        lumaSum += (rr * 77 + gg * 150 + bb * 29) ushr 8
+        count++
+      }
+    }
+    val avg = if (count > 0) lumaSum / count else 128
+    return if (avg > 165) 232 else 246
+  }
+
+  private fun cleanRectCorners(bitmap: Bitmap, r: PhotoRect, bgR: Int, bgG: Int, bgB: Int, dimMul: Int) {
+    val w = r.x1 - r.x0 + 1
+    val h = r.y1 - r.y0 + 1
+    if (w < 24 || h < 24) return
+    val maxR = minOf(10, minOf(w, h) / 8)
+    val expR = (bgR * dimMul) ushr 8
+    val expG = (bgG * dimMul) ushr 8
+    val expB = (bgB * dimMul) ushr 8
+    val obsidian = (0xFF shl 24) or (14 shl 16) or (16 shl 8) or 22
+
+    for (corner in 0 until 4) {
+      val cx0 = if ((corner and 1) != 0) r.x1 else r.x0
+      val cy0 = if ((corner and 2) != 0) r.y1 else r.y0
+      val cp = bitmap.getPixel(cx0, cy0)
+      if (abs(((cp ushr 16) and 0xFF) - expR) > 10 ||
+        abs(((cp ushr 8) and 0xFF) - expG) > 10 ||
+        abs((cp and 0xFF) - expB) > 10
+      ) {
+        continue
+      }
+      for (dy in 0 until maxR) {
+        val py = if ((corner and 2) != 0) r.y1 - dy else r.y0 + dy
+        for (dx in 0 until (maxR - dy)) {
+          val px = if ((corner and 1) != 0) r.x1 - dx else r.x0 + dx
+          val p = bitmap.getPixel(px, py)
+          if (abs(((p ushr 16) and 0xFF) - expR) <= 10 &&
+            abs(((p ushr 8) and 0xFF) - expG) <= 10 &&
+            abs((p and 0xFF) - expB) <= 10
+          ) {
+            bitmap.setPixel(px, py, obsidian)
+          } else {
+            break
+          }
+        }
+      }
+    }
+  }
+
+  private fun dimTrueColorMul(argb: Int, mul: Int): Int {
+    val r = (((argb ushr 16) and 0xFF) * mul) ushr 8
+    val g = (((argb ushr 8) and 0xFF) * mul) ushr 8
+    val b = ((argb and 0xFF) * mul) ushr 8
     return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
   }
+
+  /** Gentle 96% brightness attenuation for preserved photos with zero color inversion. */
+  internal fun dimTrueColor(argb: Int): Int = dimTrueColorMul(argb, 246)
 
   // Exact gamma 1.18 visual-comfort Paper Mode LUTs (#FFFFFF -> #F4EDE0, #000000 -> #26211D).
   private val paperLutR = IntArray(256) { c ->
@@ -632,7 +1004,6 @@ internal object PdfDarkModeProcessor {
 
     val hSpan = safeRight - safeLeft
     val vSpan = safeBottom - safeTop
-    // Skip sparse cover/title pages (content occupying <55% width or <40% height)
     if (hSpan < 0.58f || vSpan < 0.45f) return null
     if ((1f - hSpan) < 0.04f && (1f - vSpan) < 0.04f) return null
     return floatArrayOf(safeLeft, safeTop, safeRight, safeBottom)

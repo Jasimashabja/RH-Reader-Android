@@ -395,7 +395,7 @@ internal class SettingsSheetOverlay(
     contentHost.addView(title)
 
     val sub = TextView(context).apply {
-      text = "RH-Reader v8.8 (54)  ·  Created by Jasim Ashabja"
+      text = "RH-Reader v10.1 (61)  ·  Created by Jasim Ashabja"
       setTextColor(secondaryText)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
     }
@@ -409,7 +409,7 @@ internal class SettingsSheetOverlay(
 
     val rows = listOf(
       "Creator" to "Jasim Ashabja",
-      "Version & Build" to "v8.8 (54)",
+      "Version & Build" to "v10.1 (61)",
       "Primary ABI" to "$primaryAbi · 16 KB ELF W^X",
       "Dark / Paper Kernel" to kernelText,
       "PDF LRU Memory" to lruSummary,
@@ -453,7 +453,7 @@ internal class SettingsSheetOverlay(
     }
 
     val plainReport = buildString {
-      append("RH-Reader v8.8 (54)\n")
+      append("RH-Reader v10.1 (61)\n")
       for ((k, v) in rows) {
         append(k).append(": ").append(v).append('\n')
       }

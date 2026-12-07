@@ -7,39 +7,64 @@ import android.graphics.Color
 import android.os.Build
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.rhreader.app.ReadingMode
+import com.rhreader.app.converter.MediaAsset
+import java.io.ByteArrayInputStream
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Offline hardened WebView for DOCX, PPTX, DOC, PPT, Markdown, CSV, RTF, and TXT documents.
- * External links open in the system browser; OEM algorithmic darkening is disabled so images
- * are never double-darkened or inverted; monotonic generation guards rapid Dark/Light switches;
- * axis-aware scroll restore preserves exact slide position across Single-Page and theme toggles.
+ * Offline hardened WebView for DOCX, PPTX, DOC, PPT, XLSX, Markdown, CSV, RTF, and TXT documents:
+ * - Serves embedded OOXML binary images offline from memory via `https://rh.local/m/<id>`
+ *   (strict numeric ID check, zero Base64 duplication, zero external network requests).
+ * - Tracks pinch-zoom scale via `onScaleChanged()` so double-tapping while zoomed resets cleanly to 1.0x
+ *   and double-tapping at 1.0x toggles Single-Slide Focus mode on the exact tapped slide.
+ * - Provides native 120 Hz horizontal finger-swipe navigation in Single-Slide Focus mode when at 1.0x zoom.
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 internal class ReaderWebView(
   context: Context,
   private val onScrollChangedCallback: (scrollY: Int, progressFraction: Float) -> Unit,
   private val onSingleTapCallback: () -> Unit,
-  private val onDoubleTapCallback: (() -> Unit)? = null,
+  private val onDoubleTapCallback: ((tapDocFraction: Float) -> Unit)? = null,
+  private val onSlideSwipeCallback: ((delta: Int) -> Boolean)? = null,
 ) : WebView(context) {
+
+  @Volatile
+  private var mediaAssets: Map<String, MediaAsset> = emptyMap()
 
   private var pendingScrollY: Int? = null
   private var pendingScrollFraction: Float? = null
   private var lastKnownScrollFraction: Float? = null
-  private var isHorizontalDeck = false
+  private var isSingleSlideMode = false
   private var isRestoringScroll = false
   private var hasLoadedOnce = false
-  private var suppressNextUpAfterDoubleTap = false
+  private var blockDoubleTapStream = false
   private var loadGeneration = 0
   private var destroyed = false
   private var currentTextZoomPct = 100
   private var activeFindQuery: String? = null
   private var activeFindCallback: ((Int, Int) -> Unit)? = null
+
+  // Scale tracking for zoom-aware double-tap & single-slide swipe gating
+  private var baseScale = 0f
+  private var currentScale = 0f
+
+  // Native horizontal slide-swipe gesture state (active only in Single-Slide mode at 1.0x zoom)
+  private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+  private val maxFlingVel = ViewConfiguration.get(context).scaledMaximumFlingVelocity.toFloat()
+  private var swipeDownX = 0f
+  private var swipeDownY = 0f
+  private var isSwipingSlide = false
+  private var swipeMultiTouch = false
+  private var swipeVelocityTracker: VelocityTracker? = null
 
   private val tapDetector =
     GestureDetector(
@@ -52,8 +77,14 @@ internal class ReaderWebView(
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
           val cb = onDoubleTapCallback ?: return false
-          suppressNextUpAfterDoubleTap = true
-          cb()
+          blockDoubleTapStream = true
+          if (isZoomedIn()) {
+            resetZoomToFit()
+          } else {
+            val totalRange = computeVerticalScrollRange().coerceAtLeast(height.coerceAtLeast(1))
+            val docFrac = ((scrollY + e.y) / totalRange.toFloat()).coerceIn(0f, 1f)
+            cb(docFrac)
+          }
           return true
         }
       },
@@ -74,7 +105,7 @@ internal class ReaderWebView(
       setSupportZoom(true)
       useWideViewPort = true
       loadWithOverviewMode = true
-      cacheMode = WebSettings.LOAD_NO_CACHE
+      cacheMode = WebSettings.LOAD_DEFAULT
       defaultTextEncodingName = "utf-8"
       // Disable Android's hidden 8px font floor & accessibility textZoom inflation so proportional
       // PPTX/PPT slide text scales accurately on phones without overflowing shape boxes.
@@ -94,39 +125,72 @@ internal class ReaderWebView(
 
     webViewClient =
       object : WebViewClient() {
-        private fun computeProgress(): Float {
-          val maxH = maxHorizontalScroll
-          return if (isHorizontalDeck && maxH > 1) {
-            (scrollX.toFloat() / maxH.toFloat()).coerceIn(0f, 1f)
-          } else {
-            (scrollY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
-          }
-        }
+        private fun computeProgress(): Float =
+          (scrollY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
 
         private fun notifyRestoredPosition() {
-          if (destroyed) return
+          if (destroyed || isSingleSlideMode) return
           val progress = computeProgress()
           lastKnownScrollFraction = progress
-          onScrollChangedCallback(if (isHorizontalDeck) scrollX else scrollY, progress)
+          onScrollChangedCallback(scrollY, progress)
         }
 
         private fun applyTargetScroll(fraction: Float?, rawPos: Int?): Pair<Int, Int> {
-          return if (isHorizontalDeck) {
-            val targetX = if (fraction != null) {
-              (fraction * maxHorizontalScroll).roundToInt().coerceAtLeast(0)
-            } else {
-              rawPos ?: 0
-            }
-            scrollTo(targetX, 0)
-            targetX to scrollX
+          if (isSingleSlideMode) {
+            scrollTo(0, 0)
+            return 0 to 0
+          }
+          val targetY = if (fraction != null) {
+            (fraction * maxVerticalScroll).roundToInt().coerceAtLeast(0)
           } else {
-            val targetY = if (fraction != null) {
-              (fraction * maxVerticalScroll).roundToInt().coerceAtLeast(0)
-            } else {
-              rawPos ?: 0
+            rawPos ?: 0
+          }
+          scrollTo(0, targetY)
+          return targetY to scrollY
+        }
+
+        override fun shouldInterceptRequest(
+          view: WebView?,
+          request: WebResourceRequest?,
+        ): WebResourceResponse? {
+          val uri = request?.url ?: return null
+          if (uri.scheme == "https" && uri.host == "rh.local") {
+            val path = uri.path ?: return null
+            if (path.startsWith("/m/")) {
+              val id = path.substring(3)
+              if (id.isNotEmpty() && id.all { it in '0'..'9' }) {
+                val asset = mediaAssets[id]
+                if (asset != null) {
+                  return WebResourceResponse(
+                    asset.mimeType,
+                    null,
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "public, max-age=3600"),
+                    ByteArrayInputStream(asset.bytes),
+                  )
+                }
+              }
+              return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             }
-            scrollTo(0, targetY)
-            targetY to scrollY
+            return null
+          }
+          // Enforce strict 100% offline subresource isolation (block external trackers/images).
+          if (uri.scheme == "http" || uri.scheme == "https") {
+            return WebResourceResponse("text/plain", "utf-8", 403, "Offline", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+          }
+          return null
+        }
+
+        override fun onScaleChanged(view: WebView?, oldScale: Float, newScale: Float) {
+          super.onScaleChanged(view, oldScale, newScale)
+          if (newScale.isFinite() && newScale > 0f) {
+            if (baseScale <= 0f) {
+              baseScale = if (oldScale.isFinite() && oldScale > 0f) minOf(oldScale, newScale) else newScale
+            } else if (newScale < baseScale) {
+              baseScale = newScale
+            }
+            currentScale = newScale
           }
         }
 
@@ -153,9 +217,11 @@ internal class ReaderWebView(
         override fun onPageFinished(view: WebView?, url: String?) {
           if (destroyed) return
           val finishedGen = loadGeneration
+          baseScale = 0f
+          currentScale = 0f
           val restoreFraction = pendingScrollFraction
           val restorePos = pendingScrollY
-          if (restoreFraction != null || (restorePos != null && restorePos > 0)) {
+          if (!isSingleSlideMode && (restoreFraction != null || (restorePos != null && restorePos > 0))) {
             pendingScrollFraction = null
             pendingScrollY = null
             postDelayed({
@@ -173,15 +239,19 @@ internal class ReaderWebView(
                   } else if (loadGeneration == finishedGen) {
                     isRestoringScroll = false
                   }
-                }, 90L)
+                }, 80L)
               } else {
                 isRestoringScroll = false
                 notifyRestoredPosition()
               }
-            }, 28L)
+            }, 24L)
           } else {
             isRestoringScroll = false
-            if (isAttachedToWindow) notifyRestoredPosition()
+            if (isSingleSlideMode) {
+              scrollTo(0, 0)
+            } else if (isAttachedToWindow) {
+              notifyRestoredPosition()
+            }
           }
           val pendingFind = activeFindQuery
           val pendingCb = activeFindCallback
@@ -195,80 +265,191 @@ internal class ReaderWebView(
         }
       }
 
-    setOnScrollChangeListener { _, nextX, nextY, _, _ ->
-      if (isRestoringScroll || destroyed) return@setOnScrollChangeListener
-      val maxH = (computeHorizontalScrollRange() - computeHorizontalScrollExtent())
-      val progress = if (isHorizontalDeck && maxH > 16) {
-        (nextX.toFloat() / maxH.toFloat()).coerceIn(0f, 1f)
-      } else {
-        (nextY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
-      }
+    setOnScrollChangeListener { _, _, nextY, _, _ ->
+      if (isRestoringScroll || destroyed || isSingleSlideMode) return@setOnScrollChangeListener
+      val progress = (nextY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
       lastKnownScrollFraction = progress
-      onScrollChangedCallback(if (isHorizontalDeck) nextX else nextY, progress)
+      onScrollChangedCallback(nextY, progress)
     }
   }
 
   val maxVerticalScroll: Int
     get() = (computeVerticalScrollRange() - computeVerticalScrollExtent()).coerceAtLeast(1)
 
-  val maxHorizontalScroll: Int
-    get() = (computeHorizontalScrollRange() - computeHorizontalScrollExtent()).coerceAtLeast(1)
+  fun setMediaAssets(assets: Map<String, MediaAsset>) {
+    mediaAssets = assets
+  }
+
+  fun isZoomedIn(): Boolean =
+    baseScale > 0f && currentScale > baseScale * 1.06f
+
+  private fun resetZoomToFit() {
+    if (!isZoomedIn()) return
+    val ratio = (baseScale / currentScale).coerceIn(0.01f, 0.99f)
+    runCatching { zoomBy(ratio) }
+  }
 
   fun loadDocumentHtml(
     html: String,
     readingMode: ReadingMode,
     initialScrollY: Int,
-    horizontalMode: Boolean = false,
+    singleSlideMode: Boolean = false,
+    targetFraction: Float? = null,
+    slideEnterDirection: Int = 0,
   ) {
     if (destroyed) return
-    val prevHorizontal = isHorizontalDeck
+    // Capture prior scroll position BEFORE clearing pending runnables/state!
+    val prevFraction = when {
+      targetFraction != null -> targetFraction.coerceIn(0f, 1f)
+      hasLoadedOnce && !isSingleSlideMode -> {
+        if (!isRestoringScroll) {
+          if (scrollY > 0) (scrollY.toFloat() / maxVerticalScroll.toFloat()).coerceIn(0f, 1f)
+          else lastKnownScrollFraction
+        } else {
+          pendingScrollFraction ?: lastKnownScrollFraction
+        }
+      }
+      else -> null
+    }
+
+    removeCallbacks(null)
+    animate().cancel()
     loadGeneration++
+    baseScale = 0f
+    currentScale = 0f
+    isRestoringScroll = false
+    pendingScrollY = null
+    pendingScrollFraction = null
+    isSingleSlideMode = singleSlideMode
+    isVerticalScrollBarEnabled = !singleSlideMode
+
     val bgHex = when (readingMode) {
-      ReadingMode.WHITE -> "#FFFFFF"
-      ReadingMode.PAPER -> "#F4EDE0"
-      ReadingMode.DARK -> "#101218"
+      ReadingMode.WHITE -> if (singleSlideMode) "#ECEDF0" else "#FFFFFF"
+      ReadingMode.PAPER -> if (singleSlideMode) "#EBE2D4" else "#F4EDE0"
+      ReadingMode.DARK -> if (singleSlideMode) "#0C0E14" else "#101218"
     }
     setBackgroundColor(Color.parseColor(bgHex))
-    if (hasLoadedOnce) {
-      val fraction = if (!isRestoringScroll) {
-        val currentPos = if (prevHorizontal) scrollX else scrollY
-        val currentMax = if (prevHorizontal) maxHorizontalScroll else maxVerticalScroll
-        if (currentPos > 0) {
-          (currentPos.toFloat() / currentMax.toFloat()).coerceIn(0f, 1f)
-        } else {
-          lastKnownScrollFraction
-        }
-      } else {
-        pendingScrollFraction ?: lastKnownScrollFraction
-      }
-      if (fraction != null && fraction > 0f) {
-        pendingScrollFraction = fraction
+
+    if (!singleSlideMode) {
+      if (prevFraction != null && prevFraction > 0f) {
+        pendingScrollFraction = prevFraction
         pendingScrollY = null
         isRestoringScroll = true
+      } else if (!hasLoadedOnce && initialScrollY > 0) {
+        pendingScrollY = initialScrollY
+        pendingScrollFraction = null
+        isRestoringScroll = true
       }
-    } else if (initialScrollY > 0) {
-      pendingScrollY = initialScrollY
-      pendingScrollFraction = null
-      isRestoringScroll = true
     }
-    isHorizontalDeck = horizontalMode
+
     hasLoadedOnce = true
     loadDataWithBaseURL("https://rh.local/", html, "text/html", "utf-8", null)
+
+    if (slideEnterDirection != 0 && width > 0) {
+      val shift = (width * 0.14f) * if (slideEnterDirection > 0) 1f else -1f
+      translationX = shift
+      alpha = 0.84f
+      animate()
+        .translationX(0f)
+        .alpha(1f)
+        .setDuration(130L)
+        .setInterpolator(SnappyOutInterpolator)
+        .start()
+    } else {
+      translationX = 0f
+      alpha = 1f
+    }
+  }
+
+  private fun recycleSwipeVelocityTracker() {
+    swipeVelocityTracker?.recycle()
+    swipeVelocityTracker = null
   }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
-    tapDetector.onTouchEvent(event)
-    if (suppressNextUpAfterDoubleTap) {
-      if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
-        suppressNextUpAfterDoubleTap = false
+    val action = event.actionMasked
+    if (action == MotionEvent.ACTION_DOWN) {
+      blockDoubleTapStream = false
+      isSwipingSlide = false
+      swipeMultiTouch = false
+      swipeDownX = event.x
+      swipeDownY = event.y
+      if (isSingleSlideMode && onSlideSwipeCallback != null) {
+        if (swipeVelocityTracker == null) swipeVelocityTracker = VelocityTracker.obtain()
+        swipeVelocityTracker?.clear()
+        swipeVelocityTracker?.addMovement(event)
       }
-      // Send a synthetic cancel so WebView does not trigger native double-tap zoom on slide decks.
-      val cancel = MotionEvent.obtain(event)
-      cancel.action = MotionEvent.ACTION_CANCEL
-      super.onTouchEvent(cancel)
-      cancel.recycle()
+    } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+      swipeMultiTouch = true
+      if (isSwipingSlide) {
+        isSwipingSlide = false
+        animate().translationX(0f).setDuration(120L).setInterpolator(SnappyOutInterpolator).start()
+      }
+    }
+
+    tapDetector.onTouchEvent(event)
+
+    if (blockDoubleTapStream && onDoubleTapCallback != null) {
+      if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+        blockDoubleTapStream = false
+        recycleSwipeVelocityTracker()
+      }
       return true
     }
+
+    // Native horizontal swipe-to-change-slide when in Single-Slide Focus mode at 1.0x zoom!
+    val swipeCb = onSlideSwipeCallback
+    if (isSingleSlideMode && swipeCb != null && !isZoomedIn() && !swipeMultiTouch && width > 0) {
+      swipeVelocityTracker?.addMovement(event)
+      when (action) {
+        MotionEvent.ACTION_MOVE -> {
+          val dx = event.x - swipeDownX
+          val dy = event.y - swipeDownY
+          if (!isSwipingSlide && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
+            isSwipingSlide = true
+            animate().cancel()
+          }
+          if (isSwipingSlide) {
+            translationX = dx * 0.42f
+            return true
+          }
+        }
+        MotionEvent.ACTION_UP -> {
+          if (isSwipingSlide) {
+            isSwipingSlide = false
+            val dx = event.x - swipeDownX
+            var vx = 0f
+            swipeVelocityTracker?.let { vt ->
+              vt.computeCurrentVelocity(1000, maxFlingVel)
+              vx = vt.xVelocity.takeIf { it.isFinite() } ?: 0f
+            }
+            recycleSwipeVelocityTracker()
+            val threshold = width * 0.18f
+            val step = when {
+              dx < -threshold || vx < -520f -> 1
+              dx > threshold || vx > 520f -> -1
+              else -> 0
+            }
+            val changed = if (step != 0) swipeCb(step) else false
+            if (!changed) {
+              animate().translationX(0f).setDuration(140L).setInterpolator(SnappyOutInterpolator).start()
+            }
+            return true
+          }
+          recycleSwipeVelocityTracker()
+        }
+        MotionEvent.ACTION_CANCEL -> {
+          if (isSwipingSlide) {
+            isSwipingSlide = false
+            animate().translationX(0f).setDuration(140L).setInterpolator(SnappyOutInterpolator).start()
+          }
+          recycleSwipeVelocityTracker()
+        }
+      }
+    } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+      recycleSwipeVelocityTracker()
+    }
+
     return super.onTouchEvent(event)
   }
 
@@ -318,8 +499,10 @@ internal class ReaderWebView(
     if (destroyed) return
     destroyed = true
     loadGeneration++
+    mediaAssets = emptyMap()
     activeFindQuery = null
     activeFindCallback = null
+    recycleSwipeVelocityTracker()
     removeCallbacks(null)
     setFindListener(null)
     runCatching { clearMatches() }

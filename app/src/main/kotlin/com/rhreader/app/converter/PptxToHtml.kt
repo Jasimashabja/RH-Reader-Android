@@ -11,6 +11,7 @@ import com.rhreader.app.converter.OoxmlHelper.safeNextText
 import com.rhreader.app.converter.OoxmlHelper.skipElement
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -27,6 +28,7 @@ import kotlin.math.roundToInt
  */
 object PptxToHtml {
     private const val MAX_GROUP_DEPTH = 24
+    private const val MAX_SLIDES = 300
     private const val EMU_PER_INCH = 914400.0
 
     private fun finiteDouble(raw: String?): Double? = raw?.toDoubleOrNull()?.takeIf { it.isFinite() }
@@ -141,11 +143,20 @@ object PptxToHtml {
 
     fun compile(file: File): CompiledHtml {
         ZipFile(file).use { zip ->
-            val presEntry = OoxmlHelper.findZipEntry(zip, "ppt/presentation.xml")
+            val zipIndex = OoxmlHelper.buildZipIndex(zip)
+            val presPath = if (OoxmlHelper.findZipEntry(zip, "ppt/presentation.xml", zipIndex) != null) {
+                "ppt/presentation.xml"
+            } else {
+                val rawTarget = OoxmlHelper.loadRels(zip, "_rels/.rels", zipIndex).values
+                    .firstOrNull { it.type.contains("officeDocument", ignoreCase = true) }
+                    ?.target
+                if (!rawTarget.isNullOrBlank()) OoxmlHelper.resolveZipPath("", rawTarget) else "ppt/presentation.xml"
+            }
+            val presEntry = OoxmlHelper.findZipEntry(zip, presPath, zipIndex)
                 ?: throw IllegalArgumentException("Invalid .pptx file: missing ppt/presentation.xml")
-            val presRels = OoxmlHelper.loadRels(zip, "ppt/_rels/presentation.xml.rels")
+            val presRels = OoxmlHelper.loadPartRels(zip, presPath, zipIndex)
 
-            val baseThemeColors = loadThemeColors(zip, presRels)
+            val baseThemeColors = loadThemeColors(zip, presPath, presRels, zipIndex)
             var slideWIn = 13.333
             var slideHIn = 7.5
             val slideRelIds = ArrayList<String>()
@@ -163,7 +174,9 @@ object PptxToHtml {
                                 slideHIn = ((finiteDouble(attrAnyNs(p, "cy")) ?: 6858000.0) / EMU_PER_INCH)
                                     .coerceAtLeast(1.0)
                             }
-                            "sldId" -> relIdAttr(p, "id")?.let { slideRelIds.add(it) }
+                            "sldId" -> relIdAttr(p, "id")?.let {
+                                if (slideRelIds.size < MAX_SLIDES) slideRelIds.add(it)
+                            }
                             "defaultTextStyle" -> presDefaultStyles = parseListStyle(p, baseThemeColors)
                         }
                     }
@@ -171,31 +184,33 @@ object PptxToHtml {
                 }
             }
 
-            val mediaCache = HashMap<String, String>()
+            val mediaStore = OoxmlMediaStore()
             val layoutCache = HashMap<String, LayoutInfo>()
             val masterInfoCache = HashMap<String, LayoutInfo>()
-            val bodySb = StringBuilder(32768)
+            val slideFragments = ArrayList<String>(slideRelIds.size)
+            val bodySb = StringBuilder(16384)
 
             val aspectPct = ((slideHIn / slideWIn) * 100.0).coerceIn(25.0, 200.0)
             val aspectRatio = (slideWIn / slideHIn).coerceIn(0.5, 4.0)
             var slideNum = 0
             for (rId in slideRelIds) {
                 val rel = presRels[rId] ?: continue
-                val slidePath = OoxmlHelper.resolveZipPath("ppt/presentation.xml", rel.target)
-                val slideEntry = OoxmlHelper.findZipEntry(zip, slidePath) ?: continue
+                val slidePath = OoxmlHelper.resolveZipPath(presPath, rel.target)
+                val slideEntry = OoxmlHelper.findZipEntry(zip, slidePath, zipIndex) ?: continue
                 slideNum++
-                val slideRels = OoxmlHelper.loadPartRels(zip, slidePath)
+                val slideRels = OoxmlHelper.loadPartRels(zip, slidePath, zipIndex)
                 val layoutInfo = loadLayoutInfo(
                     zip = zip,
+                    zipIndex = zipIndex,
                     slidePath = slidePath,
                     slideRels = slideRels,
                     baseTheme = baseThemeColors,
-                    mediaCache = mediaCache,
+                    mediaStore = mediaStore,
                     cache = layoutCache,
                     masterInfoCache = masterInfoCache,
                 )
                 val slideTheme = applyColorMap(baseThemeColors, layoutInfo.clrMap)
-                val innerSb = StringBuilder(4096)
+                val innerSb = StringBuilder(2048)
                 var bgHex: String? = layoutInfo.bgHex
                 var bgImgUri: String? = layoutInfo.bgImgUri
 
@@ -208,10 +223,11 @@ object PptxToHtml {
                         slideWIn = slideWIn,
                         slideHIn = slideHIn,
                         zip = zip,
+                        zipIndex = zipIndex,
                         theme = slideTheme,
                         layoutInfo = layoutInfo,
                         presDefaultStyles = presDefaultStyles,
-                        mediaCache = mediaCache,
+                        mediaStore = mediaStore,
                         sb = innerSb,
                     )
                     if (bgInfo.first != null) bgHex = bgInfo.first
@@ -220,29 +236,41 @@ object PptxToHtml {
 
                 val isDarkSlide = bgImgUri != null || isDarkHexColor(bgHex)
                 val slideClass = if (isDarkSlide) "slide slide-dark" else "slide slide-light"
-                bodySb.append("<div class=\"slide-wrap\"><div class=\"slide-num\">Slide ").append(slideNum)
+                val slideSb = StringBuilder(innerSb.length + 256)
+                slideSb.append("<div class=\"slide-wrap\" id=\"slide-").append(slideNum - 1)
+                    .append("\"><div class=\"slide-num\">Slide ").append(slideNum)
                     .append(" / ").append(slideRelIds.size.coerceAtLeast(slideNum)).append("</div>")
-                bodySb.append("<section class=\"").append(slideClass).append("\" style=\"--ar:").append(fmt(aspectRatio))
+                slideSb.append("<section class=\"").append(slideClass).append("\" style=\"--ar:").append(fmt(aspectRatio))
                     .append(";padding-top:").append(fmt(aspectPct)).append("%;")
                 if (!bgHex.isNullOrEmpty()) {
-                    bodySb.append("background:#").append(bgHex).append(';')
+                    slideSb.append("background:#").append(bgHex).append(';')
                 }
-                bodySb.append("\"><div class=\"slide-inner\">")
+                slideSb.append("\"><div class=\"slide-inner\">")
                 bgImgUri?.let { uri ->
-                    bodySb.append("<img loading=\"lazy\" decoding=\"async\" src=\"").append(uri)
+                    slideSb.append("<img loading=\"lazy\" src=\"").append(uri)
                         .append("\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;\"/>")
                 }
-                bodySb.append(innerSb)
-                bodySb.append("</div></section></div>")
+                slideSb.append(innerSb)
+                slideSb.append("</div></section></div>")
+                val slideHtml = slideSb.toString()
+                slideFragments.add(slideHtml)
+                bodySb.append(slideHtml)
             }
 
             if (slideNum == 0) {
                 bodySb.append("<p style=\"padding:16px;\">No readable slides found in this presentation.</p>")
             }
 
-            val css = "* { box-sizing: border-box; } html, body { margin: 0; padding: 10px 10px 64px 10px; background: #e2e8f0; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; -webkit-text-size-adjust: none; text-size-adjust: none; } .slide-wrap { margin-bottom: 14px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .slide { position: relative; width: 100%; container-type: inline-size; background: #ffffff; border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,0.14); overflow: hidden; } .slide-inner { position: absolute; inset: 0; } .sp { position: absolute; display: flex; flex-direction: column; overflow: hidden; } .sp-content { width: 100%; } .sp-ctr > .sp-content { margin-top: auto; margin-bottom: auto; } .sp-bot > .sp-content { margin-top: auto; } .sp-p { margin: 0 0 0.25cqw 0; line-height: 1.16; white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word; } .sp-p:last-child { margin-bottom: 0; } .sp-blank { min-height: 0.7em; line-height: 0.7; } .sp-sup { vertical-align: super; line-height: 0; } .sp-sub { vertical-align: sub; line-height: 0; } .ppt-table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; } .ppt-table td { border: 1px solid #cbd5e1; padding: 0.35cqw 0.55cqw; vertical-align: middle; overflow-wrap: break-word; } .ppt-table td.tc-dark, .ppt-table td.tc-dark .sp-p, .ppt-table td.tc-dark .t-dark { color: #f8fafc !important; }"
+            val css = "* { box-sizing: border-box; } html, body { margin: 0; padding: 10px 10px 64px 10px; background: #e2e8f0; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; -webkit-text-size-adjust: none; text-size-adjust: none; } .slide-wrap { margin-bottom: 14px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .slide { position: relative; width: 100%; container-type: inline-size; background: #ffffff; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.10); overflow: hidden; } .slide-inner { position: absolute; inset: 0; } .sp { position: absolute; display: flex; flex-direction: column; overflow: visible; } .sp-content { width: 100%; } .sp-ctr > .sp-content { margin-top: auto; margin-bottom: auto; } .sp-bot > .sp-content { margin-top: auto; } .sp-p { margin: 0 0 0.25cqw 0; line-height: 1.16; white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word; } .sp-p:last-child { margin-bottom: 0; } .sp-blank { min-height: 0.7em; line-height: 0.7; } .sp-sup { vertical-align: super; line-height: 0; } .sp-sub { vertical-align: sub; line-height: 0; } .ppt-table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; } .ppt-table td { border: 1px solid #cbd5e1; padding: 0.35cqw 0.55cqw; vertical-align: middle; overflow-wrap: break-word; } .ppt-table td.tc-dark, .ppt-table td.tc-dark .sp-p, .ppt-table td.tc-dark .t-dark, .ppt-table td.tc-dark span:not(.c-accent) { color: #f8fafc !important; }"
 
-            return CompiledHtml(title = file.nameWithoutExtension, css = css, bodyHtml = bodySb.toString(), isSlideDeck = true)
+            return CompiledHtml(
+                title = file.nameWithoutExtension,
+                css = css,
+                bodyHtml = bodySb.toString(),
+                isSlideDeck = true,
+                slides = slideFragments,
+                mediaAssets = mediaStore.snapshotAssets(),
+            )
         }
     }
 
@@ -253,10 +281,11 @@ object PptxToHtml {
         slideWIn: Double,
         slideHIn: Double,
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         theme: Map<String, String>,
         layoutInfo: LayoutInfo,
         presDefaultStyles: Map<Int, LevelStyle>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         sb: StringBuilder,
     ): Pair<String?, String?> {
         var slideBg: String? = layoutInfo.bgHex
@@ -272,14 +301,14 @@ object PptxToHtml {
                         if (ovr.isNotEmpty()) effTheme = applyColorMap(theme, ovr)
                     }
                     "bg" -> {
-                        val (col, img) = parseBackground(p, slidePath, slideRels, zip, effTheme, mediaCache)
+                        val (col, img) = parseBackground(p, slidePath, slideRels, zip, zipIndex, effTheme, mediaStore)
                         if (col != null) slideBg = col
                         if (img != null) slideBgImg = img
                     }
-                    "sp" -> parseShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, effTheme, layoutInfo, presDefaultStyles, mediaCache, null, slideBg, sb)
-                    "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, layoutInfo.placeholders, mediaCache, null, sb)
+                    "sp" -> parseShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, effTheme, layoutInfo, presDefaultStyles, mediaStore, null, slideBg, sb)
+                    "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, layoutInfo.placeholders, mediaStore, null, sb)
                     "graphicFrame" -> parseTableFrame(p, slideWIn, slideHIn, effTheme, layoutInfo.txStyles.other, presDefaultStyles, null, sb)
-                    "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, effTheme, layoutInfo, presDefaultStyles, mediaCache, null, slideBg, sb)
+                    "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, effTheme, layoutInfo, presDefaultStyles, mediaStore, null, slideBg, sb)
                 }
             }
             ev = p.next()
@@ -289,10 +318,11 @@ object PptxToHtml {
 
     private fun loadLayoutInfo(
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         slidePath: String,
         slideRels: Map<String, OoxmlRel>,
         baseTheme: Map<String, String>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         cache: MutableMap<String, LayoutInfo>,
         masterInfoCache: MutableMap<String, LayoutInfo>,
     ): LayoutInfo {
@@ -300,9 +330,9 @@ object PptxToHtml {
             ?: return LayoutInfo()
         val layoutPath = OoxmlHelper.resolveZipPath(slidePath, layoutRel.target)
         cache[layoutPath]?.let { return it }
-        val entry = OoxmlHelper.findZipEntry(zip, layoutPath) ?: return LayoutInfo().also { cache[layoutPath] = it }
-        val layoutRels = OoxmlHelper.loadPartRels(zip, layoutPath)
-        val masterInfo = loadMasterInfo(zip, layoutPath, layoutRels, baseTheme, mediaCache, masterInfoCache)
+        val entry = OoxmlHelper.findZipEntry(zip, layoutPath, zipIndex) ?: return LayoutInfo().also { cache[layoutPath] = it }
+        val layoutRels = OoxmlHelper.loadPartRels(zip, layoutPath, zipIndex)
+        val masterInfo = loadMasterInfo(zip, zipIndex, layoutPath, layoutRels, baseTheme, mediaStore, masterInfoCache)
         val effTheme = applyColorMap(baseTheme, masterInfo.clrMap)
 
         val map = HashMap<String, PlaceholderInfo>()
@@ -320,7 +350,7 @@ object PptxToHtml {
                             if (ovr.isNotEmpty()) layoutClrMap = layoutClrMap + ovr
                         }
                         "bg" -> {
-                            val (col, img) = parseBackground(p, layoutPath, layoutRels, zip, effTheme, mediaCache)
+                            val (col, img) = parseBackground(p, layoutPath, layoutRels, zip, zipIndex, effTheme, mediaStore)
                             if (col != null) bgHex = col
                             if (img != null) bgImg = img
                         }
@@ -353,18 +383,19 @@ object PptxToHtml {
 
     private fun loadMasterInfo(
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         layoutPath: String,
         layoutRels: Map<String, OoxmlRel>,
         baseTheme: Map<String, String>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         cache: MutableMap<String, LayoutInfo>,
     ): LayoutInfo {
         val masterRel = layoutRels.values.firstOrNull { it.type.contains("slideMaster", ignoreCase = true) }
             ?: return LayoutInfo()
         val masterPath = OoxmlHelper.resolveZipPath(layoutPath, masterRel.target)
         cache[masterPath]?.let { return it }
-        val entry = OoxmlHelper.findZipEntry(zip, masterPath) ?: return LayoutInfo().also { cache[masterPath] = it }
-        val masterRels = OoxmlHelper.loadPartRels(zip, masterPath)
+        val entry = OoxmlHelper.findZipEntry(zip, masterPath, zipIndex) ?: return LayoutInfo().also { cache[masterPath] = it }
+        val masterRels = OoxmlHelper.loadPartRels(zip, masterPath, zipIndex)
         val map = HashMap<String, PlaceholderInfo>()
         var bgHex: String? = null
         var bgImg: String? = null
@@ -394,7 +425,7 @@ object PptxToHtml {
                 if (ev == XmlPullParser.START_TAG) {
                     when (p.name) {
                         "bg" -> {
-                            val (col, img) = parseBackground(p, masterPath, masterRels, zip, effTheme, mediaCache)
+                            val (col, img) = parseBackground(p, masterPath, masterRels, zip, zipIndex, effTheme, mediaStore)
                             if (col != null) bgHex = col
                             if (img != null) bgImg = img
                         }
@@ -540,8 +571,9 @@ object PptxToHtml {
         slidePath: String,
         slideRels: Map<String, OoxmlRel>,
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         theme: Map<String, String>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
     ): Pair<String?, String?> {
         val bgDepth = p.depth
         var col: String? = null
@@ -558,7 +590,7 @@ object PptxToHtml {
                     val rel = if (!rId.isNullOrEmpty()) slideRels[rId] else null
                     if (rel != null) {
                         val zp = OoxmlHelper.resolveZipPath(slidePath, rel.target)
-                        imgUri = OoxmlHelper.getMediaDataUri(zip, zp, mediaCache) ?: imgUri
+                        imgUri = OoxmlHelper.getMediaAssetUrl(zip, zp, mediaStore, zipIndex) ?: imgUri
                     }
                 }
             }
@@ -573,10 +605,11 @@ object PptxToHtml {
         slideWIn: Double,
         slideHIn: Double,
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         theme: Map<String, String>,
         layoutInfo: LayoutInfo,
         presDefaultStyles: Map<Int, LevelStyle>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         parentTransform: GroupTransform?,
         slideBg: String?,
         sb: StringBuilder,
@@ -607,10 +640,10 @@ object PptxToHtml {
                     }
                 }
                 "Fallback" -> skipElement(p)
-                "sp" -> parseShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutInfo, presDefaultStyles, mediaCache, composedTransform, slideBg, sb)
-                "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, layoutInfo.placeholders, mediaCache, composedTransform, sb)
+                "sp" -> parseShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo, presDefaultStyles, mediaStore, composedTransform, slideBg, sb)
+                "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, layoutInfo.placeholders, mediaStore, composedTransform, sb)
                 "graphicFrame" -> parseTableFrame(p, slideWIn, slideHIn, theme, layoutInfo.txStyles.other, presDefaultStyles, composedTransform, sb)
-                "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, theme, layoutInfo, presDefaultStyles, mediaCache, composedTransform, slideBg, sb, nestingDepth + 1)
+                "grpSp" -> parseGroupShape(p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo, presDefaultStyles, mediaStore, composedTransform, slideBg, sb, nestingDepth + 1)
             }
         }
     }
@@ -622,10 +655,11 @@ object PptxToHtml {
         slideWIn: Double,
         slideHIn: Double,
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         theme: Map<String, String>,
         layoutInfo: LayoutInfo,
         presDefaultStyles: Map<Int, LevelStyle>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         groupTransform: GroupTransform?,
         slideBg: String?,
         sb: StringBuilder,
@@ -674,7 +708,7 @@ object PptxToHtml {
                                         val rel = if (!rId.isNullOrEmpty()) slideRels[rId] else null
                                         if (rel != null) {
                                             val zp = OoxmlHelper.resolveZipPath(slidePath, rel.target)
-                                            fillImgUri = OoxmlHelper.getMediaDataUri(zip, zp, mediaCache) ?: fillImgUri
+                                            fillImgUri = OoxmlHelper.getMediaAssetUrl(zip, zp, mediaStore, zipIndex) ?: fillImgUri
                                         }
                                     }
                                 }
@@ -943,7 +977,7 @@ object PptxToHtml {
                         var strike = false
                         var baseline = 0
                         var col: String? = pDefCol ?: lvlStyle.colorHex
-                        var txt = ""
+                        val txtSb = StringBuilder()
                         while (true) {
                             val rev = p.next()
                             if (rev == XmlPullParser.END_DOCUMENT || (rev == XmlPullParser.END_TAG && p.depth == rDepth)) break
@@ -979,9 +1013,10 @@ object PptxToHtml {
                                         }
                                     }
                                 }
-                                "t" -> txt += safeNextText(p)
+                                "t" -> txtSb.append(safeNextText(p))
                             }
                         }
+                        val txt = txtSb.toString()
                         if (txt.isNotEmpty()) {
                             val effCol = col ?: defaultTextHex
                             val isAccent = isSaturatedAccentHex(effCol)
@@ -1130,8 +1165,9 @@ object PptxToHtml {
         slideWIn: Double,
         slideHIn: Double,
         zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
         placeholders: Map<String, PlaceholderInfo>,
-        mediaCache: MutableMap<String, String>,
+        mediaStore: OoxmlMediaStore,
         groupTransform: GroupTransform?,
         sb: StringBuilder,
     ) {
@@ -1158,7 +1194,7 @@ object PptxToHtml {
         val b = groupTransform?.map(rawBox) ?: rawBox
         val rel = rels[rId] ?: return
         val zp = OoxmlHelper.resolveZipPath(slidePath, rel.target)
-        val uri = OoxmlHelper.getMediaDataUri(zip, zp, mediaCache) ?: return
+        val uri = OoxmlHelper.getMediaAssetUrl(zip, zp, mediaStore, zipIndex) ?: return
         val leftPct = (b.xIn / slideWIn) * 100.0
         val topPct = (b.yIn / slideHIn) * 100.0
         val wPct = (b.wIn / slideWIn).coerceAtLeast(0.01) * 100.0
@@ -1352,7 +1388,12 @@ object PptxToHtml {
         return mapped
     }
 
-    private fun loadThemeColors(zip: ZipFile, presRels: Map<String, OoxmlRel>): Map<String, String> {
+    private fun loadThemeColors(
+        zip: ZipFile,
+        presPath: String,
+        presRels: Map<String, OoxmlRel>,
+        zipIndex: Map<String, ZipEntry>,
+    ): Map<String, String> {
         val colors = HashMap<String, String>().apply {
             put("dk1", "000000"); put("lt1", "FFFFFF"); put("dk2", "1F2937"); put("lt2", "F1F5F9")
             put("accent1", "2563EB"); put("accent2", "EA580C"); put("accent3", "64748B")
@@ -1361,8 +1402,8 @@ object PptxToHtml {
             put("tx1", "000000"); put("bg1", "FFFFFF"); put("tx2", "1F2937"); put("bg2", "F1F5F9")
         }
         val rel = presRels.values.firstOrNull { it.type.contains("theme", ignoreCase = true) } ?: return colors
-        val path = OoxmlHelper.resolveZipPath("ppt/presentation.xml", rel.target)
-        val entry = OoxmlHelper.findZipEntry(zip, path) ?: return colors
+        val path = OoxmlHelper.resolveZipPath(presPath, rel.target)
+        val entry = OoxmlHelper.findZipEntry(zip, path, zipIndex) ?: return colors
         zip.getInputStream(entry).use { stream ->
             val p = OoxmlHelper.newParser(stream)
             var ev = p.eventType

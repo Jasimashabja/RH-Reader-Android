@@ -97,9 +97,11 @@ internal enum class FolderCategory(
 
   companion object {
     val primaryFolders: List<FolderCategory> = listOf(PDF, WORD, PRESENTATIONS, SPREADSHEETS, NOTES)
+    val allCategories: List<FolderCategory> = primaryFolders + OTHER
 
     fun fromExtension(extension: String): FolderCategory {
-      val norm = extension.trim().lowercase()
+      val norm = extension.trim().removePrefix(".").lowercase()
+      if (norm.isEmpty()) return OTHER
       for (cat in primaryFolders) {
         if (norm in cat.extensions) return cat
       }

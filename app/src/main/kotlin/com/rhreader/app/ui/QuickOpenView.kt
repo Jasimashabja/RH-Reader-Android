@@ -189,8 +189,6 @@ internal class QuickOpenView(
   private val brandTitle: TextView
   private val searchToggleBtn: FrameLayout
   private val searchToggleIcon: VectorIconView
-  private val settingsTopBtn: FrameLayout
-  private val settingsTopIcon: VectorIconView
   private val searchBar: LinearLayout
   private val searchIcon: VectorIconView
   private val searchInput: EditText
@@ -282,23 +280,8 @@ internal class QuickOpenView(
     }
     topBar.addView(
       searchToggleBtn,
-      LinearLayout.LayoutParams(context.dp(38f), context.dp(38f)).apply {
-        marginEnd = context.dp(4f)
-      },
+      LinearLayout.LayoutParams(context.dp(40f), context.dp(40f)),
     )
-
-    settingsTopIcon = VectorIconView(context, IconKind.SETTINGS)
-    settingsTopBtn = FrameLayout(context).apply {
-      isClickable = true
-      contentDescription = "Settings"
-      attachPressScale(0.92f)
-      addView(settingsTopIcon, LayoutParams(context.dp(19.5f), context.dp(19.5f), Gravity.CENTER))
-      setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        selectTab(if (activeTab == HomeTab.SETTINGS) HomeTab.RECENTS else HomeTab.SETTINGS)
-      }
-    }
-    topBar.addView(settingsTopBtn, LinearLayout.LayoutParams(context.dp(38f), context.dp(38f)))
     contentCol.addView(topBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
     // ==================== COLLAPSIBLE SEARCH BAR ====================
@@ -320,7 +303,7 @@ internal class QuickOpenView(
       setOnEditorActionListener { _, actionId, _ ->
         if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
           hideKeyboard()
-          true
+          false
         } else {
           false
         }
@@ -338,8 +321,13 @@ internal class QuickOpenView(
     }
     searchBar.addView(searchInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-    searchClearBtn = VectorIconView(context, IconKind.CLOSE).apply {
+    searchClearBtn = VectorIconView(context, IconKind.CLOSE)
+    val searchClearWrap = FrameLayout(context).apply {
+      isClickable = true
+      contentDescription = "Clear search"
+      addView(searchClearBtn, LayoutParams(context.dp(16f), context.dp(16f), Gravity.CENTER))
       setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         if (searchQuery.isNotEmpty()) {
           clearSearchQuietly()
           rebuildView()
@@ -348,7 +336,7 @@ internal class QuickOpenView(
         }
       }
     }
-    searchBar.addView(searchClearBtn, LinearLayout.LayoutParams(context.dp(17f), context.dp(17f)))
+    searchBar.addView(searchClearWrap, LinearLayout.LayoutParams(context.dp(32f), context.dp(32f)))
     contentCol.addView(
       searchBar,
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -594,8 +582,7 @@ internal class QuickOpenView(
   private fun updateTopHeaderForTab() {
     val isSettings = activeTab == HomeTab.SETTINGS
     logoImg.visibility = if (isSettings) GONE else VISIBLE
-    searchToggleBtn.visibility = if (isSettings) GONE else VISIBLE
-    settingsTopBtn.visibility = if (isSettings) GONE else VISIBLE
+    searchToggleBtn.visibility = if (isSettings || recents.isEmpty()) GONE else VISIBLE
     brandTitle.text = if (isSettings) "Settings" else "RH-Reader"
     (brandTitle.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
       val targetStart = if (isSettings) 0 else context.dp(11f)
@@ -631,6 +618,7 @@ internal class QuickOpenView(
     updateTopHeaderForTab()
     onNavStateChanged()
     updateDockAppearance()
+    updateTopHeaderForTab()
     updateFloatingChromeVisibility()
     rebuildView()
     if (tab == HomeTab.SETTINGS) {
@@ -872,10 +860,8 @@ internal class QuickOpenView(
     background = NaturalPaperBackgroundDrawable(p.bgTop, p.bgBot, dark)
     brandTitle.setTextColor(p.textPrimary)
 
-    searchToggleBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(19f)), p.ripple)
+    searchToggleBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(20f)), p.ripple)
     searchToggleIcon.setTint(p.iconTint)
-    settingsTopBtn.background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(19f)), p.ripple)
-    settingsTopIcon.setTint(p.iconTint)
 
     searchBar.background = roundRect(p.cardSurface, context.dpF(15f), p.cardBorder, stroke1)
     searchBar.setTintedElevation(2f, p.cardShadow)
@@ -941,7 +927,6 @@ internal class QuickOpenView(
       holder.label.setTextColor(tint)
       holder.label.typeface = if (active) TypefaceMediumBold else TypefaceMedium
     }
-    settingsTopIcon.setTint(if (activeTab == HomeTab.SETTINGS) p.garnetAccent else p.iconTint)
   }
 
   fun setRecentDocuments(list: List<SavedDocumentState>) {
@@ -988,8 +973,8 @@ internal class QuickOpenView(
   }
 
   private fun isDocumentReading(item: SavedDocumentState): Boolean {
-    val isPdf = item.extension.equals("pdf", ignoreCase = true)
-    return if (isPdf) {
+    val isPaginated = isPaginatedExtension(item.extension)
+    return if (isPaginated) {
       item.pageIndex > 0 && (item.totalPages <= 0 || item.pageIndex + 1 < item.totalPages)
     } else {
       item.scrollY > 0
@@ -1002,16 +987,8 @@ internal class QuickOpenView(
   private fun categoryFor(ext: String): String =
     FolderCategory.fromExtension(ext).key
 
-  private fun progressFor(item: SavedDocumentState): Float {
-    val isPdf = item.extension.equals("pdf", ignoreCase = true)
-    return if (isPdf && item.totalPages > 0) {
-      ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0f, 1f)
-    } else if (!isPdf && item.scrollY > 0) {
-      0.35f
-    } else {
-      0f
-    }
-  }
+  private fun progressFor(item: SavedDocumentState): Float =
+    computeProgressFraction(item)
 
   private fun rebuildView() {
     val p = if (darkTheme) DarkPaperPalette else LightPaperPalette
@@ -1096,11 +1073,23 @@ internal class QuickOpenView(
       )
     }
 
+    val filterActive = formatFilter != "All" || sortOrder != SortOrder.RECENT
     filterDropdownText.text = when {
       formatFilter != "All" -> formatFilter
       sortOrder != SortOrder.RECENT -> sortOrder.label
       else -> "Filter"
     }
+    filterDropdownText.setTextColor(if (filterActive) p.garnetAccent else p.textSecondary)
+    filterDropdownChevron.setTint(if (filterActive) p.garnetAccent else p.textSecondary)
+    filterDropdownBtn.background = withRipple(
+      roundRect(
+        if (filterActive) p.dockActiveBg else p.chipInactiveBg,
+        context.dpF(14f),
+        if (filterActive) p.garnetAccent else p.chipInactiveBorder,
+        stroke1,
+      ),
+      p.ripple,
+    )
   }
 
   private fun rebuildRecentsBody(p: PaperHomePalette, stroke1: Int, starredOnly: Boolean) {
@@ -1159,7 +1148,8 @@ internal class QuickOpenView(
           formatFilter != "All" -> "No $formatFilter documents found"
           else -> "No documents found"
         }
-        bodyContainer.addView(buildQuietPaperNotice(msg, p, stroke1))
+        val canReset = !starredOnly && (q.isNotEmpty() || statusFilter != StatusFilter.ALL || formatFilter != "All")
+        bodyContainer.addView(buildQuietPaperNotice(msg, p, stroke1, showReset = canReset))
       }
       return
     }
@@ -1246,23 +1236,29 @@ internal class QuickOpenView(
     stroke1: Int,
   ): LinearLayout {
     val isPdf = item.extension.equals("pdf", ignoreCase = true)
-    val progressFrac = if (isPdf && item.totalPages > 0) {
+    val isSlides = isSlideDeckExtension(item.extension)
+    val hasPaginatedTotal = (isPdf || isSlides) && item.totalPages > 0
+    val progressFrac = if (hasPaginatedTotal) {
       ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0.04f, 1f)
+    } else if (item.scrollY > 0) {
+      0.35f
     } else {
-      0.28f
+      0.08f
     }
 
     val meta = buildString {
-      if (isPdf && item.totalPages > 0) {
+      if (hasPaginatedTotal) {
         val pct = (progressFrac * 100f).roundToInt().coerceIn(0, 100)
-        val remainingPages = (item.totalPages - (item.pageIndex + 1)).coerceAtLeast(0)
-        append("Page ${item.pageIndex + 1} of ${item.totalPages} ($pct%)")
-        if (remainingPages > 0) {
-          val estMins = remainingPages.coerceAtLeast(1)
-          append("  ·  ${estMins}m left")
+        val unit = if (isSlides) "Slide" else "Page"
+        append("$unit ${item.pageIndex + 1} of ${item.totalPages} ($pct%)")
+        if (isPdf) {
+          val remainingPages = (item.totalPages - (item.pageIndex + 1)).coerceAtLeast(0)
+          if (remainingPages > 0) {
+            append("  ·  ${remainingPages.coerceAtLeast(1)}m left")
+          }
         }
       } else {
-        append("Saved position")
+        append(if (item.scrollY > 0) "Saved position" else item.extension.uppercase().ifBlank { "DOC" })
       }
       val rel = formatRelativeTime(item.lastOpenedMs, nowMs)
       if (rel.isNotEmpty()) append("  ·  ").append(rel)
@@ -1307,7 +1303,7 @@ internal class QuickOpenView(
           gravity = Gravity.TOP
         }
         val titleTv = TextView(context).apply {
-          text = item.displayName
+          text = item.displayName.substringBeforeLast('.').ifBlank { item.displayName }
           setTextColor(p.textPrimary)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.2f)
           typeface = TypefaceMediumBold
@@ -1477,9 +1473,12 @@ internal class QuickOpenView(
     p: PaperHomePalette,
   ): LinearLayout {
     val isPdf = item.extension.equals("pdf", ignoreCase = true)
+    val isSlides = isSlideDeckExtension(item.extension)
+    val hasPaginatedTotal = (isPdf || isSlides) && item.totalPages > 0
     val subStr = buildString {
-      if (isPdf && item.totalPages > 0) {
-        append("Page ${item.pageIndex + 1} of ${item.totalPages}")
+      if (hasPaginatedTotal) {
+        val unit = if (isSlides) "Slide" else "Page"
+        append("$unit ${item.pageIndex + 1} of ${item.totalPages}")
       } else {
         append(item.extension.uppercase().ifBlank { "DOC" })
       }
@@ -1532,7 +1531,7 @@ internal class QuickOpenView(
           topMargin = context.dp(2.5f)
         },
       )
-      if (isPdf && item.totalPages > 1 && item.pageIndex > 0) {
+      if (hasPaginatedTotal && item.totalPages > 1 && item.pageIndex > 0) {
         val frac = ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0.04f, 1f)
         val barH = context.dp(2f).coerceAtLeast(2)
         val miniTrack = LinearLayout(context).apply {
@@ -2203,7 +2202,7 @@ internal class QuickOpenView(
         gravity = Gravity.CENTER_VERTICAL
       }
       val vTitle = TextView(context).apply {
-        text = "RH-Reader v8.8"
+        text = "RH-Reader v10.1"
         setTextColor(p.textPrimary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
         typeface = TypefaceMediumBold
@@ -2369,15 +2368,55 @@ internal class QuickOpenView(
       }
     }
 
-  private fun buildQuietPaperNotice(text: String, p: PaperHomePalette, stroke1: Int): TextView =
-    TextView(context).apply {
-      this.text = text
-      setTextColor(p.textSecondary)
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-      gravity = Gravity.CENTER
-      setPadding(context.dp(18f), context.dp(28f), context.dp(18f), context.dp(28f))
+  private fun buildQuietPaperNotice(
+    text: String,
+    p: PaperHomePalette,
+    stroke1: Int,
+    showReset: Boolean = false,
+  ): LinearLayout =
+    LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER_HORIZONTAL
+      setPadding(context.dp(18f), context.dp(26f), context.dp(18f), context.dp(24f))
       background = roundRect(p.cardSurface, context.dpF(18f), p.cardBorder, stroke1)
       setTintedElevation(3f, p.cardShadow)
+
+      val msgTv = TextView(context).apply {
+        this.text = text
+        setTextColor(p.textSecondary)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        gravity = Gravity.CENTER
+      }
+      addView(msgTv)
+
+      if (showReset) {
+        val resetBtn = TextView(context).apply {
+          this.text = "Show all"
+          setTextColor(p.garnetAccent)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f)
+          typeface = TypefaceMediumBold
+          setPadding(context.dp(16f), context.dp(7f), context.dp(16f), context.dp(7f))
+          background = withRipple(roundRect(p.dockActiveBg, context.dpF(14f)), p.ripple)
+          isClickable = true
+          attachPressScale(0.95f)
+          setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            statusFilter = StatusFilter.ALL
+            formatFilter = "All"
+            if (searchExpanded || searchQuery.isNotEmpty()) {
+              collapseSearch()
+            } else {
+              rebuildView()
+            }
+          }
+        }
+        addView(
+          resetBtn,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(14f)
+          },
+        )
+      }
     }
 
   fun hideKeyboard() {
@@ -2416,6 +2455,27 @@ internal class QuickOpenView(
   }
 
   internal companion object {
+    internal fun isSlideDeckExtension(extension: String): Boolean {
+      val norm = extension.trim().removePrefix(".").lowercase()
+      return norm == "pptx" || norm == "ppt"
+    }
+
+    internal fun isPaginatedExtension(extension: String): Boolean {
+      val norm = extension.trim().removePrefix(".").lowercase()
+      return norm == "pdf" || norm == "pptx" || norm == "ppt"
+    }
+
+    internal fun computeProgressFraction(item: SavedDocumentState): Float {
+      val isPaginated = isPaginatedExtension(item.extension)
+      return if (isPaginated && item.totalPages > 0) {
+        ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0f, 1f)
+      } else if (!isPaginated && item.scrollY > 0) {
+        0.35f
+      } else {
+        0f
+      }
+    }
+
     /**
      * Deduplicates identical files opened from multiple Android providers (e.g., WhatsApp + Downloads)
      * by grouping on (displayName, extension, totalPages), preserving the latest reading position
