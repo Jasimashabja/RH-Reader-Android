@@ -88,6 +88,7 @@ class PdfDocumentController private constructor(
   preRenderedMode: ReadingMode,
   preRenderedBitmap: Bitmap?,
   preRenderedCrop: PdfContentCrop?,
+  private val paperAutoTrim: Boolean = true,
 ) : Closeable {
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -193,6 +194,8 @@ class PdfDocumentController private constructor(
       }
     }
   }
+
+  fun currentCacheBytes(): Int = bitmapCache.size()
 
   fun getPageCrop(pageIndex: Int): PdfContentCrop {
     if (pageIndex !in 0 until pageCount) return PdfContentCrop()
@@ -323,7 +326,7 @@ class PdfDocumentController private constructor(
           failedKeys.remove(key)
 
           // Detect outer paper margins only in Paper Mode (zero wasted CPU during White/Dark opens).
-          val needsCropProbe = mode == ReadingMode.PAPER && synchronized(sizeLock) { knownCrops[pageIndex] == null }
+          val needsCropProbe = paperAutoTrim && mode == ReadingMode.PAPER && synchronized(sizeLock) { knownCrops[pageIndex] == null }
           if (needsCropProbe) {
             val detected = runCatching { PdfDarkModeProcessor.detectContentCrop(rawBitmap) }.getOrNull()
             val crop = if (detected != null) PdfContentCrop(detected[0], detected[1], detected[2], detected[3]) else PdfContentCrop()
@@ -514,7 +517,7 @@ class PdfDocumentController private constructor(
     private const val MAX_RENDER_HEIGHT_PX = 3200
     private const val MAX_TEMP_PDF_BYTES = 256L * 1024L * 1024L
 
-    private fun computeCacheBytes(): Int =
+    internal fun computeCacheBytes(): Int =
       minOf(Runtime.getRuntime().maxMemory() / 7L, 48L * 1024L * 1024L)
         .coerceAtLeast(18L * 1024L * 1024L)
         .toInt()
@@ -701,6 +704,7 @@ class PdfDocumentController private constructor(
       singlePageMode: Boolean,
       zoom: Float,
       readingMode: ReadingMode,
+      paperAutoTrim: Boolean = true,
       cancelled: AtomicBoolean,
     ): PdfDocumentController {
       try {
@@ -728,7 +732,7 @@ class PdfDocumentController private constructor(
             firstBitmap = runCatching {
               val preMaxPixels = (computeCacheBytes().toLong() / 16L).coerceIn(1_500_000L, 4_800_000L)
               val bmp = rasterizeRawBitmap(page, defaultSize.aspectRatio, bucketW, preMaxPixels)
-              if (readingMode == ReadingMode.PAPER) {
+              if (paperAutoTrim && readingMode == ReadingMode.PAPER) {
                 firstCrop = PdfDarkModeProcessor.detectContentCrop(bmp)
                   ?.let { PdfContentCrop(it[0], it[1], it[2], it[3]) }
                   ?: PdfContentCrop()
@@ -760,6 +764,7 @@ class PdfDocumentController private constructor(
           preRenderedMode = readingMode,
           preRenderedBitmap = firstBitmap,
           preRenderedCrop = firstCrop,
+          paperAutoTrim = paperAutoTrim,
         )
       } catch (t: Throwable) {
         handle.close()

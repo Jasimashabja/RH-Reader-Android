@@ -25,7 +25,9 @@ import com.rhreader.app.converter.DocxToHtml
 import com.rhreader.app.converter.LegacyOfficeToHtml
 import com.rhreader.app.converter.PptxToHtml
 import com.rhreader.app.converter.XlsxToHtml
+import com.rhreader.app.data.PdfLayoutDefault
 import com.rhreader.app.data.ReaderDatabase
+import com.rhreader.app.data.ReaderPrefs
 import com.rhreader.app.data.SavedDocumentState
 import com.rhreader.app.pdf.OpenedPdfHandle
 import com.rhreader.app.pdf.PdfDocumentController
@@ -44,7 +46,7 @@ private data class PersistedReadingKey(
   val totalPages: Int,
   val scrollY: Int,
   val zoom: Float,
-  val darkMode: Boolean,
+  val readingMode: ReadingMode,
   val singlePageMode: Boolean,
   val bookmarks: List<Int>,
 )
@@ -62,8 +64,8 @@ internal class ReaderView(
   private val uriKey: String,
   private val displayName: String,
   private val extension: String,
-  initialMode: ReadingMode,
-  private val maxSavedFiles: Int,
+  private val prefs: ReaderPrefs,
+  private val isSystemNight: Boolean,
   private val database: ReaderDatabase,
   private val onSystemBarDarkChanged: (Boolean) -> Unit,
   private val onRemoveFromRecents: () -> Unit,
@@ -77,7 +79,8 @@ internal class ReaderView(
   private val htmlRenderGen = AtomicInteger(0)
   private val activeFutures = CopyOnWriteArrayList<Future<*>>()
 
-  private var readingMode = initialMode
+  private val maxSavedFiles: Int = prefs.maxSavedFilesForDb
+  private var readingMode = prefs.resolveInitialReadingMode(isSystemNight)
   private val darkMode: Boolean get() = readingMode == ReadingMode.DARK
   private var stateLoaded = false
   private var hasError = false
@@ -395,9 +398,12 @@ internal class ReaderView(
     pdfController?.trimMemory()
   }
 
+  fun hasActiveDocument(): Boolean = !hasError && !released.get()
+
+  fun activePdfCacheBytes(): Int = pdfController?.currentCacheBytes() ?: 0
+
   fun release() {
     if (!released.compareAndSet(false, true)) return
-    keepScreenOn = false
     cancelled.set(true)
     for (f in activeFutures) f.cancel(true)
     activeFutures.clear()
@@ -413,7 +419,9 @@ internal class ReaderView(
   }
 
   private fun startParallelOpen() {
-    val initialOpenMode = readingMode
+    val defaultOpenMode = prefs.resolveInitialReadingMode(isSystemNight)
+    val defaultSinglePdf = prefs.defaultPdfLayout == PdfLayoutDefault.SINGLE_PAGE
+    val autoTrim = prefs.paperAutoTrim
     val appCtx = context.applicationContext
     val dm = resources.displayMetrics
     val vpW = dm.widthPixels.coerceAtLeast(240)
@@ -440,9 +448,12 @@ internal class ReaderView(
         try {
           val saved = runCatching { savedFuture.get() }.getOrNull()
           val restoredZoom = (saved?.zoom ?: 1f).coerceIn(1f, 4.5f)
-          val restoredSingle = saved?.singlePageMode ?: false
+          val restoredSingle = saved?.singlePageMode ?: defaultSinglePdf
           val restoredPage = saved?.pageIndex ?: 0
           val restoredBookmarks = saved?.bookmarks ?: emptyList()
+          // Per-document saved mode takes precedence (preserving legacy v8.8 dark_mode=1 rows losslessly).
+          val effectiveMode = saved?.savedReadingMode
+            ?: if (saved?.darkMode == true) ReadingMode.DARK else defaultOpenMode
 
           handleFuture.get()
           val handle = handleRef.getAndSet(null) ?: throw InterruptedException("Cancelled")
@@ -454,7 +465,8 @@ internal class ReaderView(
             horizontalInsetPx = hInsetPx,
             singlePageMode = restoredSingle,
             zoom = restoredZoom,
-            readingMode = initialOpenMode,
+            readingMode = effectiveMode,
+            paperAutoTrim = autoTrim,
             cancelled = cancelled,
           )
           if (cancelled.get()) {
@@ -467,6 +479,7 @@ internal class ReaderView(
               controller.closeAsync()
               return@post
             }
+            syncInitialResolvedMode(effectiveMode)
             mountPdfViewer(controller, finalPage, restoredZoom, restoredSingle, restoredBookmarks)
           }
         } catch (_: InterruptedException) {
@@ -485,22 +498,25 @@ internal class ReaderView(
       })
       activeFutures.add(coordFuture)
     } else {
-      val compileFuture = ioExecutor.submit<Pair<CompiledHtml, String>> {
-        val compiled = compileUriToHtml(appCtx, uri, displayName, extension, cancelled)
-        compiled to compiled.render(initialOpenMode)
+      val compileFuture = ioExecutor.submit<CompiledHtml> {
+        compileUriToHtml(appCtx, uri, displayName, extension, cancelled)
       }
 
       activeFutures.add(compileFuture)
       val coordFuture = ioExecutor.submit(Runnable {
         try {
           val saved = runCatching { savedFuture.get() }.getOrNull()
-          val (compiled, firstHtml) = compileFuture.get()
+          val compiled = compileFuture.get()
           if (cancelled.get()) return@Runnable
           val restoredScrollY = saved?.scrollY ?: 0
           val restoredSingle = (saved?.singlePageMode == true) && compiled.isSlideDeck
+          val effectiveMode = saved?.savedReadingMode
+            ?: if (saved?.darkMode == true) ReadingMode.DARK else defaultOpenMode
+          val firstHtml = compiled.render(effectiveMode, restoredSingle)
           mainHandler.post {
             if (cancelled.get()) return@post
-            mountHtmlViewer(compiled, firstHtml, initialOpenMode, restoredScrollY, restoredSingle)
+            syncInitialResolvedMode(effectiveMode)
+            mountHtmlViewer(compiled, firstHtml, effectiveMode, restoredScrollY, restoredSingle)
           }
         } catch (_: InterruptedException) {
           compileFuture.cancel(true)
@@ -518,6 +534,25 @@ internal class ReaderView(
     }
   }
 
+  private fun syncInitialResolvedMode(resolvedMode: ReadingMode) {
+    if (readingMode != resolvedMode) {
+      readingMode = resolvedMode
+      setBackgroundColor(canvasBgFor(resolvedMode))
+      loadingLabel?.setTextColor(
+        when (resolvedMode) {
+          ReadingMode.DARK -> 0xFFD8CFC2.toInt()
+          ReadingMode.PAPER -> 0xFF5A5248.toInt()
+          ReadingMode.WHITE -> 0xFF4B5563.toInt()
+        },
+      )
+      loadingSkeleton?.applyTheme(resolvedMode == ReadingMode.DARK)
+      hudPill.applyReadingMode(resolvedMode)
+      syncHudPillLayoutParams()
+      modeSwitcherPill.setMode(resolvedMode, animateThumb = false)
+    }
+    onSystemBarDarkChanged(resolvedMode == ReadingMode.DARK)
+  }
+
   private fun mountPdfViewer(
     controller: PdfDocumentController,
     startPage: Int,
@@ -527,7 +562,6 @@ internal class ReaderView(
   ) {
     activeFutures.clear()
     removeLoadingOverlay()
-    keepScreenOn = true
     pdfController = controller
     totalPages = controller.pageCount
     currentPage = startPage
@@ -543,6 +577,7 @@ internal class ReaderView(
       initialSinglePageMode = restoredSingle,
       initialPage = startPage,
       initialZoom = restoredZoom,
+      paperAutoTrim = prefs.paperAutoTrim,
       onPageChanged = { page ->
         if (currentPage != page) {
           currentPage = page
@@ -585,7 +620,6 @@ internal class ReaderView(
   ) {
     activeFutures.clear()
     removeLoadingOverlay()
-    keepScreenOn = true
     compiledHtml = compiled
     zoom = 1f
     currentPage = 0
@@ -622,6 +656,9 @@ internal class ReaderView(
       return
     }
     webView = wv
+    if (!compiled.isSlideDeck) {
+      wv.setDocumentTextZoom(prefs.officeTextScale)
+    }
     val lp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
       topMargin = topInsetPx
       bottomMargin = bottomInsetPx
@@ -730,7 +767,7 @@ internal class ReaderView(
         readingMode = readingMode,
         isSlideDeck = isDeck,
         singlePageMode = singlePageMode && isDeck,
-        textZoomPercent = webView?.getDocumentTextZoom() ?: 100,
+        textZoomPercent = webView?.getDocumentTextZoom() ?: prefs.officeTextScale,
         documentTitle = displayName,
         canShare = uri.scheme != "file",
       )
@@ -838,7 +875,7 @@ internal class ReaderView(
       darkMode = darkMode,
       singlePageMode = singlePageMode,
       lastOpenedMs = System.currentTimeMillis(),
-      themeOverride = null,
+      savedReadingMode = readingMode,
       bookmarks = bookmarks,
     )
   }
@@ -850,7 +887,7 @@ internal class ReaderView(
       totalPages = totalPages,
       scrollY = scrollY,
       zoom = zoom,
-      darkMode = darkMode,
+      readingMode = readingMode,
       singlePageMode = singlePageMode,
       bookmarks = bookmarks,
     )
@@ -870,7 +907,6 @@ internal class ReaderView(
 
   private fun showError(message: String) {
     hasError = true
-    keepScreenOn = false
     activeFutures.clear()
     removeLoadingOverlay()
     mainHandler.removeCallbacks(hideHudRunnable)

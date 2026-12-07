@@ -1,0 +1,216 @@
+package com.rhreader.app
+
+import com.rhreader.app.data.CacheStorageHelper
+import com.rhreader.app.data.InMemoryPrefStore
+import com.rhreader.app.data.LibraryTheme
+import com.rhreader.app.data.PdfLayoutDefault
+import com.rhreader.app.data.ReaderDatabase
+import com.rhreader.app.data.ReaderPrefs
+import com.rhreader.app.data.SavedDocumentState
+import com.rhreader.app.data.SettingsRepository
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class ReaderPrefsAndSettingsTest {
+  @get:Rule
+  val tempFolder = TemporaryFolder()
+
+  @Test
+  fun freshInstallUsesExpectedDefaults() {
+    val repo = SettingsRepository(InMemoryPrefStore())
+    val p = repo.current
+    assertEquals(LibraryTheme.SYSTEM, p.libraryTheme)
+    assertEquals(ReadingMode.WHITE, p.defaultReadingMode)
+    assertFalse(p.autoDarkAtNight)
+    assertEquals(PdfLayoutDefault.CONTINUOUS, p.defaultPdfLayout)
+    assertTrue(p.paperAutoTrim)
+    assertFalse(p.keepScreenAwake)
+    assertEquals(100, p.officeTextScale)
+    assertEquals(ReaderPrefs.ALL_RECENT_LIMIT, p.recentLimit)
+    assertEquals(0, p.maxSavedFilesForDb)
+  }
+
+  @Test
+  fun losslessMigrationFromLegacyV88SharedPreferences() {
+    val darkUpgrade = SettingsRepository(
+      InMemoryPrefStore(
+        mapOf(
+          SettingsRepository.LEGACY_KEY_DARK_MODE to true,
+          SettingsRepository.KEY_MAX_SAVED_FILES to 0,
+        ),
+      ),
+    )
+    assertEquals(LibraryTheme.ESPRESSO, darkUpgrade.current.libraryTheme)
+    assertEquals(ReaderPrefs.ALL_RECENT_LIMIT, darkUpgrade.current.recentLimit)
+
+    val lightUpgrade = SettingsRepository(
+      InMemoryPrefStore(
+        mapOf(
+          SettingsRepository.LEGACY_KEY_DARK_MODE to false,
+          SettingsRepository.KEY_MAX_SAVED_FILES to 20,
+        ),
+      ),
+    )
+    assertEquals(LibraryTheme.PAPER, lightUpgrade.current.libraryTheme)
+    assertEquals(20, lightUpgrade.current.recentLimit)
+    assertEquals(20, lightUpgrade.current.maxSavedFilesForDb)
+  }
+
+  @Test
+  fun settingsRepositoryPersistsAndReloadsAllFieldsCleanly() {
+    val store = InMemoryPrefStore()
+    val repo = SettingsRepository(store)
+    repo.update {
+      it.copy(
+        libraryTheme = LibraryTheme.ESPRESSO,
+        defaultReadingMode = ReadingMode.PAPER,
+        autoDarkAtNight = true,
+        defaultPdfLayout = PdfLayoutDefault.SINGLE_PAGE,
+        paperAutoTrim = false,
+        keepScreenAwake = true,
+        officeTextScale = 115,
+        recentLimit = 10,
+      )
+    }
+
+    val reloaded = SettingsRepository(store).current
+    assertEquals(LibraryTheme.ESPRESSO, reloaded.libraryTheme)
+    assertEquals(ReadingMode.PAPER, reloaded.defaultReadingMode)
+    assertTrue(reloaded.autoDarkAtNight)
+    assertEquals(PdfLayoutDefault.SINGLE_PAGE, reloaded.defaultPdfLayout)
+    assertFalse(reloaded.paperAutoTrim)
+    assertTrue(reloaded.keepScreenAwake)
+    assertEquals(115, reloaded.officeTextScale)
+    assertEquals(10, reloaded.recentLimit)
+  }
+
+  @Test
+  fun resolveInitialReadingModeCoversAllTwelveCombinations() {
+    val modes = listOf(ReadingMode.WHITE, ReadingMode.PAPER, ReadingMode.DARK)
+    for (mode in modes) {
+      for (autoDark in listOf(false, true)) {
+        for (systemNight in listOf(false, true)) {
+          val prefs = ReaderPrefs(defaultReadingMode = mode, autoDarkAtNight = autoDark)
+          val expected = if (autoDark && systemNight) ReadingMode.DARK else mode
+          assertEquals(
+            "Failed for mode=$mode autoDark=$autoDark systemNight=$systemNight",
+            expected,
+            prefs.resolveInitialReadingMode(systemNight),
+          )
+        }
+      }
+    }
+  }
+
+  @Test
+  fun resolveLibraryDarkCoversAllThemesAndSystemModes() {
+    assertFalse(ReaderPrefs(libraryTheme = LibraryTheme.SYSTEM).resolveLibraryDark(isSystemNight = false))
+    assertTrue(ReaderPrefs(libraryTheme = LibraryTheme.SYSTEM).resolveLibraryDark(isSystemNight = true))
+    assertFalse(ReaderPrefs(libraryTheme = LibraryTheme.PAPER).resolveLibraryDark(isSystemNight = false))
+    assertFalse(ReaderPrefs(libraryTheme = LibraryTheme.PAPER).resolveLibraryDark(isSystemNight = true))
+    assertTrue(ReaderPrefs(libraryTheme = LibraryTheme.ESPRESSO).resolveLibraryDark(isSystemNight = false))
+    assertTrue(ReaderPrefs(libraryTheme = LibraryTheme.ESPRESSO).resolveLibraryDark(isSystemNight = true))
+  }
+
+  @Test
+  fun officeTextScaleSanitizesInvalidValuesAndPreservesValidPresets() {
+    for (valid in intArrayOf(90, 100, 115, 130)) {
+      assertEquals(valid, ReaderPrefs.sanitizeOfficeTextScale(valid))
+      val repo = SettingsRepository(InMemoryPrefStore(mapOf(SettingsRepository.KEY_OFFICE_TEXT_SCALE to valid)))
+      assertEquals(valid, repo.current.officeTextScale)
+    }
+    for (invalid in intArrayOf(-50, 0, 75, 105, 150, 999)) {
+      assertEquals(100, ReaderPrefs.sanitizeOfficeTextScale(invalid))
+      val repo = SettingsRepository(InMemoryPrefStore(mapOf(SettingsRepository.KEY_OFFICE_TEXT_SCALE to invalid)))
+      assertEquals(100, repo.current.officeTextScale)
+    }
+  }
+
+  @Test
+  fun recentLimitPruningPreservesStarredItemsAndBookmarks() {
+    fun doc(id: String, ms: Long, pinned: Boolean, bookmarks: List<Int> = emptyList()) =
+      SavedDocumentState(
+        uriKey = "content://doc/$id",
+        displayName = "$id.pdf",
+        extension = "pdf",
+        pageIndex = 2,
+        totalPages = 20,
+        scrollY = 0,
+        zoom = 1f,
+        darkMode = false,
+        singlePageMode = false,
+        lastOpenedMs = ms,
+        savedReadingMode = ReadingMode.PAPER,
+        pinned = pinned,
+        bookmarks = bookmarks,
+      )
+
+    val items = listOf(
+      doc("star_old", 100L, pinned = true, bookmarks = listOf(1, 5, 12)),
+      doc("star_older", 50L, pinned = true, bookmarks = listOf(0)),
+      doc("rec_1", 1000L, pinned = false),
+      doc("rec_2", 2000L, pinned = false),
+      doc("rec_3", 3000L, pinned = false),
+      doc("rec_4", 4000L, pinned = false),
+      doc("rec_5", 5000L, pinned = false),
+      doc("rec_6", 6000L, pinned = false),
+    )
+
+    val (kept, removed) = ReaderDatabase.pruneRecentsPreservingStarred(items, maxUnpinned = 3)
+    assertEquals(3, removed)
+    assertEquals(5, kept.size)
+    val starredKept = kept.filter { it.pinned }
+    assertEquals(2, starredKept.size)
+    assertEquals(listOf(1, 5, 12), starredKept.first { it.uriKey == "content://doc/star_old" }.bookmarks)
+    assertEquals(listOf(0), starredKept.first { it.uriKey == "content://doc/star_older" }.bookmarks)
+    val unpinnedKeys = kept.filter { !it.pinned }.map { it.uriKey }
+    assertEquals(listOf("content://doc/rec_6", "content://doc/rec_5", "content://doc/rec_4"), unpinnedKeys)
+  }
+
+  @Test
+  fun cacheClearDeletesOnlyCoverAndTempFilesAndFormatsBytesAccurately() {
+    val cacheRoot = tempFolder.newFolder("app_cache")
+    val thumbDir = File(cacheRoot, CacheStorageHelper.THUMB_DIR_NAME)
+    thumbDir.mkdirs()
+    val thumb1 = File(thumbDir, "abc123.webp")
+    thumb1.writeBytes(ByteArray(2048))
+    val tempPdf = File(cacheRoot, "rh_pdf_999.pdf")
+    tempPdf.writeBytes(ByteArray(4096))
+    val tempDoc = File(cacheRoot, "rh_doc_888.docx")
+    tempDoc.writeBytes(ByteArray(1024))
+    val unrelatedDb = File(cacheRoot, "rh_reader.db")
+    unrelatedDb.writeBytes(ByteArray(8192))
+
+    assertEquals(7168L, CacheStorageHelper.computeCoverAndTempBytes(cacheRoot))
+
+    val freed = CacheStorageHelper.clearCoverAndTempCache(cacheRoot)
+    assertEquals(7168L, freed)
+    assertFalse(thumb1.exists())
+    assertFalse(tempPdf.exists())
+    assertFalse(tempDoc.exists())
+    assertTrue("Unrelated file must never be deleted", unrelatedDb.exists())
+    assertEquals(0L, CacheStorageHelper.computeCoverAndTempBytes(cacheRoot))
+
+    assertEquals("0 B", CacheStorageHelper.formatByteSize(0L))
+    assertEquals("0 B", CacheStorageHelper.formatByteSize(-10L))
+    assertEquals("512 B", CacheStorageHelper.formatByteSize(512L))
+    assertEquals("1.5 KB", CacheStorageHelper.formatByteSize(1536L))
+    assertEquals("2.5 MB", CacheStorageHelper.formatByteSize(2_621_440L))
+  }
+
+  @Test
+  fun readingModeSqliteEncodingRoundTripsAllModesAndNull() {
+    assertNull(ReaderDatabase.decodeReadingMode(-1))
+    assertEquals(-1, ReaderDatabase.encodeReadingMode(null))
+    for (mode in ReadingMode.entries) {
+      val code = ReaderDatabase.encodeReadingMode(mode)
+      assertEquals(mode, ReaderDatabase.decodeReadingMode(code))
+    }
+  }
+}

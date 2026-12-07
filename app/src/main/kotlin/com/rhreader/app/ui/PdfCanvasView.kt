@@ -50,6 +50,7 @@ internal class PdfCanvasView(
   initialSinglePageMode: Boolean,
   initialPage: Int,
   initialZoom: Float,
+  private val paperAutoTrim: Boolean = true,
   private val onPageChanged: (Int) -> Unit,
   private val onZoomChanged: (Float) -> Unit,
   private val onSinglePageModeChanged: (Boolean) -> Unit,
@@ -366,7 +367,7 @@ internal class PdfCanvasView(
       }
     }
     controller.onPageCropRefined = { refinedIdx ->
-      if (isPaperMode && width > 0 && height > 0) {
+      if (isPaperMode && paperAutoTrim && width > 0 && height > 0) {
         onPageAspectRefined(refinedIdx)
       }
     }
@@ -616,7 +617,7 @@ internal class PdfCanvasView(
 
   private fun effectiveAspectForMode(pageIndex: Int): Float {
     val raw = controller.getPageSize(pageIndex).aspectRatio.coerceIn(0.08f, 12.0f)
-    if (!isPaperMode) return raw
+    if (!isPaperMode || !paperAutoTrim) return raw
     val crop = controller.getPageCrop(pageIndex)
     return (raw * (crop.widthFrac / crop.heightFrac)).coerceIn(0.08f, 12.0f)
   }
@@ -1104,7 +1105,7 @@ internal class PdfCanvasView(
         if (fallbackBmp != null && !fallbackBmp.isRecycled) {
           val fadeAlpha = computeRevealAlpha(i, exactModeBmp != null)
           if (fadeAlpha < 255) needsAnim = true
-          val crop = if (isPaperMode) controller.getPageCrop(i) else null
+          val crop = if (isPaperMode && paperAutoTrim) controller.getPageCrop(i) else null
           drawRoundedBitmap(
             canvas = canvas,
             bmp = fallbackBmp,
@@ -1383,7 +1384,7 @@ internal class PdfCanvasView(
       val fadeAlpha = computeRevealAlpha(pageIndex, exactModeBmp != null)
       if (fadeAlpha < 255) needsAnim = true
       val finalAlpha = (fadeAlpha * swipeAlpha) / 255
-      val crop = if (isPaperMode) controller.getPageCrop(pageIndex) else null
+      val crop = if (isPaperMode && paperAutoTrim) controller.getPageCrop(pageIndex) else null
       drawRoundedBitmap(
         canvas = canvas,
         bmp = fallbackBmp,

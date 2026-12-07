@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import com.rhreader.app.data.CacheStorageHelper
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -112,15 +113,15 @@ internal object PdfThumbnailCache {
     memCache.evictAll()
   }
 
-  fun clearAllAsync(context: Context) {
+  fun clearAllAsync(context: Context, onDone: ((Long) -> Unit)? = null) {
     cacheEpoch.incrementAndGet()
     memCache.evictAll()
     failedKeys.clear()
     val appCtx = context.applicationContext
     loaderExecutor.execute {
-      runCatching {
-        val dir = File(appCtx.cacheDir, THUMB_DIR_NAME)
-        dir.listFiles()?.forEach { it.delete() }
+      val freed = runCatching { CacheStorageHelper.clearCoverAndTempCache(appCtx.cacheDir) }.getOrDefault(0L)
+      if (onDone != null) {
+        mainHandler.post { onDone(freed) }
       }
     }
   }

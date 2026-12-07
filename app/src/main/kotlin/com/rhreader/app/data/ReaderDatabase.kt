@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Handler
 import android.os.Looper
+import com.rhreader.app.ReadingMode
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -22,15 +23,23 @@ data class SavedDocumentState(
     val darkMode: Boolean,
     val singlePageMode: Boolean,
     val lastOpenedMs: Long,
-    /** null = automatically follow default mode; true/false = manual override. */
-    val themeOverride: Boolean? = null,
+    /** null = follow app default; otherwise per-document saved reading mode (WHITE/DARK/PAPER). */
+    val savedReadingMode: ReadingMode? = null,
     val pinned: Boolean = false,
     /** Sorted distinct 0-based bookmarked page indices for this document. */
     val bookmarks: List<Int> = emptyList(),
 )
 
+data class LibraryDbStats(
+    val recentCount: Int = 0,
+    val unpinnedCount: Int = 0,
+    val starredCount: Int = 0,
+    val bookmarkCount: Int = 0,
+    val schemaVersion: Int = 4,
+)
+
 /**
- * Process-wide singleton persisting reading position, zoom, pins, bookmarks, and recents in WAL-enabled SQLite.
+ * Process-wide singleton persisting reading position, zoom, pins, bookmarks, and recents in WAL-enabled SQLite v4.
  * All async operations execute strictly FIFO on a single background thread so exiting a document
  * always commits before Home queries recents.
  */
@@ -161,22 +170,22 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun enqueueTrimToLimit(maxSavedFiles: Int, onDone: () -> Unit = {}) {
+    fun enqueueTrimToLimit(maxSavedFiles: Int, onDone: (Int) -> Unit = {}) {
         dbExecutor.execute {
-            runCatching {
-                if (maxSavedFiles > 0) trimToLimit(maxSavedFiles)
-            }
-            mainHandler.post(onDone)
+            val removed = runCatching {
+                if (maxSavedFiles > 0) trimToLimit(maxSavedFiles) else 0
+            }.getOrDefault(0)
+            mainHandler.post { onDone(removed) }
         }
     }
 
-    /** Trims unpinned history to [maxSavedFiles] while always preserving pinned documents. */
-    fun trimToLimit(maxSavedFiles: Int) {
-        if (maxSavedFiles <= 0) return
-        writableDatabase.execSQL(
+    /** Trims unpinned history to [maxSavedFiles] while always preserving pinned/starred documents and bookmarks. */
+    fun trimToLimit(maxSavedFiles: Int): Int {
+        if (maxSavedFiles <= 0) return 0
+        return writableDatabase.delete(
+            "document_state",
             """
-            DELETE FROM document_state
-            WHERE pinned = 0 AND uri_key NOT IN (
+            pinned = 0 AND uri_key NOT IN (
                 SELECT uri_key FROM document_state
                 WHERE pinned = 0
                 ORDER BY last_opened_ms DESC
@@ -184,6 +193,36 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent(),
             arrayOf(maxSavedFiles.toString()),
+        )
+    }
+
+    fun getLibraryStatsAsync(onResult: (LibraryDbStats) -> Unit) {
+        dbExecutor.execute {
+            val stats = runCatching { getLibraryStats() }.getOrDefault(LibraryDbStats())
+            mainHandler.post { onResult(stats) }
+        }
+    }
+
+    fun getLibraryStats(): LibraryDbStats {
+        var total = 0
+        var starred = 0
+        var bookmarks = 0
+        readableDatabase.rawQuery(
+            "SELECT pinned, bookmarks_csv FROM document_state",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                total++
+                if (c.getInt(0) != 0) starred++
+                bookmarks += parseBookmarks(c.getString(1)).size
+            }
+        }
+        return LibraryDbStats(
+            recentCount = total,
+            unpinnedCount = (total - starred).coerceAtLeast(0),
+            starredCount = starred,
+            bookmarkCount = bookmarks,
+            schemaVersion = DB_VERSION,
         )
     }
 
@@ -223,12 +262,23 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun clearAllAsync(onDone: (() -> Unit)? = null) {
+    fun clearHistoryAsync(includeStarred: Boolean, onDone: (Int) -> Unit = {}) {
         dbExecutor.execute {
-            runCatching { clearAll() }
-            if (onDone != null) mainHandler.post(onDone)
+            val removed = runCatching { clearHistory(includeStarred) }.getOrDefault(0)
+            mainHandler.post { onDone(removed) }
         }
     }
+
+    /**
+     * Clears reading history. When [includeStarred] is false, deletes only non-starred entries
+     * so starred documents and their bookmarks remain intact.
+     */
+    fun clearHistory(includeStarred: Boolean): Int =
+        if (includeStarred) {
+            writableDatabase.delete("document_state", null, null)
+        } else {
+            writableDatabase.delete("document_state", "pinned = 0", null)
+        }
 
     private fun getPinnedFlag(uriKey: String): Boolean {
         readableDatabase.rawQuery(
@@ -254,11 +304,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
     }
 
     fun upsertState(state: SavedDocumentState) {
-        val overrideInt = when (state.themeOverride) {
-            null -> -1
-            false -> 0
-            true -> 1
-        }
+        val modeCode = encodeReadingMode(state.savedReadingMode)
         val cv = ContentValues(13).apply {
             put("uri_key", state.uriKey)
             put("display_name", state.displayName)
@@ -270,7 +316,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             put("dark_mode", if (state.darkMode) 1 else 0)
             put("single_page", if (state.singlePageMode) 1 else 0)
             put("last_opened_ms", state.lastOpenedMs)
-            put("theme_override", overrideInt)
+            put("theme_override", modeCode)
             put("pinned", if (state.pinned) 1 else 0)
             put("bookmarks_csv", serializeBookmarks(state.bookmarks))
         }
@@ -305,17 +351,8 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         writableDatabase.delete("document_state", "uri_key = ?", arrayOf(uriKey))
     }
 
-    fun clearAll() {
-        writableDatabase.delete("document_state", null, null)
-    }
-
-    private fun readRow(c: Cursor): SavedDocumentState {
-        val themeOverride = when (c.getInt(10)) {
-            0 -> false
-            1 -> true
-            else -> null
-        }
-        return SavedDocumentState(
+    private fun readRow(c: Cursor): SavedDocumentState =
+        SavedDocumentState(
             uriKey = c.getString(0) ?: "",
             displayName = c.getString(1) ?: "Document",
             extension = c.getString(2) ?: "pdf",
@@ -326,15 +363,14 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             darkMode = c.getInt(7) != 0,
             singlePageMode = c.getInt(8) != 0,
             lastOpenedMs = c.getLong(9),
-            themeOverride = themeOverride,
+            savedReadingMode = decodeReadingMode(c.getInt(10)),
             pinned = c.getInt(11) != 0,
             bookmarks = parseBookmarks(c.getString(12)),
         )
-    }
 
     companion object {
         private const val DB_NAME = "rh_reader.db"
-        private const val DB_VERSION = 4
+        const val DB_VERSION = 4
 
         @Volatile
         private var instance: ReaderDatabase? = null
@@ -343,6 +379,41 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             instance ?: synchronized(this) {
                 instance ?: ReaderDatabase(context.applicationContext).also { instance = it }
             }
+
+        internal fun encodeReadingMode(mode: ReadingMode?): Int =
+            when (mode) {
+                ReadingMode.WHITE -> 0
+                ReadingMode.DARK -> 1
+                ReadingMode.PAPER -> 2
+                null -> -1
+            }
+
+        internal fun decodeReadingMode(code: Int): ReadingMode? =
+            when (code) {
+                0 -> ReadingMode.WHITE
+                1 -> ReadingMode.DARK
+                2 -> ReadingMode.PAPER
+                else -> null
+            }
+
+        /**
+         * Pure-Kotlin reference implementation of the SQLite `trimToLimit` rule:
+         * keeps all pinned/starred items (with their bookmarks intact) and the newest [maxUnpinned] unpinned items.
+         */
+        internal fun pruneRecentsPreservingStarred(
+            items: List<SavedDocumentState>,
+            maxUnpinned: Int,
+        ): Pair<List<SavedDocumentState>, Int> {
+            if (maxUnpinned <= 0) return items to 0
+            val pinned = items.filter { it.pinned }
+            val unpinnedSorted = items.filter { !it.pinned }.sortedByDescending { it.lastOpenedMs }
+            val keptUnpinned = unpinnedSorted.take(maxUnpinned)
+            val removedCount = (unpinnedSorted.size - keptUnpinned.size).coerceAtLeast(0)
+            val combined = (pinned + keptUnpinned).sortedWith(
+                compareByDescending<SavedDocumentState> { it.pinned }.thenByDescending { it.lastOpenedMs },
+            )
+            return combined to removedCount
+        }
 
         internal fun serializeBookmarks(pages: List<Int>): String =
             pages.asSequence()

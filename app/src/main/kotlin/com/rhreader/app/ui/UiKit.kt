@@ -21,8 +21,14 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.SystemClock
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.rhreader.app.ReadingMode
 import android.view.animation.Interpolator
 import android.view.animation.PathInterpolator
 import kotlin.math.cos
@@ -342,6 +348,8 @@ internal enum class IconKind {
   STAR,
   STAR_FILLED,
   MORE_VERT,
+  CHECK,
+  INFO,
 }
 
 /** Crisp Canvas-drawn geometric vector icons (1.8px architectural stroke, zero XML bloat). */
@@ -584,6 +592,20 @@ internal class VectorIconView(
         canvas.drawCircle(12f, 12.0f, 1.45f, paint)
         canvas.drawCircle(12f, 17.5f, 1.45f, paint)
       }
+      IconKind.CHECK -> {
+        paint.strokeWidth = 2.1f
+        path.moveTo(5.5f, 12.5f)
+        path.lineTo(10.0f, 17.0f)
+        path.lineTo(18.5f, 7.5f)
+        canvas.drawPath(path, paint)
+      }
+      IconKind.INFO -> {
+        paint.strokeWidth = 1.8f
+        canvas.drawCircle(12f, 12f, 8.2f, paint)
+        canvas.drawLine(12f, 11.2f, 12f, 16.0f, paint)
+        paint.style = Paint.Style.FILL
+        canvas.drawCircle(12f, 8.0f, 1.1f, paint)
+      }
     }
     paint.style = Paint.Style.STROKE
     canvas.restore()
@@ -682,5 +704,212 @@ internal class PageSkeletonView(
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     if (isShown) postInvalidateOnAnimation()
+  }
+}
+
+/**
+ * Minimal pure-Kotlin 120 Hz tactile toggle switch (42dp x 24dp) matching RH-Reader's design tokens.
+ */
+internal class PaperSwitchView(
+  context: Context,
+  initialChecked: Boolean,
+  private val activeTrackColor: Int,
+  private val inactiveTrackColor: Int,
+  private val thumbColor: Int,
+  private val borderColor: Int,
+) : View(context) {
+  private var checked = initialChecked
+  private var progress = if (initialChecked) 1f else 0f
+  private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    style = Paint.Style.STROKE
+    strokeWidth = context.dpF(1f).coerceAtLeast(1f)
+    color = borderColor
+  }
+  private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    color = thumbColor
+  }
+  private val trackRect = RectF()
+
+  fun toggleAnimated(): Boolean {
+    checked = !checked
+    postInvalidateOnAnimation()
+    return checked
+  }
+
+  private fun blendColor(c0: Int, c1: Int, t: Float): Int {
+    val a0 = (c0 ushr 24) and 0xFF; val r0 = (c0 ushr 16) and 0xFF; val g0 = (c0 ushr 8) and 0xFF; val b0 = c0 and 0xFF
+    val a1 = (c1 ushr 24) and 0xFF; val r1 = (c1 ushr 16) and 0xFF; val g1 = (c1 ushr 8) and 0xFF; val b1 = c1 and 0xFF
+    val a = (a0 + (a1 - a0) * t).roundToInt().coerceIn(0, 255)
+    val r = (r0 + (r1 - r0) * t).roundToInt().coerceIn(0, 255)
+    val g = (g0 + (g1 - g0) * t).roundToInt().coerceIn(0, 255)
+    val b = (b0 + (b1 - b0) * t).roundToInt().coerceIn(0, 255)
+    return (a shl 24) or (r shl 16) or (g shl 8) or b
+  }
+
+  override fun onDraw(canvas: Canvas) {
+    val w = width.toFloat()
+    val h = height.toFloat()
+    if (w <= 0f || h <= 0f) return
+
+    val target = if (checked) 1f else 0f
+    val diff = target - progress
+    if (kotlin.math.abs(diff) > 0.01f) {
+      progress += diff * 0.34f
+      if (kotlin.math.abs(target - progress) <= 0.01f) progress = target
+      else if (isShown) postInvalidateOnAnimation()
+    }
+
+    val r = h * 0.5f
+    trackRect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f)
+    trackPaint.color = blendColor(inactiveTrackColor, activeTrackColor, progress)
+    canvas.drawRoundRect(trackRect, r, r, trackPaint)
+    if (progress < 0.85f) {
+      borderPaint.alpha = (((borderColor ushr 24) and 0xFF) * (1f - progress)).roundToInt()
+      canvas.drawRoundRect(trackRect, r, r, borderPaint)
+    }
+
+    val inset = context.dpF(3f)
+    val thumbR = (h * 0.5f - inset).coerceAtLeast(3f)
+    val minCx = inset + thumbR
+    val maxCx = w - inset - thumbR
+    val cx = minCx + (maxCx - minCx) * progress
+    canvas.drawCircle(cx, h * 0.5f, thumbR, thumbPaint)
+  }
+}
+
+/**
+ * Pure-Kotlin tactile miniature page swatch for Default Reading Mode (White | Paper | Dark).
+ * Drawn directly on Canvas with zero external images, zero bitmap tiling, and crisp 2dp active outline.
+ */
+internal class ReadingModeSwatchView(
+  context: Context,
+  mode: ReadingMode,
+  label: String,
+  active: Boolean,
+  accentColor: Int,
+  inactiveBorderColor: Int,
+  activeLabelColor: Int,
+  inactiveLabelColor: Int,
+  private val onSelected: () -> Unit,
+) : LinearLayout(context) {
+
+  private class SwatchCanvas(
+    context: Context,
+    private val mode: ReadingMode,
+    isActive: Boolean,
+    accentColor: Int,
+    inactiveBorderColor: Int,
+  ) : View(context) {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val accentBlockPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      style = Paint.Style.STROKE
+      strokeWidth = context.dpF(if (isActive) 2f else 1f)
+      color = if (isActive) accentColor else inactiveBorderColor
+    }
+    private val rect = RectF()
+    private val barRect = RectF()
+    private val cornerPx = context.dpF(12f)
+    private val barRadiusPx = context.dpF(2f)
+
+    override fun onDraw(canvas: Canvas) {
+      val w = width.toFloat()
+      val h = height.toFloat()
+      if (w <= 4f || h <= 4f) return
+
+      val inset = borderPaint.strokeWidth * 0.5f + 0.5f
+      rect.set(inset, inset, w - inset, h - inset)
+
+      bgPaint.color = when (mode) {
+        ReadingMode.WHITE -> 0xFFFFFFFF.toInt()
+        ReadingMode.PAPER -> 0xFFF4EDE0.toInt()
+        ReadingMode.DARK -> 0xFF151311.toInt()
+      }
+      canvas.drawRoundRect(rect, cornerPx, cornerPx, bgPaint)
+
+      val primaryBar = when (mode) {
+        ReadingMode.WHITE -> 0xFF27272A.toInt()
+        ReadingMode.PAPER -> 0xFF26211D.toInt()
+        ReadingMode.DARK -> 0xFFD8D0C5.toInt()
+      }
+      val secondaryBar = when (mode) {
+        ReadingMode.WHITE -> 0xFF9CA3AF.toInt()
+        ReadingMode.PAPER -> 0xFF8C7E70.toInt()
+        ReadingMode.DARK -> 0xFF7A7268.toInt()
+      }
+
+      val padX = w * 0.16f
+      val usableW = (w - padX * 2f).coerceAtLeast(8f)
+      val barH = context.dpF(2.8f).coerceAtLeast(2f)
+      val gap = barH * 2.5f
+      var y = h * 0.24f
+
+      // Title bar
+      barPaint.color = primaryBar
+      barRect.set(padX, y, padX + usableW * 0.62f, y + barH * 1.25f)
+      canvas.drawRoundRect(barRect, barRadiusPx, barRadiusPx, barPaint)
+      y += gap * 1.35f
+
+      if (mode == ReadingMode.DARK) {
+        // Two text bars + tiny muted color accent block symbolizing image-preserving Smart Dark
+        val imgW = usableW * 0.30f
+        val imgH = barH * 3.4f
+        accentBlockPaint.color = 0xFF6B8F78.toInt()
+        barRect.set(padX, y, padX + imgW, y + imgH)
+        canvas.drawRoundRect(barRect, context.dpF(3f), context.dpF(3f), accentBlockPaint)
+
+        val textX = padX + imgW + context.dpF(5f)
+        val textW = (padX + usableW - textX).coerceAtLeast(4f)
+        barPaint.color = secondaryBar
+        barRect.set(textX, y + barH * 0.3f, textX + textW, y + barH * 1.3f)
+        canvas.drawRoundRect(barRect, barRadiusPx, barRadiusPx, barPaint)
+        barRect.set(textX, y + barH * 2.0f, textX + textW * 0.78f, y + barH * 3.0f)
+        canvas.drawRoundRect(barRect, barRadiusPx, barRadiusPx, barPaint)
+
+        y += imgH + gap * 0.85f
+        barRect.set(padX, y, padX + usableW * 0.86f, y + barH)
+        canvas.drawRoundRect(barRect, barRadiusPx, barRadiusPx, barPaint)
+      } else {
+        barPaint.color = secondaryBar
+        val widths = floatArrayOf(1.0f, 0.90f, 0.68f)
+        for (wf in widths) {
+          barRect.set(padX, y, padX + usableW * wf, y + barH)
+          canvas.drawRoundRect(barRect, barRadiusPx, barRadiusPx, barPaint)
+          y += gap
+        }
+      }
+
+      canvas.drawRoundRect(rect, cornerPx, cornerPx, borderPaint)
+    }
+  }
+
+  init {
+    orientation = VERTICAL
+    gravity = Gravity.CENTER_HORIZONTAL
+    isClickable = true
+    attachPressScale(0.95f)
+    setOnClickListener {
+      performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+      onSelected()
+    }
+
+    val preview = SwatchCanvas(context, mode, active, accentColor, inactiveBorderColor)
+    addView(preview, LayoutParams(LayoutParams.MATCH_PARENT, context.dp(56f)))
+
+    val lbl = TextView(context).apply {
+      text = label
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+      typeface = if (active) TypefaceMediumBold else TypefaceMedium
+      setTextColor(if (active) activeLabelColor else inactiveLabelColor)
+      gravity = Gravity.CENTER
+    }
+    addView(
+      lbl,
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+        topMargin = context.dp(6f)
+      },
+    )
   }
 }

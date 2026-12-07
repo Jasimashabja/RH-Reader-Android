@@ -6,7 +6,7 @@
     <img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 8.0+" />
     <img src="https://img.shields.io/badge/Stack-Kotlin%20%2B%20C11%20NEON-8F0B2F?style=flat-square" alt="Kotlin + C11 NEON" />
     <img src="https://img.shields.io/badge/Runtime%20Deps-Zero-0F172A?style=flat-square" alt="Zero Dependencies" />
-    <img src="https://img.shields.io/badge/Version-8.8-6B0825?style=flat-square" alt="Version 8.8" />
+    <img src="https://img.shields.io/badge/Version-9.0-6B0825?style=flat-square" alt="Version 9.0" />
     <img src="https://img.shields.io/badge/License-MIT-F3DEC8?style=flat-square" alt="MIT License" />
   </p>
 </div>
@@ -73,3 +73,7 @@ Requires **JDK 17** and the **Android SDK** (compileSdk 36, minSdk 26).
 ```
 
 On Windows, run `build-apk.bat` — it auto-detects your local Android SDK, runs all unit tests, and outputs `RH-Reader.apk`.
+
+---
+
+Created by **Jasim Ashabja**.

@@ -26,7 +26,14 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import com.rhreader.app.R
+import com.rhreader.app.ReadingMode
+import com.rhreader.app.data.CacheStorageHelper
+import com.rhreader.app.data.LibraryDbStats
+import com.rhreader.app.data.LibraryTheme
+import com.rhreader.app.data.PdfLayoutDefault
+import com.rhreader.app.data.ReaderPrefs
 import com.rhreader.app.data.SavedDocumentState
+import com.rhreader.app.pdf.NativeDarkMode
 import com.rhreader.app.pdf.PdfThumbnailCache
 import java.util.Calendar
 import kotlin.math.roundToInt
@@ -131,25 +138,32 @@ private val DarkPaperPalette = PaperHomePalette(
 internal class QuickOpenView(
   context: Context,
   initialDarkMode: Boolean,
-  initialHistoryLimit: Int,
+  initialPrefs: ReaderPrefs,
   private val onPickDocument: () -> Unit,
   private val onOpenRecent: (SavedDocumentState) -> Unit,
   private val onTogglePinBatch: (uriKeys: List<String>, nextPinned: Boolean) -> Unit,
   private val onShareRecent: (SavedDocumentState) -> Unit,
   private val onDeleteBatch: (uriKeys: List<String>) -> Unit,
   private val onRestoreBatch: (items: List<SavedDocumentState>) -> Unit,
-  private val onClearAllRecent: () -> Unit,
-  private val onChangeHistoryLimit: (Int) -> Unit,
-  private val onToggleTheme: () -> Unit,
+  private val onUpdatePrefs: (rebuildSettings: Boolean, (ReaderPrefs) -> ReaderPrefs) -> Unit,
+  private val onTrimRecentLimit: (limit: Int, onDone: (Int) -> Unit) -> Unit,
+  private val onQueryCacheBytes: (onResult: (Long) -> Unit) -> Unit,
+  private val onClearCoverAndTempCache: (onDone: (Long) -> Unit) -> Unit,
+  private val onQueryDbStats: (onResult: (LibraryDbStats) -> Unit) -> Unit,
+  private val onClearHistory: (includeStarred: Boolean, onDone: (Int) -> Unit) -> Unit,
+  private val onGetActivePdfCacheBytes: () -> Int,
   private val onNavStateChanged: () -> Unit = {},
 ) : FrameLayout(context) {
 
-  private val limitPresets = intArrayOf(5, 10, 20, 50, 0)
   private val mainHandler = Handler(Looper.getMainLooper())
 
   private var darkTheme = initialDarkMode
   private var themeApplied = false
-  private var historyLimit = initialHistoryLimit
+  private var prefs = initialPrefs
+  private var cachedFootprintBytes: Long? = null
+  private var cacheSizeGen = 0
+  private var cacheSizeLabelView: TextView? = null
+  private var settingsSheetOverlay: SettingsSheetOverlay? = null
   private var recents: List<SavedDocumentState> = emptyList()
   private var duplicateGroups: Map<String, List<SavedDocumentState>> = emptyMap()
   private var activeTab = HomeTab.RECENTS
@@ -171,6 +185,7 @@ internal class QuickOpenView(
 
   private val scrollView: ScrollView
   private val contentCol: LinearLayout
+  private val logoImg: ImageView
   private val brandTitle: TextView
   private val searchToggleBtn: FrameLayout
   private val searchToggleIcon: VectorIconView
@@ -225,7 +240,7 @@ internal class QuickOpenView(
       setPadding(0, context.dp(4f), 0, context.dp(14f))
     }
 
-    val logoImg = ImageView(context).apply {
+    logoImg = ImageView(context).apply {
       setImageResource(R.drawable.rh_logo)
       scaleType = ImageView.ScaleType.CENTER_CROP
       contentDescription = "RH-Reader"
@@ -517,6 +532,7 @@ internal class QuickOpenView(
     )
 
     updateChromeSpacing()
+    updateTopHeaderForTab()
     applyTheme(initialDarkMode)
   }
 
@@ -564,6 +580,47 @@ internal class QuickOpenView(
     return DockTabHolder(col, iconView, dot, lbl)
   }
 
+  private fun ensureSettingsSheet(): SettingsSheetOverlay {
+    settingsSheetOverlay?.let { return it }
+    val overlay = SettingsSheetOverlay(context) {
+      onNavStateChanged()
+    }
+    overlay.setBottomInset(maxOf(bottomInsetPx, imeBottomPx))
+    addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    settingsSheetOverlay = overlay
+    return overlay
+  }
+
+  private fun updateTopHeaderForTab() {
+    val isSettings = activeTab == HomeTab.SETTINGS
+    logoImg.visibility = if (isSettings) GONE else VISIBLE
+    searchToggleBtn.visibility = if (isSettings) GONE else VISIBLE
+    settingsTopBtn.visibility = if (isSettings) GONE else VISIBLE
+    brandTitle.text = if (isSettings) "Settings" else "RH-Reader"
+    (brandTitle.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+      val targetStart = if (isSettings) 0 else context.dp(11f)
+      if (lp.marginStart != targetStart) {
+        lp.marginStart = targetStart
+        brandTitle.layoutParams = lp
+      }
+    }
+  }
+
+  fun refreshSettingsCacheIfVisible() {
+    if (activeTab == HomeTab.SETTINGS && isAttachedToWindow) {
+      refreshCacheFootprintAsync()
+    }
+  }
+
+  private fun refreshCacheFootprintAsync() {
+    val myGen = ++cacheSizeGen
+    onQueryCacheBytes { bytes ->
+      if (cacheSizeGen != myGen || !isAttachedToWindow) return@onQueryCacheBytes
+      cachedFootprintBytes = bytes
+      cacheSizeLabelView?.text = CacheStorageHelper.formatByteSize(bytes)
+    }
+  }
+
   private fun selectTab(tab: HomeTab) {
     if (activeTab == tab) return
     activeTab = tab
@@ -571,17 +628,26 @@ internal class QuickOpenView(
       hideKeyboard()
       if (searchExpanded) collapseSearchQuietly()
     }
+    updateTopHeaderForTab()
     onNavStateChanged()
     updateDockAppearance()
     updateFloatingChromeVisibility()
     rebuildView()
+    if (tab == HomeTab.SETTINGS) {
+      refreshCacheFootprintAsync()
+    }
     scrollView.scrollTo(0, 0)
   }
 
   fun hasBackStackState(): Boolean =
-    searchExpanded || searchQuery.isNotEmpty() || activeTab != HomeTab.RECENTS
+    (settingsSheetOverlay?.isShowing() == true) || searchExpanded || searchQuery.isNotEmpty() || activeTab != HomeTab.RECENTS
 
   fun handleBackIfActive(): Boolean {
+    val sheet = settingsSheetOverlay
+    if (sheet != null && sheet.isShowing()) {
+      sheet.dismissOverlay()
+      return true
+    }
     if (searchExpanded || searchQuery.isNotEmpty()) {
       collapseSearch()
       return true
@@ -752,10 +818,14 @@ internal class QuickOpenView(
     openFab.visibility = if (showFab) VISIBLE else GONE
   }
 
-  fun setHistoryLimit(limit: Int) {
-    if (historyLimit != limit) {
-      historyLimit = limit
-      if (activeTab == HomeTab.SETTINGS) rebuildView()
+  fun applyPrefsAndTheme(nextPrefs: ReaderPrefs, dark: Boolean, rebuildIfSettings: Boolean = true) {
+    val prefsChanged = prefs != nextPrefs
+    prefs = nextPrefs
+    val themeChanged = !themeApplied || darkTheme != dark
+    if (themeChanged) {
+      applyTheme(dark)
+    } else if (prefsChanged && rebuildIfSettings && activeTab == HomeTab.SETTINGS) {
+      rebuildView()
     }
   }
 
@@ -789,6 +859,7 @@ internal class QuickOpenView(
       lp.bottomMargin = if (imeBottomPx > context.dp(60f)) bottomSafe + context.dp(14f) else fabBottom
       toastPill.layoutParams = lp
     }
+    settingsSheetOverlay?.setBottomInset(bottomSafe)
   }
 
   fun applyTheme(dark: Boolean) {
@@ -905,6 +976,7 @@ internal class QuickOpenView(
 
   override fun onDetachedFromWindow() {
     super.onDetachedFromWindow()
+    cacheSizeGen++
     mainHandler.removeCallbacks(hideToastRunnable)
   }
 
@@ -1587,76 +1659,62 @@ internal class QuickOpenView(
   }
 
   /**
-   * "Settings" Tab — Calm natural-paper Settings panel (Theme, History Limit, Clear History, About).
+   * "Settings" Tab — High-end 4-card Control Deck backed by immutable [ReaderPrefs]:
+   * 1. APPEARANCE (Library Theme, tactile Default Reading Mode swatches, Auto-Dark at Night)
+   * 2. READING (Default PDF Layout, Paper Auto-Trim, Keep Screen Awake, Office & Text Size)
+   * 3. STORAGE & HISTORY (Keep Recent Documents, live Cover & Temp Cache, Clear History sheet)
+   * 4. ABOUT (RH-Reader v8.8 + C11 NEON status badge + Jasim Ashabja credit + Engine Info sheet)
    */
   private fun rebuildSettingsBody(p: PaperHomePalette, stroke1: Int) {
     bodyContainer.removeAllViews()
+    cacheSizeLabelView = null
     val cardRadius = context.dpF(20f)
-    val dividerH = context.dp(0.8f).coerceAtLeast(1)
+    val dividerH = context.dp(1f).coerceAtLeast(1)
 
-    addSectionLabel("APPEARANCE", p, topMarginDp = 2f)
-    val appearCard = LinearLayout(context).apply {
-      orientation = LinearLayout.HORIZONTAL
-      gravity = Gravity.CENTER_VERTICAL
-      background = withRipple(roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1), p.ripple)
-      setTintedElevation(4f, p.cardShadow)
-      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
-      isClickable = true
-      setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-        onToggleTheme()
+    fun newSectionCard(): LinearLayout =
+      LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
+        setTintedElevation(4f, p.cardShadow)
+        outlineProvider = object : ViewOutlineProvider() {
+          override fun getOutline(view: View, outline: android.graphics.Outline) {
+            outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
+          }
+        }
+        clipToOutline = true
       }
 
-      val icon = VectorIconView(context, if (darkTheme) IconKind.MOON else IconKind.SUN, p.garnetAccent)
-      addView(icon, LinearLayout.LayoutParams(context.dp(20f), context.dp(20f)))
-
-      val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-      val t = TextView(context).apply {
-        text = "Library Theme"
-        setTextColor(p.textPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-        typeface = TypefaceMedium
-      }
-      val s = TextView(context).apply {
-        text = if (darkTheme) "Dark Espresso  ·  Tap to switch to Natural Paper" else "Natural Paper  ·  Tap to switch to Dark"
-        setTextColor(p.textSecondary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
-      }
-      col.addView(t)
-      col.addView(s, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(2f) })
-      addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = context.dp(14f) })
+    fun addCardDivider(card: LinearLayout) {
+      val div = View(context).apply { setBackgroundColor(p.divider) }
+      card.addView(
+        div,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dividerH).apply {
+          marginStart = context.dp(16f)
+          marginEnd = context.dp(16f)
+        },
+      )
     }
-    bodyContainer.addView(appearCard)
 
-    addSectionLabel("HISTORY RETENTION", p, topMarginDp = 18f)
-    val histCard = LinearLayout(context).apply {
-      orientation = LinearLayout.VERTICAL
-      background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
-      setTintedElevation(4f, p.cardShadow)
-      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
-
-      val label = TextView(context).apply {
-        text = "Keep recent documents"
-        setTextColor(p.textPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = TypefaceMedium
-      }
-      addView(label)
-
-      val chipRow = LinearLayout(context).apply {
+    fun <T> buildSegmentedPillRow(
+      options: List<Pair<T, String>>,
+      selectedValue: T,
+      onSelect: (T) -> Unit,
+    ): LinearLayout {
+      val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
       }
       val gap = context.dp(7f)
-      for ((idx, preset) in limitPresets.withIndex()) {
-        val selected = preset == historyLimit
+      for ((idx, pair) in options.withIndex()) {
+        val (value, label) = pair
+        val selected = value == selectedValue
         val pill = TextView(context).apply {
-          text = if (preset <= 0) "All" else preset.toString()
+          text = label
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
           typeface = if (selected) TypefaceMediumBold else TypefaceMedium
           setTextColor(if (selected) Color.WHITE else p.chipInactiveText)
           gravity = Gravity.CENTER
-          setPadding(context.dp(12f), context.dp(6.5f), context.dp(12f), context.dp(6.5f))
+          setPadding(context.dp(10f), context.dp(7f), context.dp(10f), context.dp(7f))
           background = withRipple(
             roundRect(
               if (selected) p.garnetAccent else p.chipInactiveBg,
@@ -1667,86 +1725,541 @@ internal class QuickOpenView(
             if (selected) 0x33FFFFFF else p.ripple,
           )
           isClickable = true
-          attachPressScale(0.94f)
+          attachPressScale(0.95f)
           setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            historyLimit = preset
-            showGlassToast(if (preset <= 0) "Keeping all files" else "Keeping last $preset files", durationMs = 1500L)
-            onChangeHistoryLimit(preset)
-            rebuildView()
+            if (value != selectedValue) {
+              performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              onSelect(value)
+            }
           }
         }
-        chipRow.addView(
+        row.addView(
           pill,
           LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
             if (idx > 0) marginStart = gap
           },
         )
       }
+      return row
+    }
+
+    fun buildSwitchRow(
+      title: String,
+      subtitle: String,
+      checked: Boolean,
+      enabled: Boolean = true,
+      onChanged: (Boolean) -> Unit,
+    ): LinearLayout {
+      val sw = PaperSwitchView(
+        context = context,
+        initialChecked = checked,
+        activeTrackColor = p.garnetAccent,
+        inactiveTrackColor = if (darkTheme) 0xFF2B2622.toInt() else 0xFFE6DED3.toInt(),
+        thumbColor = 0xFFFFFDF9.toInt(),
+        borderColor = p.chipInactiveBorder,
+      )
+      val row = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(context.dp(16f), context.dp(13f), context.dp(16f), context.dp(13f))
+        alpha = if (enabled) 1f else 0.45f
+        background = if (enabled) withRipple(roundRect(Color.TRANSPARENT, 0f), p.ripple) else null
+        isClickable = enabled
+
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val t = TextView(context).apply {
+          text = title
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+          typeface = TypefaceMedium
+        }
+        val s = TextView(context).apply {
+          text = subtitle
+          setTextColor(p.textSecondary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+        }
+        col.addView(t)
+        col.addView(
+          s,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(2f)
+          },
+        )
+        addView(
+          col,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = context.dp(12f)
+          },
+        )
+        addView(sw, LinearLayout.LayoutParams(context.dp(42f), context.dp(24f)))
+      }
+      if (enabled) {
+        row.setOnClickListener {
+          row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          val next = sw.toggleAnimated()
+          onChanged(next)
+        }
+      }
+      return row
+    }
+
+    // ==================== CARD 1: APPEARANCE ====================
+    addSectionLabel("APPEARANCE", p, topMarginDp = 2f)
+    val appearanceCard = newSectionCard()
+
+    // 1.1 Library Theme (System · Paper · Espresso)
+    val libThemeRow = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
       addView(
-        chipRow,
+        TextView(context).apply {
+          text = "Library Theme"
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+          typeface = TypefaceMedium
+        },
+      )
+      addView(
+        buildSegmentedPillRow(
+          options = listOf(
+            LibraryTheme.SYSTEM to "System",
+            LibraryTheme.PAPER to "Paper",
+            LibraryTheme.ESPRESSO to "Espresso",
+          ),
+          selectedValue = prefs.libraryTheme,
+          onSelect = { nextTheme ->
+            onUpdatePrefs(true) { it.copy(libraryTheme = nextTheme) }
+          },
+        ),
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(10f)
+        },
+      )
+    }
+    appearanceCard.addView(libThemeRow)
+    addCardDivider(appearanceCard)
+
+    // 1.2 Default Reading Mode (3 tactile Canvas page swatches)
+    val defaultModeRow = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+      addView(
+        TextView(context).apply {
+          text = "Default Reading Mode"
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+          typeface = TypefaceMedium
+        },
+      )
+      val swatchRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+      }
+      val swatches = listOf(
+        ReadingMode.WHITE to "White",
+        ReadingMode.PAPER to "Paper",
+        ReadingMode.DARK to "Dark",
+      )
+      val swatchGap = context.dp(10f)
+      for ((idx, pair) in swatches.withIndex()) {
+        val (mode, lbl) = pair
+        val swView = ReadingModeSwatchView(
+          context = context,
+          mode = mode,
+          label = lbl,
+          active = prefs.defaultReadingMode == mode,
+          accentColor = p.garnetAccent,
+          inactiveBorderColor = p.chipInactiveBorder,
+          activeLabelColor = p.textPrimary,
+          inactiveLabelColor = p.textSecondary,
+          onSelected = {
+            if (prefs.defaultReadingMode != mode) {
+              onUpdatePrefs(true) { it.copy(defaultReadingMode = mode) }
+            }
+          },
+        )
+        swatchRow.addView(
+          swView,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            if (idx > 0) marginStart = swatchGap
+          },
+        )
+      }
+      addView(
+        swatchRow,
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
           topMargin = context.dp(11f)
         },
       )
-
-      if (recents.isNotEmpty()) {
-        val div = View(context).apply { setBackgroundColor(p.divider) }
-        addView(
-          div,
-          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dividerH).apply {
-            topMargin = context.dp(14f)
-            bottomMargin = context.dp(10f)
-          },
-        )
-        val clearRow = LinearLayout(context).apply {
-          orientation = LinearLayout.HORIZONTAL
-          gravity = Gravity.CENTER_VERTICAL
-          background = withRipple(roundRect(Color.TRANSPARENT, context.dpF(10f)), p.ripple)
-          setPadding(context.dp(4f), context.dp(6f), context.dp(4f), context.dp(4f))
-          isClickable = true
-          setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-            setToastVisible(false)
-            onClearAllRecent()
-            showGlassToast("History cleared", durationMs = 1600L)
-          }
-          val tIcon = VectorIconView(context, IconKind.TRASH, p.garnetAccent)
-          addView(tIcon, LinearLayout.LayoutParams(context.dp(17f), context.dp(17f)))
-          val tLbl = TextView(context).apply {
-            text = "Clear Reading History"
-            setTextColor(p.garnetAccent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f)
-            typeface = TypefaceMediumBold
-          }
-          addView(tLbl, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = context.dp(10f) })
-        }
-        addView(clearRow)
-      }
     }
-    bodyContainer.addView(histCard)
+    appearanceCard.addView(defaultModeRow)
+    addCardDivider(appearanceCard)
 
-    addSectionLabel("ABOUT", p, topMarginDp = 18f)
-    val aboutCard = LinearLayout(context).apply {
+    // 1.3 Auto-Dark at Night (disabled & dimmed at 0.45f when Default Reading Mode is Dark)
+    val autoDarkEnabled = prefs.defaultReadingMode != ReadingMode.DARK
+    appearanceCard.addView(
+      buildSwitchRow(
+        title = "Auto-Dark at Night",
+        subtitle = "Use Smart Dark when system dark theme is active",
+        checked = prefs.autoDarkAtNight,
+        enabled = autoDarkEnabled,
+        onChanged = { next ->
+          onUpdatePrefs(false) { it.copy(autoDarkAtNight = next) }
+        },
+      ),
+    )
+    bodyContainer.addView(appearanceCard)
+
+    // ==================== CARD 2: READING ====================
+    addSectionLabel("READING", p, topMarginDp = 18f)
+    val readingCard = newSectionCard()
+
+    // 2.1 Default PDF Layout (Continuous · Single Page)
+    val pdfLayoutRow = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
-      background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
-      setTintedElevation(3f, p.cardShadow)
       setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+      addView(
+        TextView(context).apply {
+          text = "Default PDF Layout"
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+          typeface = TypefaceMedium
+        },
+      )
+      addView(
+        buildSegmentedPillRow(
+          options = listOf(
+            PdfLayoutDefault.CONTINUOUS to "Continuous",
+            PdfLayoutDefault.SINGLE_PAGE to "Single Page",
+          ),
+          selectedValue = prefs.defaultPdfLayout,
+          onSelect = { nextLayout ->
+            onUpdatePrefs(true) { it.copy(defaultPdfLayout = nextLayout) }
+          },
+        ),
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(10f)
+        },
+      )
+    }
+    readingCard.addView(pdfLayoutRow)
+    addCardDivider(readingCard)
 
+    // 2.2 Paper Mode Auto-Trim
+    readingCard.addView(
+      buildSwitchRow(
+        title = "Paper Mode Auto-Trim",
+        subtitle = "Crop outer margins in Paper Mode",
+        checked = prefs.paperAutoTrim,
+        onChanged = { next ->
+          onUpdatePrefs(false) { it.copy(paperAutoTrim = next) }
+        },
+      ),
+    )
+    addCardDivider(readingCard)
+
+    // 2.3 Keep Screen Awake
+    readingCard.addView(
+      buildSwitchRow(
+        title = "Keep Screen Awake",
+        subtitle = "Prevent screen sleep while reading",
+        checked = prefs.keepScreenAwake,
+        onChanged = { next ->
+          onUpdatePrefs(false) { it.copy(keepScreenAwake = next) }
+        },
+      ),
+    )
+    addCardDivider(readingCard)
+
+    // 2.4 Office & Text Size (90% · 100% · 115% · 130%)
+    val officeSizeRow = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+      addView(
+        TextView(context).apply {
+          text = "Office & Text Size"
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+          typeface = TypefaceMedium
+        },
+      )
+      addView(
+        buildSegmentedPillRow(
+          options = listOf(90 to "90%", 100 to "100%", 115 to "115%", 130 to "130%"),
+          selectedValue = prefs.officeTextScale,
+          onSelect = { nextScale ->
+            onUpdatePrefs(true) { it.copy(officeTextScale = nextScale) }
+          },
+        ),
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(10f)
+        },
+      )
+    }
+    readingCard.addView(officeSizeRow)
+    bodyContainer.addView(readingCard)
+
+    // ==================== CARD 3: STORAGE & HISTORY ====================
+    addSectionLabel("STORAGE & HISTORY", p, topMarginDp = 18f)
+    val storageCard = newSectionCard()
+
+    // 3.1 Keep Recent Documents (5 · 10 · 20 · 50 · All)
+    val keepRecentsRow = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+      addView(
+        TextView(context).apply {
+          text = "Keep Recent Documents"
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+          typeface = TypefaceMedium
+        },
+      )
+      addView(
+        buildSegmentedPillRow(
+          options = listOf(
+            5 to "5",
+            10 to "10",
+            20 to "20",
+            50 to "50",
+            ReaderPrefs.ALL_RECENT_LIMIT to "All",
+          ),
+          selectedValue = prefs.recentLimit,
+          onSelect = { nextLimit ->
+            onUpdatePrefs(true) { it.copy(recentLimit = nextLimit) }
+            if (nextLimit > 0) {
+              onTrimRecentLimit(nextLimit) { removed ->
+                val msg = if (removed > 0) {
+                  "Keeping last $nextLimit · Removed $removed older"
+                } else {
+                  "Keeping last $nextLimit files"
+                }
+                showGlassToast(msg, durationMs = 1700L)
+              }
+            } else {
+              showGlassToast("Keeping all files", durationMs = 1500L)
+            }
+          },
+        ),
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(10f)
+        },
+      )
+    }
+    storageCard.addView(keepRecentsRow)
+    addCardDivider(storageCard)
+
+    // 3.2 Cover & Temp Cache (live async byte footprint + compact Clear pill)
+    val cacheSizeTv = TextView(context).apply {
+      text = cachedFootprintBytes?.let { CacheStorageHelper.formatByteSize(it) } ?: "Calculating…"
+      setTextColor(p.textSecondary)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+      fontFeatureSettings = "tnum"
+    }
+    cacheSizeLabelView = cacheSizeTv
+    val cacheRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      setPadding(context.dp(16f), context.dp(13f), context.dp(16f), context.dp(13f))
+
+      val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+      col.addView(
+        TextView(context).apply {
+          text = "Cover & Temp Cache"
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+          typeface = TypefaceMedium
+        },
+      )
+      col.addView(
+        cacheSizeTv,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(2f)
+        },
+      )
+      addView(
+        col,
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+          marginEnd = context.dp(12f)
+        },
+      )
+
+      val clearCacheBtn = TextView(context).apply {
+        text = "Clear"
+        setTextColor(p.chipInactiveText)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+        typeface = TypefaceMediumBold
+        setPadding(context.dp(14f), context.dp(6.5f), context.dp(14f), context.dp(6.5f))
+        background = withRipple(roundRect(p.chipInactiveBg, context.dpF(14f), p.chipInactiveBorder, stroke1), p.ripple)
+        isClickable = true
+        attachPressScale(0.94f)
+        setOnClickListener {
+          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          onClearCoverAndTempCache { freed ->
+            cachedFootprintBytes = 0L
+            cacheSizeLabelView?.text = CacheStorageHelper.formatByteSize(0L)
+            val msg = if (freed > 0L) "Cleared ${CacheStorageHelper.formatByteSize(freed)} cache" else "Cache is already clean"
+            showGlassToast(msg, durationMs = 1600L)
+          }
+        }
+      }
+      addView(clearCacheBtn)
+    }
+    storageCard.addView(cacheRow)
+    addCardDivider(storageCard)
+
+    // 3.3 Clear Reading History (destructive #6D1226 action row with leading trash icon -> Confirmation Bottom Sheet)
+    val hasHistory = recents.isNotEmpty()
+    val clearHistRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      alpha = if (hasHistory) 1f else 0.45f
+      background = if (hasHistory) withRipple(roundRect(Color.TRANSPARENT, 0f), p.ripple) else null
+      setPadding(context.dp(16f), context.dp(13f), context.dp(16f), context.dp(13f))
+      isClickable = hasHistory
+      if (hasHistory) {
+        setOnClickListener {
+          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          onQueryDbStats { stats ->
+            if (!isAttachedToWindow || activeTab != HomeTab.SETTINGS) return@onQueryDbStats
+            if (stats.recentCount == 0) {
+              showGlassToast("Reading history is already empty", durationMs = 1500L)
+              return@onQueryDbStats
+            }
+            val sheet = ensureSettingsSheet()
+            sheet.showClearHistoryDialog(dark = darkTheme, stats = stats) { includeStarred ->
+              setToastVisible(false)
+              onClearHistory(includeStarred) { removed ->
+                val msg = when {
+                  removed <= 0 -> "Nothing to clear"
+                  includeStarred -> "Cleared all reading history"
+                  else -> "Cleared $removed recent items (starred kept)"
+                }
+                showGlassToast(msg, durationMs = 1800L)
+              }
+            }
+            onNavStateChanged()
+          }
+        }
+      }
+
+      val tIcon = VectorIconView(context, IconKind.TRASH, p.garnetAccent)
+      addView(tIcon, LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)))
+
+      val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+      col.addView(
+        TextView(context).apply {
+          text = "Clear Reading History"
+          setTextColor(p.garnetAccent)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+          typeface = TypefaceMediumBold
+        },
+      )
+      col.addView(
+        TextView(context).apply {
+          text = "Keeps starred files and bookmarks"
+          setTextColor(p.textSecondary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+        },
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(2f)
+        },
+      )
+      addView(
+        col,
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+          marginStart = context.dp(12f)
+        },
+      )
+    }
+    storageCard.addView(clearHistRow)
+    bodyContainer.addView(storageCard)
+
+    // ==================== CARD 4: ABOUT ====================
+    addSectionLabel("ABOUT", p, topMarginDp = 18f)
+    val aboutCard = newSectionCard().apply {
+      background = withRipple(roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1), p.ripple)
+      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+      isClickable = true
+      attachPressScale(0.985f)
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        onQueryDbStats { stats ->
+          if (!isAttachedToWindow || activeTab != HomeTab.SETTINGS) return@onQueryDbStats
+          val sheet = ensureSettingsSheet()
+          sheet.showEngineInfoSheet(
+            dark = darkTheme,
+            stats = stats,
+            activePdfCacheBytes = onGetActivePdfCacheBytes(),
+            coverAndTempBytes = cachedFootprintBytes ?: 0L,
+            onCopied = { showGlassToast("Engine info copied", durationMs = 1500L) },
+          )
+          onNavStateChanged()
+        }
+      }
+
+      val titleRow = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+      }
       val vTitle = TextView(context).apply {
-        text = "RH-Reader  v8.8"
+        text = "RH-Reader v8.8"
         setTextColor(p.textPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
         typeface = TypefaceMediumBold
       }
+      titleRow.addView(vTitle)
+
+      val nativeReady = NativeDarkMode.isAvailable
+      val badgeBg = if (darkTheme) 0x24E8DAC6 else 0x166D1226
+      val badgeFg = if (darkTheme) 0xFFE8DAC6.toInt() else p.garnetAccent
+      val kernelBadge = TextView(context).apply {
+        text = if (nativeReady) "C11 NEON" else "Kotlin Fallback"
+        setTextColor(badgeFg)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f)
+        typeface = TypefaceMediumBold
+        letterSpacing = 0.02f
+        setPadding(context.dp(8f), context.dp(3f), context.dp(8f), context.dp(3f))
+        background = roundRect(badgeBg, context.dpF(8f))
+      }
+      titleRow.addView(
+        kernelBadge,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          marginStart = context.dp(8f)
+        },
+      )
+
+      val spacer = View(context)
+      titleRow.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
+      val infoIcon = VectorIconView(context, IconKind.INFO, p.textMuted)
+      titleRow.addView(infoIcon, LinearLayout.LayoutParams(context.dp(17f), context.dp(17f)))
+      addView(titleRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
       val vSub = TextView(context).apply {
         text = "Offline PDF, Word, PowerPoint, Excel, Markdown & Text reader with C11 NEON Smart Dark Mode and Matte Cotton Paper Mode."
         setTextColor(p.textSecondary)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
         setLineSpacing(context.dpF(3.5f), 1f)
       }
-      addView(vTitle)
-      addView(vSub, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = context.dp(4f) })
+      addView(
+        vSub,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(6f)
+        },
+      )
+
+      val creatorTv = TextView(context).apply {
+        text = "Created by Jasim Ashabja  ·  Tap for engine info"
+        setTextColor(p.textMuted)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
+        typeface = TypefaceMedium
+      }
+      addView(
+        creatorTv,
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(8f)
+        },
+      )
     }
     bodyContainer.addView(aboutCard)
   }

@@ -20,7 +20,10 @@ import android.widget.FrameLayout
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import com.rhreader.app.converter.OoxmlHelper
+import com.rhreader.app.data.CacheStorageHelper
+import com.rhreader.app.data.LibraryTheme
 import com.rhreader.app.data.ReaderDatabase
+import com.rhreader.app.data.SettingsRepository
 import com.rhreader.app.pdf.PdfThumbnailCache
 import com.rhreader.app.ui.QuickOpenView
 import com.rhreader.app.ui.ReaderView
@@ -39,6 +42,7 @@ private data class ActiveDocument(
 
 class MainActivity : Activity() {
   private val database by lazy { ReaderDatabase.getInstance(applicationContext) }
+  private val settingsRepo by lazy { SettingsRepository(applicationContext) }
   private val mainHandler = Handler(Looper.getMainLooper())
   private val resolveGen = AtomicInteger(0)
 
@@ -48,13 +52,31 @@ class MainActivity : Activity() {
   private var closingReaderView: ReaderView? = null
   private var resolvingOverlay: FrameLayout? = null
 
-  private var appDarkMode = false
   private var readerSystemBarsDark = false
-  private var maxSavedFiles = 0
+  private var isActivityResumed = false
   private var activeDoc: ActiveDocument? = null
   private var resolvingIncoming = false
   private var intentConsumed = false
   private var launchedFromExternalApp = false
+
+  private fun isSystemNightMode(config: Configuration = resources.configuration): Boolean =
+    (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+  private fun effectiveLibraryDark(config: Configuration = resources.configuration): Boolean =
+    settingsRepo.current.resolveLibraryDark(isSystemNightMode(config))
+
+  private fun syncKeepScreenAwake() {
+    val activeReader = readerView
+    val shouldStayAwake = isActivityResumed &&
+      activeReader != null &&
+      activeReader.hasActiveDocument() &&
+      settingsRepo.current.keepScreenAwake
+    if (shouldStayAwake) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
 
   private var topInsetPx = 0
   private var bottomInsetPx = 0
@@ -74,13 +96,12 @@ class MainActivity : Activity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    maxSavedFiles = loadHistoryLimit()
-    appDarkMode = loadAppDarkMode()
+    // Load ReaderPrefs once at cold start (zero SharedPreferences reads in rendering hot paths).
+    val initialLibraryDark = effectiveLibraryDark()
 
     if (savedInstanceState != null) {
       intentConsumed = savedInstanceState.getBoolean(STATE_INTENT_CONSUMED, false)
       launchedFromExternalApp = savedInstanceState.getBoolean(STATE_EXTERNAL_LAUNCH, false)
-      appDarkMode = savedInstanceState.getBoolean(STATE_DARK_MODE, false)
       val savedUri = savedInstanceState.getString(STATE_ACTIVE_URI)
       val savedName = savedInstanceState.getString(STATE_ACTIVE_NAME)
       val savedExt = savedInstanceState.getString(STATE_ACTIVE_EXT)
@@ -93,7 +114,7 @@ class MainActivity : Activity() {
 
     rootContainer = FrameLayout(this)
     setContentView(rootContainer)
-    configureEdgeToEdge(appDarkMode)
+    configureEdgeToEdge(initialLibraryDark)
     setupWindowInsets()
 
     val launchUri = if (!intentConsumed) extractUriFromIntent(intent) else null
@@ -119,17 +140,28 @@ class MainActivity : Activity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
-      applySystemBarContrast(if (readerView != null) readerSystemBarsDark else appDarkMode)
+      applySystemBarContrast(if (readerView != null) readerSystemBarsDark else effectiveLibraryDark())
     }
   }
 
   override fun onResume() {
     super.onResume()
-    applySystemBarContrast(if (readerView != null) readerSystemBarsDark else appDarkMode)
+    isActivityResumed = true
+    syncKeepScreenAwake()
+    applySystemBarContrast(if (readerView != null) readerSystemBarsDark else effectiveLibraryDark())
     quickOpenView?.refreshRelativeTimes()
+    quickOpenView?.refreshSettingsCacheIfVisible()
+  }
+
+  override fun onPause() {
+    isActivityResumed = false
+    syncKeepScreenAwake()
+    super.onPause()
   }
 
   override fun onStop() {
+    isActivityResumed = false
+    syncKeepScreenAwake()
     super.onStop()
     flushClosingReader()
     readerView?.onHostStop()
@@ -152,13 +184,13 @@ class MainActivity : Activity() {
     unregisterPredictiveBackIfNeeded()
     readerView?.release()
     readerView = null
+    syncKeepScreenAwake()
   }
 
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     outState.putBoolean(STATE_INTENT_CONSUMED, intentConsumed)
     outState.putBoolean(STATE_EXTERNAL_LAUNCH, launchedFromExternalApp)
-    outState.putBoolean(STATE_DARK_MODE, appDarkMode)
     activeDoc?.let { doc ->
       outState.putString(STATE_ACTIVE_URI, doc.uriKey)
       outState.putString(STATE_ACTIVE_NAME, doc.displayName)
@@ -168,7 +200,11 @@ class MainActivity : Activity() {
 
   override fun onConfigurationChanged(newConfig: Configuration) {
     super.onConfigurationChanged(newConfig)
-    applySystemBarContrast(if (readerView != null) readerSystemBarsDark else appDarkMode)
+    val libDark = effectiveLibraryDark(newConfig)
+    if (settingsRepo.current.libraryTheme == LibraryTheme.SYSTEM) {
+      quickOpenView?.applyTheme(libDark)
+    }
+    applySystemBarContrast(if (readerView != null) readerSystemBarsDark else libDark)
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -317,7 +353,7 @@ class MainActivity : Activity() {
   private fun showResolvingSpinner() {
     if (resolvingOverlay != null) return
     val overlay = FrameLayout(this).apply {
-      setBackgroundColor(if (appDarkMode) 0xFF151311.toInt() else 0xFFFAF7F4.toInt())
+      setBackgroundColor(if (effectiveLibraryDark()) 0xFF151311.toInt() else 0xFFFAF7F4.toInt())
       val spinner = SpinnerView(this@MainActivity, strokeDp = 2.5f)
       addView(spinner, FrameLayout.LayoutParams(dp(28f), dp(28f), Gravity.CENTER))
     }
@@ -333,7 +369,8 @@ class MainActivity : Activity() {
   private fun showHomeScreen() {
     launchedFromExternalApp = false
     readerSystemBarsDark = false
-    applySystemBarContrast(appDarkMode)
+    val libDark = effectiveLibraryDark()
+    applySystemBarContrast(libDark)
     removeResolvingSpinner()
     readerView?.let {
       it.release()
@@ -341,19 +378,20 @@ class MainActivity : Activity() {
       readerView = null
     }
     activeDoc = null
+    syncKeepScreenAwake()
     syncPredictiveBackRegistration()
 
+    val currentPrefs = settingsRepo.current
     val existing = quickOpenView
     val home = if (existing != null) {
       existing.visibility = View.VISIBLE
-      existing.setHistoryLimit(maxSavedFiles)
-      existing.applyTheme(appDarkMode)
+      existing.applyPrefsAndTheme(currentPrefs, libDark, rebuildIfSettings = true)
       existing
     } else {
       QuickOpenView(
         context = this,
-        initialDarkMode = appDarkMode,
-        initialHistoryLimit = maxSavedFiles,
+        initialDarkMode = libDark,
+        initialPrefs = currentPrefs,
         onPickDocument = {
           launchedFromExternalApp = false
           launchDocumentPicker()
@@ -382,27 +420,52 @@ class MainActivity : Activity() {
           database.deleteStatesBatchAsync(uriKeys) { refreshHomeRecents() }
         },
         onRestoreBatch = { items ->
-          database.enqueueUpsertBatch(items, maxSavedFiles) { refreshHomeRecents() }
+          database.enqueueUpsertBatch(items, settingsRepo.current.maxSavedFilesForDb) { refreshHomeRecents() }
         },
-        onClearAllRecent = {
-          PdfThumbnailCache.clearAllAsync(this)
-          database.clearAllAsync { refreshHomeRecents() }
+        onUpdatePrefs = { rebuildSettings, transform ->
+          val updated = settingsRepo.update(transform)
+          val nextDark = effectiveLibraryDark()
+          applySystemBarContrast(if (readerView != null) readerSystemBarsDark else nextDark)
+          quickOpenView?.applyPrefsAndTheme(updated, nextDark, rebuildIfSettings = rebuildSettings)
+          syncKeepScreenAwake()
         },
-        onChangeHistoryLimit = { nextLimit ->
-          maxSavedFiles = nextLimit
-          saveHistoryLimit(nextLimit)
-          if (nextLimit > 0) {
-            database.enqueueTrimToLimit(nextLimit) { refreshHomeRecents() }
-          } else {
-            refreshHomeRecents()
+        onTrimRecentLimit = { limit, onDone ->
+          database.enqueueTrimToLimit(limit) { removed ->
+            if (!isDestroyed && !isFinishing) {
+              refreshHomeRecents()
+              onDone(removed)
+            }
           }
         },
-        onToggleTheme = {
-          val nextDark = !appDarkMode
-          appDarkMode = nextDark
-          saveAppDarkMode(nextDark)
-          applySystemBarContrast(nextDark)
-          quickOpenView?.applyTheme(nextDark)
+        onQueryCacheBytes = { onResult ->
+          val dir = cacheDir
+          ReaderView.ioExecutor.execute {
+            val bytes = runCatching { CacheStorageHelper.computeCoverAndTempBytes(dir) }.getOrDefault(0L)
+            mainHandler.post {
+              if (!isDestroyed && !isFinishing) onResult(bytes)
+            }
+          }
+        },
+        onClearCoverAndTempCache = { onDone ->
+          PdfThumbnailCache.clearAllAsync(this) { freed ->
+            if (!isDestroyed && !isFinishing) onDone(freed)
+          }
+        },
+        onQueryDbStats = { onResult ->
+          database.getLibraryStatsAsync { stats ->
+            if (!isDestroyed && !isFinishing) onResult(stats)
+          }
+        },
+        onClearHistory = { includeStarred, onDone ->
+          database.clearHistoryAsync(includeStarred) { removed ->
+            if (!isDestroyed && !isFinishing) {
+              refreshHomeRecents()
+              onDone(removed)
+            }
+          }
+        },
+        onGetActivePdfCacheBytes = {
+          readerView?.activePdfCacheBytes() ?: 0
         },
         onNavStateChanged = { syncPredictiveBackRegistration() },
       ).also { v ->
@@ -416,7 +479,8 @@ class MainActivity : Activity() {
   }
 
   private fun refreshHomeRecents() {
-    val queryLimit = if (maxSavedFiles > 0) (maxSavedFiles + 50) else 200
+    val limit = settingsRepo.current.maxSavedFilesForDb
+    val queryLimit = if (limit > 0) (limit + 50) else 200
     database.listRecentDocumentsAsync(queryLimit) { list ->
       if (!isDestroyed && !isFinishing) {
         quickOpenView?.setRecentDocuments(list)
@@ -437,9 +501,11 @@ class MainActivity : Activity() {
     activeDoc = doc
     syncPredictiveBackRegistration()
 
-    // Always open every file in crisp pure White Mode.
-    readerSystemBarsDark = false
-    applySystemBarContrast(false)
+    val currentPrefs = settingsRepo.current
+    val nightNow = isSystemNightMode()
+    val initialDefaultMode = currentPrefs.resolveInitialReadingMode(nightNow)
+    readerSystemBarsDark = initialDefaultMode == ReadingMode.DARK
+    applySystemBarContrast(readerSystemBarsDark)
 
     val viewer = ReaderView(
       context = this,
@@ -447,8 +513,8 @@ class MainActivity : Activity() {
       uriKey = doc.uriKey,
       displayName = doc.displayName,
       extension = doc.extension,
-      initialMode = ReadingMode.WHITE,
-      maxSavedFiles = maxSavedFiles,
+      prefs = currentPrefs,
+      isSystemNight = nightNow,
       database = database,
       onSystemBarDarkChanged = { barsDark ->
         readerSystemBarsDark = barsDark
@@ -464,6 +530,7 @@ class MainActivity : Activity() {
     viewer.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
     viewer.alpha = 0f
     readerView = viewer
+    syncKeepScreenAwake()
     rootContainer.addView(viewer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     viewer.animate().alpha(1f).setDuration(65L).start()
   }
@@ -483,6 +550,7 @@ class MainActivity : Activity() {
       readerView?.release()
       readerView = null
       activeDoc = null
+      syncKeepScreenAwake()
       unregisterPredictiveBackIfNeeded()
       finish()
       return
@@ -573,19 +641,6 @@ class MainActivity : Activity() {
     }
   }
 
-  private fun loadHistoryLimit(): Int =
-    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getInt(PREF_MAX_SAVED_FILES, 0).coerceAtLeast(0)
-
-  private fun saveHistoryLimit(limit: Int) {
-    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putInt(PREF_MAX_SAVED_FILES, limit.coerceAtLeast(0)).apply()
-  }
-
-  private fun loadAppDarkMode(): Boolean =
-    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(PREF_DARK_MODE, false)
-
-  private fun saveAppDarkMode(dark: Boolean) {
-    getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean(PREF_DARK_MODE, dark).apply()
-  }
 
 
   private fun extractUriFromIntent(incoming: Intent?): Uri? {
@@ -748,13 +803,9 @@ class MainActivity : Activity() {
     const val REQ_PICK_DOCUMENT = 1001
     const val STATE_ACTIVE_URI = "rh_active_uri"
     const val STATE_ACTIVE_NAME = "rh_active_name"
-    const val PREFS_NAME = "rh_reader_prefs"
-    const val PREF_MAX_SAVED_FILES = "max_saved_files"
-    const val PREF_DARK_MODE = "app_dark_mode"
     const val STATE_ACTIVE_EXT = "rh_active_ext"
     const val STATE_INTENT_CONSUMED = "rh_intent_consumed"
     const val STATE_EXTERNAL_LAUNCH = "rh_external_launch"
-    const val STATE_DARK_MODE = "rh_dark_mode"
 
     val KNOWN_EXTENSIONS =
       setOf("pdf", "docx", "pptx", "xlsx", "xlsm", "xls", "doc", "ppt", "md", "markdown", "txt", "log", "csv", "tsv", "rtf")
