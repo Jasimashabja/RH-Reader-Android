@@ -130,6 +130,52 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    /**
+     * Toggles [pinned] for a device document without ever wiping saved reading progress, zoom, mode, or bookmarks.
+     * Updates only the `pinned` column if the row already exists; inserts a fresh pinned row only when absent and [pinned] is true.
+     */
+    fun setOrInsertPinnedAsync(
+        uriKey: String,
+        displayName: String,
+        extension: String,
+        pinned: Boolean,
+        maxSavedFiles: Int = 0,
+        onDone: (() -> Unit)? = null,
+    ) {
+        dbExecutor.execute {
+            runCatching {
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    val cv = ContentValues(1).apply { put("pinned", if (pinned) 1 else 0) }
+                    val updated = db.update("document_state", cv, "uri_key = ?", arrayOf(uriKey))
+                    if (updated == 0 && pinned) {
+                        upsertState(
+                            SavedDocumentState(
+                                uriKey = uriKey,
+                                displayName = displayName,
+                                extension = extension,
+                                pageIndex = 0,
+                                totalPages = 0,
+                                scrollY = 0,
+                                zoom = 1f,
+                                darkMode = false,
+                                singlePageMode = false,
+                                lastOpenedMs = System.currentTimeMillis(),
+                                pinned = true,
+                            ),
+                        )
+                        if (maxSavedFiles > 0) trimToLimit(maxSavedFiles)
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+            if (onDone != null) mainHandler.post(onDone)
+        }
+    }
+
     fun setPinnedBatchAsync(uriKeys: List<String>, pinned: Boolean, onDone: (() -> Unit)? = null) {
         if (uriKeys.isEmpty()) {
             if (onDone != null) mainHandler.post(onDone)

@@ -234,7 +234,12 @@ internal object DeviceDocumentScanner {
             val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
             val modMs = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol).coerceAtLeast(0L) else 0L
             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-              if (depth < MAX_SCAN_DEPTH && !shouldSkipDirectory(name, name.lowercase(Locale.ROOT))) {
+              val childRelLower = if (readableTreePath.isBlank() || readableTreePath == rootLabel) {
+                name.lowercase(Locale.ROOT)
+              } else {
+                "${readableTreePath.trimEnd('/')}/$name".lowercase(Locale.ROOT)
+              }
+              if (depth < MAX_SCAN_DEPTH && !shouldSkipDirectory(name, childRelLower)) {
                 stack.addLast(Triple(childId, friendlyFolderName(name, ""), depth + 1))
               }
             } else {
@@ -311,15 +316,16 @@ internal object DeviceDocumentScanner {
           val ext = extractSupportedExtension(name) ?: continue
           val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
           val modSec = if (modCol >= 0 && !c.isNull(modCol)) c.getLong(modCol).coerceAtLeast(0L) else 0L
-          val rawFolder = if (pathCol >= 0 && !c.isNull(pathCol)) c.getString(pathCol) ?: "" else ""
+          val rawColPath = if (pathCol >= 0 && !c.isNull(pathCol)) c.getString(pathCol) ?: "" else ""
+          val folderDir = extractMediaStoreFolderPath(rawColPath, isRelativePathColumn = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
           val itemUri = ContentUris.withAppendedId(uri, id)
           out.add(
             DeviceDocument(
               uriKey = itemUri.toString(),
               displayName = name,
               extension = ext,
-              folderName = friendlyFolderName(rawFolder.trimEnd('/'), ""),
-              folderPath = rawFolder,
+              folderName = friendlyFolderName(folderDir, ""),
+              folderPath = folderDir,
               sizeBytes = size,
               lastModifiedMs = modSec * 1000L,
             ),
@@ -328,6 +334,12 @@ internal object DeviceDocumentScanner {
       }
     }
     return out
+  }
+
+  internal fun extractMediaStoreFolderPath(rawPath: String, isRelativePathColumn: Boolean): String {
+    val norm = rawPath.replace('\\', '/').trimEnd('/')
+    if (norm.isEmpty()) return ""
+    return if (isRelativePathColumn) norm else norm.substringBeforeLast('/', "")
   }
 
   internal fun extractSupportedExtension(fileName: String): String? {
@@ -351,13 +363,20 @@ internal object DeviceDocumentScanner {
   }
 
   /** Maps raw Android storage paths to concise, readable folder names (e.g. WhatsApp, Telegram, Downloads). */
+  private val STORAGE_ROOT_PREFIX_REGEX = Regex("^(?:storage/emulated/\\d+|sdcard)(?:/|$)", RegexOption.IGNORE_CASE)
+
   internal fun friendlyFolderName(parentPath: String, rootPath: String): String {
     val cleanParent = parentPath.replace('\\', '/').trimEnd('/')
     val cleanRoot = rootPath.replace('\\', '/').trimEnd('/')
-    val rel = if (cleanRoot.isNotEmpty() && cleanParent.startsWith(cleanRoot)) {
+    val rawRel = if (cleanRoot.isNotEmpty() && cleanParent.startsWith(cleanRoot)) {
       cleanParent.removePrefix(cleanRoot).trimStart('/')
     } else {
       cleanParent.trimStart('/')
+    }
+    val rel = if (cleanRoot.isEmpty()) {
+      rawRel.replaceFirst(STORAGE_ROOT_PREFIX_REGEX, "").trimStart('/')
+    } else {
+      rawRel
     }
     if (rel.isEmpty()) return "Internal Storage"
     val low = rel.lowercase(Locale.ROOT)

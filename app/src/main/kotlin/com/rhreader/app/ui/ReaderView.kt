@@ -879,6 +879,7 @@ internal class ReaderView(
     if (!compiled.isSlideDeck || !singlePageMode || compiled.slides.size <= 1) return false
     val nextIdx = (currentPage + delta).coerceIn(0, compiled.slides.lastIndex)
     if (nextIdx == currentPage) return false
+    htmlRenderGen.incrementAndGet()
     currentPage = nextIdx
     scrollY = 0
     htmlProgress = nextIdx.toFloat() / (compiled.slides.size - 1).toFloat()
@@ -900,6 +901,7 @@ internal class ReaderView(
   private fun jumpToHtmlSlide(targetIdx: Int) {
     val compiled = compiledHtml ?: return
     if (!compiled.isSlideDeck || compiled.slides.isEmpty()) return
+    htmlRenderGen.incrementAndGet()
     val safeIdx = targetIdx.coerceIn(0, compiled.slides.lastIndex)
     val delta = if (safeIdx > currentPage) 1 else if (safeIdx < currentPage) -1 else 0
     currentPage = safeIdx

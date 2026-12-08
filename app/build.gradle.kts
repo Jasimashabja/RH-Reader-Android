@@ -1,3 +1,6 @@
+import java.io.StringReader
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
 }
@@ -11,8 +14,8 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 88
-    versionName = "14.3"
+    versionCode = 94
+    versionName = "15.5"
 
     if (enableNativeKernel) {
       ndk {
@@ -39,13 +42,52 @@ android {
     includeInBundle = false
   }
 
+  val keystorePropsText = providers.fileContents(
+    rootProject.layout.projectDirectory.file("keystore.properties"),
+  ).asText.orNull
+  val keystoreProps = Properties().apply {
+    if (!keystorePropsText.isNullOrBlank()) {
+      load(StringReader(keystorePropsText))
+    }
+  }
+  val ksPath = keystoreProps.getProperty("storeFile")?.trim()
+    ?: providers.environmentVariable("RH_KEYSTORE_FILE").orNull?.trim()
+  val ksStorePass = keystoreProps.getProperty("storePassword")?.trim()
+    ?: providers.environmentVariable("RH_KEYSTORE_PASSWORD").orNull?.trim()
+  val ksAlias = keystoreProps.getProperty("keyAlias")?.trim()
+    ?: providers.environmentVariable("RH_KEY_ALIAS").orNull?.trim()
+    ?: "rhreader"
+  val ksKeyPass = keystoreProps.getProperty("keyPassword")?.trim()
+    ?: providers.environmentVariable("RH_KEY_PASSWORD").orNull?.trim()
+    ?: ksStorePass
+  val ksFile = ksPath?.takeIf { it.isNotBlank() }?.let { rootProject.file(it) }
+  val hasReleaseKeystore = ksFile != null && ksFile.isFile && !ksStorePass.isNullOrBlank() && !ksKeyPass.isNullOrBlank()
+
+  signingConfigs {
+    if (hasReleaseKeystore) {
+      create("release") {
+        storeFile = ksFile
+        storePassword = ksStorePass
+        keyAlias = ksAlias
+        keyPassword = ksKeyPass
+        enableV1Signing = true
+        enableV2Signing = true
+        enableV3Signing = true
+      }
+    }
+  }
+
   buildTypes {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
       vcsInfo.include = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("debug")
+      signingConfig = if (hasReleaseKeystore) {
+        signingConfigs.getByName("release")
+      } else {
+        signingConfigs.getByName("debug")
+      }
     }
   }
   compileOptions {

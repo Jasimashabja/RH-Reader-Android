@@ -13,3 +13,7 @@ RH-Reader.apk
 *.apk
 *.jks
 *.keystore
+keystore.properties
+*.jks
+*.keystore
+*.p12

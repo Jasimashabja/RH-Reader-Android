@@ -577,20 +577,13 @@ class MainActivity : Activity() {
           }
         },
         onToggleStarDeviceDocument = { doc, nextPinned ->
-          val snapshot = SavedDocumentState(
+          database.setOrInsertPinnedAsync(
             uriKey = doc.uriKey,
             displayName = doc.displayName,
             extension = doc.extension,
-            pageIndex = 0,
-            totalPages = 0,
-            scrollY = 0,
-            zoom = 1f,
-            darkMode = false,
-            singlePageMode = false,
-            lastOpenedMs = System.currentTimeMillis(),
             pinned = nextPinned,
-          )
-          database.enqueueUpsertBatch(listOf(snapshot), settingsRepo.current.maxSavedFilesForDb) {
+            maxSavedFiles = settingsRepo.current.maxSavedFilesForDb,
+          ) {
             refreshHomeRecents()
           }
         },

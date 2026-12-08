@@ -179,4 +179,30 @@ class DeviceDocumentScannerTest {
       java.util.Locale.setDefault(prev)
     }
   }
+
+  @Test
+  fun mediaStoreFolderPathStripsFilenameOnPreAndroid10AndKeepsRelativePathOnAndroid10Plus() {
+    assertEquals(
+      "/storage/emulated/0/Download",
+      DeviceDocumentScanner.extractMediaStoreFolderPath("/storage/emulated/0/Download/Lecture.pdf", isRelativePathColumn = false),
+    )
+    assertEquals(
+      "Downloads",
+      DeviceDocumentScanner.friendlyFolderName(
+        DeviceDocumentScanner.extractMediaStoreFolderPath("/storage/emulated/0/Download/Lecture.pdf", isRelativePathColumn = false),
+        "",
+      ),
+    )
+    assertEquals(
+      "Download/Physics",
+      DeviceDocumentScanner.extractMediaStoreFolderPath("Download/Physics/", isRelativePathColumn = true),
+    )
+  }
+
+  @Test
+  fun safRelativePathSkipsAndroidDataAndObbWhileKeepingAndroidMedia() {
+    assertTrue(DeviceDocumentScanner.shouldSkipDirectory("data", "android/data"))
+    assertTrue(DeviceDocumentScanner.shouldSkipDirectory("obb", "android/obb"))
+    assertFalse(DeviceDocumentScanner.shouldSkipDirectory("media", "android/media"))
+  }
 }

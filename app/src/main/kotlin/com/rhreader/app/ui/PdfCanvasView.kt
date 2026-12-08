@@ -532,6 +532,7 @@ internal class PdfCanvasView(
   }
 
   fun toggleSinglePageMode(focusPage: Int = currentPage) {
+    if (controller.pageCount <= 0) return
     isScrubbingFastBar = false
     triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
     cancelFlingAndAnimations()
@@ -1680,6 +1681,8 @@ internal class PdfCanvasView(
 
       MotionEvent.ACTION_CANCEL -> {
         isScaling = false
+        val wasScrubbing = isScrubbingFastBar
+        isScrubbingFastBar = false
         mainHandler.removeCallbacks(settleRenderRunnable)
         releaseAllEdges()
         if (zoom < 1f) {
@@ -1696,6 +1699,7 @@ internal class PdfCanvasView(
         hadMultiTouch = false
         pannedAfterScale = false
         suppressAfterDoubleTap = false
+        if (wasScrubbing) invalidate()
       }
     }
     return true

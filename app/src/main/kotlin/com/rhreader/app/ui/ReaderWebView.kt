@@ -183,8 +183,9 @@ internal class ReaderWebView(
             }
             return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
           }
-          // Enforce strict 100% offline subresource isolation (block external trackers/images).
-          if (uri.scheme == "http" || uri.scheme == "https") {
+          // Enforce strict 100% offline subresource isolation (allow only inline data: URIs outside rh.local).
+          val scheme = uri.scheme?.lowercase(Locale.ROOT)
+          if (scheme != "data") {
             return WebResourceResponse("text/plain", "utf-8", 403, "Offline", emptyMap(), ByteArrayInputStream(ByteArray(0)))
           }
           return null

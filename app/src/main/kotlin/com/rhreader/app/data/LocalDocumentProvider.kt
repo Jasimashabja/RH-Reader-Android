@@ -50,7 +50,7 @@ class LocalDocumentProvider : ContentProvider() {
   }
 
   override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-    if (mode != "r") {
+    if (!mode.equals("r", ignoreCase = true)) {
       throw SecurityException("Read-only provider")
     }
     val file = resolveAllowedFile(uri) ?: throw FileNotFoundException("File unavailable")

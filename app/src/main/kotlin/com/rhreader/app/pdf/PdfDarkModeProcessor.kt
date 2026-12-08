@@ -34,7 +34,7 @@ internal object PdfDarkModeProcessor {
   fun applyInPlace(bitmap: Bitmap) {
     val width = bitmap.width
     val height = bitmap.height
-    if (width < 8 || height < 8 || !bitmap.isMutable) return
+    if (bitmap.isRecycled || width < 8 || height < 8 || !bitmap.isMutable) return
 
     // Fast path: zero-copy C11 + ARM64/ARMv7 NEON JNI kernel (~2-4 ms at max zoom).
     if (NativeDarkMode.isAvailable) {
@@ -879,7 +879,7 @@ internal object PdfDarkModeProcessor {
   fun applyPaperModeInPlace(bitmap: Bitmap) {
     val width = bitmap.width
     val height = bitmap.height
-    if (width < 8 || height < 8 || !bitmap.isMutable) return
+    if (bitmap.isRecycled || width < 8 || height < 8 || !bitmap.isMutable) return
 
     if (NativeDarkMode.isAvailable) {
       val handled =
