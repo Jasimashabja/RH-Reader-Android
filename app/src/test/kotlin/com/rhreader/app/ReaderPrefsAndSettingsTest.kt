@@ -1,5 +1,6 @@
 package com.rhreader.app
 
+import com.rhreader.app.data.AppBuildInfo
 import com.rhreader.app.data.CacheStorageHelper
 import com.rhreader.app.data.InMemoryPrefStore
 import com.rhreader.app.data.LibraryTheme
@@ -222,5 +223,41 @@ class ReaderPrefsAndSettingsTest {
     assertEquals(1, ReaderDatabase.countBookmarksFast("5"))
     assertEquals(4, ReaderDatabase.countBookmarksFast("0, 3, 12, 42"))
     assertEquals(3, ReaderDatabase.countBookmarksFast("1,,7,9,"))
+  }
+
+  @Test
+  fun hapticFeedbackDefaultsEnabledAndPersistsToggleAcrossRestarts() {
+    val store = InMemoryPrefStore()
+    val repo = SettingsRepository(store)
+    assertTrue(repo.current.hapticFeedback)
+
+    repo.update { it.copy(hapticFeedback = false) }
+    assertFalse(repo.current.hapticFeedback)
+
+    val reloaded = SettingsRepository(store).current
+    assertFalse(reloaded.hapticFeedback)
+
+    repo.update { it.copy(hapticFeedback = true) }
+    assertTrue(SettingsRepository(store).current.hapticFeedback)
+  }
+
+  @Test
+  fun appBuildInfoFormatsEngineSummaryAndDiagnosticReportCleanly() {
+    assertEquals("RH-Reader", AppBuildInfo.APP_NAME)
+    assertEquals("Jasim Ashabja", AppBuildInfo.CREATOR)
+    assertEquals("MIT License", AppBuildInfo.LICENSE_NAME)
+    assertEquals("v${AppBuildInfo.VERSION_NAME}", AppBuildInfo.versionDisplay)
+    assertEquals("v${AppBuildInfo.VERSION_NAME} (${AppBuildInfo.VERSION_CODE})", AppBuildInfo.versionBuildDisplay)
+
+    assertEquals("arm64-v8a · C11 NEON · 16 KB ELF", AppBuildInfo.formatEngineSummary("arm64-v8a", nativeKernelReady = true))
+    assertEquals("x86_64 · Kotlin Engine · 16 KB ELF", AppBuildInfo.formatEngineSummary("x86_64", nativeKernelReady = false))
+    assertEquals("arm64-v8a · C11 NEON · 16 KB ELF", AppBuildInfo.formatEngineSummary("", nativeKernelReady = true))
+
+    val report = AppBuildInfo.formatDiagnosticReport(
+      listOf("Creator" to "Jasim Ashabja", "Kernel" to "rh_darkmode.c (C11 NEON)"),
+    )
+    assertTrue(report.startsWith("RH-Reader ${AppBuildInfo.versionBuildDisplay}\n"))
+    assertTrue(report.contains("Creator: Jasim Ashabja\n"))
+    assertTrue(report.endsWith("Kernel: rh_darkmode.c (C11 NEON)"))
   }
 }

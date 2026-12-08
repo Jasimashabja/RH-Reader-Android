@@ -27,6 +27,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.rhreader.app.ReadingMode
 import kotlin.math.roundToInt
@@ -146,6 +147,9 @@ internal class JumpToPageOverlayView(
   private var currentMode = ReadingMode.WHITE
   private var currentBookmarks: List<Int> = emptyList()
   private var updatingTextInternally = false
+  private var leftInsetPx = 0
+  private var topInsetPx = 0
+  private var rightInsetPx = 0
   private var bottomImeInsetPx = 0
   private var isDismissing = false
   private var findActive = false
@@ -210,6 +214,14 @@ internal class JumpToPageOverlayView(
     )
     sheet.addView(dragZone, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
+    val sheetBody = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    val sheetScroll = ScrollView(context).apply {
+      isVerticalScrollBarEnabled = false
+      overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+      addView(sheetBody, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+    sheet.addView(sheetScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
     // Row 1: Quiet document filename on left + subtle utility icons (Bookmark / Share) on right
     val titleToolsRow = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
@@ -236,7 +248,7 @@ internal class JumpToPageOverlayView(
       attachPressScale(0.9f)
       addView(bookmarkIcon, LayoutParams(context.dp(16.5f), context.dp(16.5f), Gravity.CENTER))
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         currentBookmarks = onToggleBookmark(selectedPage - 1)
         updateBookmarkUi()
       }
@@ -250,7 +262,7 @@ internal class JumpToPageOverlayView(
       attachPressScale(0.9f)
       addView(shareIcon, LayoutParams(context.dp(16f), context.dp(16f), Gravity.CENTER))
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         onShareDocument()
       }
     }
@@ -260,7 +272,7 @@ internal class JumpToPageOverlayView(
         marginStart = context.dp(2f)
       },
     )
-    sheet.addView(
+    sheetBody.addView(
       titleToolsRow,
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         bottomMargin = context.dp(6f)
@@ -302,7 +314,7 @@ internal class JumpToPageOverlayView(
       isClickable = true
       setOnClickListener {
         if (singlePageActive) {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           singlePageActive = false
           updateSegmentAppearance()
           onToggleSinglePageMode()
@@ -317,7 +329,7 @@ internal class JumpToPageOverlayView(
       isClickable = true
       setOnClickListener {
         if (!singlePageActive) {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           singlePageActive = true
           updateSegmentAppearance()
           onToggleSinglePageMode()
@@ -343,7 +355,7 @@ internal class JumpToPageOverlayView(
       isClickable = true
       attachPressScale(0.92f)
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         docTextZoomPct = onAdjustTextZoom(-10)
         textScaleLabel.text = "$docTextZoomPct%"
       }
@@ -363,7 +375,7 @@ internal class JumpToPageOverlayView(
       isClickable = true
       attachPressScale(0.92f)
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         docTextZoomPct = onAdjustTextZoom(10)
         textScaleLabel.text = "$docTextZoomPct%"
       }
@@ -373,7 +385,7 @@ internal class JumpToPageOverlayView(
     textScaleGroup.addView(textPlusBtn)
     headerRow.addView(textScaleGroup)
 
-    sheet.addView(headerRow)
+    sheetBody.addView(headerRow)
 
     // ==================== PDF SECTION ====================
     pdfSection = LinearLayout(context).apply {
@@ -498,7 +510,7 @@ internal class JumpToPageOverlayView(
       visibility = GONE
       setOnClickListener {
         val target = returnTargetPage ?: return@setOnClickListener
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         completeJumpAndClose(target)
       }
     }
@@ -529,7 +541,7 @@ internal class JumpToPageOverlayView(
         topMargin = context.dp(6f)
       },
     )
-    sheet.addView(pdfSection, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    sheetBody.addView(pdfSection, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
     // ==================== DOCUMENT FIND SECTION (Office / Markdown / Text) ====================
     docFindSection = LinearLayout(context).apply {
@@ -607,7 +619,7 @@ internal class JumpToPageOverlayView(
       visibility = GONE
       addView(findPrevIcon, LayoutParams(context.dp(16f), context.dp(16f), Gravity.CENTER))
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         hideKeyboard()
         onFindStep(false)
       }
@@ -621,7 +633,7 @@ internal class JumpToPageOverlayView(
       visibility = GONE
       addView(findNextIcon, LayoutParams(context.dp(16f), context.dp(16f), Gravity.CENTER))
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         hideKeyboard()
         onFindStep(true)
       }
@@ -644,7 +656,7 @@ internal class JumpToPageOverlayView(
         topMargin = context.dp(10f)
       },
     )
-    sheet.addView(docFindSection, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    sheetBody.addView(docFindSection, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
     addView(
       sheet,
@@ -677,7 +689,7 @@ internal class JumpToPageOverlayView(
     if (page != selectedPage) {
       selectedPage = page
       scrubChangedPage = true
-      v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+      v.triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
       if (isPdfSheet) setTextQuietly(page.toString())
       updateScrubFill()
       if (isPdfSheet) updateBookmarkUi()
@@ -1011,13 +1023,14 @@ internal class JumpToPageOverlayView(
         )
         isClickable = true
         isLongClickable = true
+        isHapticFeedbackEnabled = AppHaptics.enabled
         attachPressScale(0.95f)
         setOnClickListener {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           completeJumpAndClose(oneBased)
         }
         setOnLongClickListener {
-          performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+          triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
           currentBookmarks = onToggleBookmark(zeroPage)
           updateBookmarkUi()
           true
@@ -1118,17 +1131,26 @@ internal class JumpToPageOverlayView(
     counterView.text = ssb
   }
 
-  fun setImeBottomInset(px: Int) {
-    if (bottomImeInsetPx != px) {
+  fun setImeBottomInset(px: Int, leftPx: Int = leftInsetPx, rightPx: Int = rightInsetPx, topPx: Int = topInsetPx) {
+    if (bottomImeInsetPx != px || leftInsetPx != leftPx || rightInsetPx != rightPx || topInsetPx != topPx) {
       bottomImeInsetPx = px
+      leftInsetPx = leftPx
+      rightInsetPx = rightPx
+      topInsetPx = topPx
       updateOuterPadding()
     }
   }
 
   private fun updateOuterPadding() {
     val padH = context.dp(14f)
-    val padBottom = bottomImeInsetPx + context.dp(14f)
-    setPadding(padH, 0, padH, padBottom)
+    setPadding(leftInsetPx + padH, topInsetPx + padH, rightInsetPx + padH, bottomImeInsetPx + padH)
+  }
+
+  override fun onDetachedFromWindow() {
+    super.onDetachedFromWindow()
+    animate().cancel()
+    sheet.animate().cancel()
+    isDismissing = false
   }
 
   fun dismissOverlay() {

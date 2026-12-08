@@ -41,13 +41,7 @@ internal object DeviceDocumentScanner {
   const val MAX_SCAN_DEPTH = 10
   const val MAX_SCAN_FILES = 3000
 
-  val SUPPORTED_EXTENSIONS: Set<String> = setOf(
-    "pdf",
-    "docx", "doc", "rtf",
-    "pptx", "ppt", "odp", "otp", "ppsx", "potx", "pptm", "pps",
-    "xlsx", "xlsm", "xls", "csv", "tsv",
-    "md", "markdown", "txt", "log",
-  )
+  val SUPPORTED_EXTENSIONS: Set<String> = DocumentAccessHelper.SUPPORTED_EXTENSIONS
 
   private val SKIPPED_DIR_NAMES: Set<String> = setOf(
     "cache", "code_cache", "lost.dir", "thumbnails", ".thumbnails",

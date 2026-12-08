@@ -593,7 +593,7 @@ object LegacyOfficeToHtml {
         var uc = 1
         var skipNext = 0
         var i = 0
-        while (i < rtf.length) {
+        while (i < rtf.length && sb.length < 4_000_000) {
             val c = rtf[i]
             when {
                 c == '{' -> {
@@ -836,7 +836,9 @@ object LegacyOfficeToHtml {
         val plcBase = off + pos + 5
         val n = (lcb - 4) / 12
         val sb = StringBuilder()
+        val maxDocChars = 4_000_000
         for (i in 0 until n) {
+            if (sb.length >= maxDocChars) break
             val cpStart = tb.getInt(plcBase + i * 4).toLong()
             val cpEnd = tb.getInt(plcBase + (i + 1) * 4).toLong()
             val countLong = cpEnd - cpStart

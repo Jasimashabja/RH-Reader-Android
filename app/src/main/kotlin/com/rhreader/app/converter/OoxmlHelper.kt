@@ -107,6 +107,7 @@ internal class OoxmlMediaStore {
 
 internal object OoxmlHelper {
     const val ASSET_URL_PREFIX = "https://rh.local/m/"
+    internal const val SLIDE_DECK_CSS = "* { box-sizing: border-box; } html, body { margin: 0; padding: 10px 10px 64px 10px; background: #e2e8f0; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; -webkit-text-size-adjust: none; text-size-adjust: none; } .slide-wrap { margin-bottom: 14px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .slide { position: relative; width: 100%; container-type: inline-size; background: #ffffff; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.10); overflow: hidden; } .slide-inner { position: absolute; inset: 0; } .sp { position: absolute; display: flex; flex-direction: column; overflow: visible; } .sp-content { width: 100%; } .sp-ctr > .sp-content { margin-top: auto; margin-bottom: auto; } .sp-bot > .sp-content { margin-top: auto; } .sp-p { margin: 0; line-height: 1.15; letter-spacing: -0.012em; white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word; } .sp-blank { min-height: 0.7em; line-height: 0.7; } .sp-sup { vertical-align: super; line-height: 0; } .sp-sub { vertical-align: sub; line-height: 0; } .pic-wrap { position: absolute; overflow: hidden; } .cxn-svg { position: absolute; overflow: visible; pointer-events: none; } .ppt-table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; } .ppt-table td { border: 1px solid #cbd5e1; padding: 0.35cqw 0.55cqw; vertical-align: middle; overflow-wrap: break-word; } .ppt-table td.tc-dark, .ppt-table td.tc-dark .sp-p, .ppt-table td.tc-dark .t-dark, .ppt-table td.tc-dark span:not(.c-accent) { color: #f8fafc !important; }"
     private const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private const val MAX_IMAGE_DIM = 1024
     private const val DOWNSAMPLE_THRESHOLD_BYTES = 120_000
@@ -383,7 +384,7 @@ internal object OoxmlHelper {
             val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return@runCatching null
             try {
                 val out = ByteArrayOutputStream((raw.size / 3).coerceAtLeast(1024))
-                val hasAlpha = ext == "png" && bmp.hasAlpha()
+                val hasAlpha = (ext == "png" || ext == "webp") && bmp.hasAlpha()
                 if (hasAlpha) {
                     val fmt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         Bitmap.CompressFormat.WEBP_LOSSY

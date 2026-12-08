@@ -33,6 +33,7 @@ import com.rhreader.app.data.LibraryTheme
 import com.rhreader.app.data.ReaderDatabase
 import com.rhreader.app.data.SettingsRepository
 import com.rhreader.app.pdf.PdfThumbnailCache
+import com.rhreader.app.ui.AppHaptics
 import com.rhreader.app.ui.QuickOpenView
 import com.rhreader.app.ui.ReaderView
 import com.rhreader.app.ui.SpinnerView
@@ -50,6 +51,17 @@ private data class ActiveDocument(
   val extension: String,
   val persistInHistory: Boolean = true,
 )
+
+private sealed class IncomingResolveResult {
+  data class Supported(val doc: ActiveDocument) : IncomingResolveResult()
+  data class Unsupported(
+    val uri: Uri,
+    val displayName: String,
+    val extension: String,
+    val mimeType: String?,
+    val sizeBytes: Long,
+  ) : IncomingResolveResult()
+}
 
 class MainActivity : Activity() {
   private val database by lazy { ReaderDatabase.getInstance(applicationContext) }
@@ -95,7 +107,9 @@ class MainActivity : Activity() {
     }
   }
 
+  private var leftInsetPx = 0
   private var topInsetPx = 0
+  private var rightInsetPx = 0
   private var bottomInsetPx = 0
   private var imeBottomPx = 0
 
@@ -122,6 +136,7 @@ class MainActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     // Load ReaderPrefs once at cold start (zero SharedPreferences reads in rendering hot paths).
+    AppHaptics.enabled = settingsRepo.current.hapticFeedback
     val initialLibraryDark = effectiveLibraryDark()
 
     if (savedInstanceState != null) {
@@ -404,18 +419,24 @@ class MainActivity : Activity() {
         val bars = insets.getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())
         val nav = insets.getInsets(WindowInsets.Type.navigationBars())
         val ime = insets.getInsets(WindowInsets.Type.ime())
+        leftInsetPx = maxOf(bars.left, nav.left)
         topInsetPx = bars.top
-        bottomInsetPx = nav.bottom
+        rightInsetPx = maxOf(bars.right, nav.right)
+        bottomInsetPx = maxOf(bars.bottom, nav.bottom)
         imeBottomPx = ime.bottom
       } else {
         @Suppress("DEPRECATION")
+        leftInsetPx = insets.systemWindowInsetLeft
+        @Suppress("DEPRECATION")
         topInsetPx = insets.systemWindowInsetTop
+        @Suppress("DEPRECATION")
+        rightInsetPx = insets.systemWindowInsetRight
         @Suppress("DEPRECATION")
         bottomInsetPx = insets.systemWindowInsetBottom
         imeBottomPx = 0
       }
-      quickOpenView?.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
-      readerView?.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+      quickOpenView?.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx, leftInsetPx, rightInsetPx)
+      readerView?.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx, leftInsetPx, rightInsetPx)
       insets
     }
   }
@@ -496,6 +517,7 @@ class MainActivity : Activity() {
         },
         onUpdatePrefs = { rebuildSettings, transform ->
           val updated = settingsRepo.update(transform)
+          AppHaptics.enabled = updated.hapticFeedback
           val nextDark = effectiveLibraryDark()
           applySystemBarContrast(if (readerView != null) readerSystemBarsDark else nextDark)
           quickOpenView?.applyPrefsAndTheme(updated, nextDark, rebuildIfSettings = rebuildSettings)
@@ -581,12 +603,12 @@ class MainActivity : Activity() {
         onRefreshDeviceDocuments = { userInitiated -> scanDeviceDocumentsAsync(userInitiated) },
         onNavStateChanged = { syncPredictiveBackRegistration() },
       ).also { v ->
-        v.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+        v.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx, leftInsetPx, rightInsetPx)
         quickOpenView = v
         rootContainer.addView(v, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
       }
     }
-    home.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+    home.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx, leftInsetPx, rightInsetPx)
     val fullNow = DeviceDocumentScanner.hasFullStoragePermission(this)
     lastKnownFullStorageAccess = fullNow
     home.setDeviceDocumentsState(cachedDeviceDocs, fullNow, scanning = false, markScanned = cachedDeviceDocs.isNotEmpty())
@@ -713,6 +735,7 @@ class MainActivity : Activity() {
       rootContainer.removeView(it)
       readerView = null
     }
+    quickOpenView?.dismissTransientUi()
     quickOpenView?.visibility = View.GONE
     activeDoc = doc
     syncPredictiveBackRegistration()
@@ -768,7 +791,7 @@ class MainActivity : Activity() {
       onErrorShown = { syncKeepScreenAwake() },
       onBack = { closeReaderAndShowHome() },
     )
-    viewer.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx)
+    viewer.setSystemInsets(topInsetPx, bottomInsetPx, imeBottomPx, leftInsetPx, rightInsetPx)
     viewer.alpha = 0f
     readerView = viewer
     syncKeepScreenAwake()
@@ -853,9 +876,31 @@ class MainActivity : Activity() {
       val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
         type = "*/*"
+        // Filter out photos, videos, and audio in Android's system picker while keeping all documents selectable.
+        putExtra(Intent.EXTRA_MIME_TYPES, PICKER_MIME_TYPES)
       }
       @Suppress("DEPRECATION")
       startActivityForResult(picker, REQ_PICK_DOCUMENT)
+    }
+  }
+
+  private fun openExternallyWithChooser(uri: Uri, displayName: String, extension: String, mimeType: String?) {
+    runCatching {
+      val targetUri = if (uri.scheme.equals("content", ignoreCase = true)) {
+        uri
+      } else {
+        LocalDocumentProvider.resolveShareableUri(this, uri) ?: return
+      }
+      val resolvedMime = DocumentAccessHelper.guessExternalMimeType(extension, mimeType)
+      val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(targetUri, resolvedMime)
+        clipData = ClipData.newUri(contentResolver, displayName, targetUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      val chooser = Intent.createChooser(viewIntent, "Open $displayName with").apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      startActivity(chooser)
     }
   }
 
@@ -866,20 +911,43 @@ class MainActivity : Activity() {
     showResolvingSpinner()
 
     ReaderView.ioExecutor.execute {
-      val canPersist = DocumentAccessHelper.tryPersistReadAccess(applicationContext, uri)
-      val resolved = runCatching { resolveDocument(uri, persistInHistory = canPersist) }.getOrNull()
+      val result = runCatching { resolveIncomingDocument(uri) }.getOrNull()
 
       mainHandler.post {
         if (isDestroyed || isFinishing || resolveGen.get() != myGen) return@post
         resolvingIncoming = false
         removeResolvingSpinner()
-        if (resolved != null) {
-          launchedFromExternalApp = fromExternal
-          openDocumentView(resolved)
-        } else if (activeDoc == null) {
-          showHomeScreen()
-        } else {
-          syncPredictiveBackRegistration()
+        when (result) {
+          is IncomingResolveResult.Supported -> {
+            launchedFromExternalApp = fromExternal
+            openDocumentView(result.doc)
+          }
+          is IncomingResolveResult.Unsupported -> {
+            // Ensure Home is visible before presenting the sheet (never call finish() on external unsupported files).
+            if (activeDoc != null || quickOpenView == null || quickOpenView?.visibility != View.VISIBLE) {
+              launchedFromExternalApp = false
+              showHomeScreen()
+            }
+            val canOpenOut = result.uri.scheme.equals("content", ignoreCase = true)
+            quickOpenView?.showUnsupportedFileSheet(
+              displayName = result.displayName,
+              extension = result.extension,
+              mimeType = result.mimeType,
+              sizeBytes = result.sizeBytes,
+              onOpenWithOtherApp = if (canOpenOut) {
+                { openExternallyWithChooser(result.uri, result.displayName, result.extension, result.mimeType) }
+              } else {
+                null
+              },
+            )
+          }
+          null -> {
+            if (activeDoc == null) {
+              showHomeScreen()
+            } else {
+              syncPredictiveBackRegistration()
+            }
+          }
         }
       }
     }
@@ -912,8 +980,8 @@ class MainActivity : Activity() {
       incoming.getParcelableExtra(Intent.EXTRA_STREAM)
     }
 
-  private fun resolveDocument(uri: Uri, persistInHistory: Boolean): ActiveDocument {
-    val queriedName = queryDisplayName(uri)
+  private fun resolveIncomingDocument(uri: Uri): IncomingResolveResult {
+    val (queriedName, queriedSize) = queryDisplayNameAndSize(uri)
     val fallbackSegment =
       uri.lastPathSegment
         ?.let { runCatching { Uri.decode(it) }.getOrDefault(it) }
@@ -924,8 +992,16 @@ class MainActivity : Activity() {
         ?: fallbackSegment?.takeIf { it.isNotBlank() }
         ?: "Document"
 
-    val rawExt = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    val mimeExt = mimeTypeToExtension(runCatching { contentResolver.getType(uri) }.getOrNull())
+    val rawExt = DocumentAccessHelper.extractFileExtension(rawName)
+    val rawMime = runCatching { contentResolver.getType(uri) }.getOrNull()?.lowercase(Locale.ROOT)
+    val mimeExt = mimeTypeToExtension(rawMime)
+    val isExplicitMediaMime = rawMime != null && (
+      rawMime.startsWith("image/") ||
+        rawMime.startsWith("video/") ||
+        rawMime.startsWith("audio/") ||
+        rawMime == "application/vnd.android.package-archive"
+      )
+
     val sniffed =
       if (rawExt !in KNOWN_EXTENSIONS || rawExt in AMBIGUOUS_EXTENSIONS) {
         sniffExtensionFromHeader(uri)
@@ -934,32 +1010,47 @@ class MainActivity : Activity() {
       }
 
     // Prefer magic-byte detection when a file is misnamed (e.g., OOXML .docx or PDF saved as .doc/.txt),
-    // while preserving .ppt for genuine OLE2 PowerPoint files.
-    val resolvedExt =
+    // while strictly rejecting unsupported media/binary files (MP4, PNG, JPEG, ZIP, APK, etc.).
+    val resolvedExt: String? =
       when {
         sniffed == "ole2" && (rawExt == "ppt" || rawExt == "pps" || mimeExt == "ppt") -> "ppt"
         sniffed == "ole2" && (rawExt == "xls" || mimeExt == "xls") -> "xls"
         sniffed == "ole2" -> "doc"
-        sniffed != null && rawExt in AMBIGUOUS_EXTENSIONS -> sniffed
+        sniffed != null && sniffed in KNOWN_EXTENSIONS -> sniffed
+        sniffed == SNIFF_BINARY_UNSUPPORTED && (rawExt !in KNOWN_EXTENSIONS || rawExt == "txt") -> null
         rawExt in KNOWN_EXTENSIONS -> rawExt
-        mimeExt != null -> mimeExt
-        sniffed != null -> sniffed
-        else -> rawExt.ifEmpty { "txt" }
+        mimeExt != null && sniffed != SNIFF_BINARY_UNSUPPORTED -> mimeExt
+        rawExt.isEmpty() && !isExplicitMediaMime && sniffed == SNIFF_PLAIN_TEXT -> "txt"
+        else -> null
       }
 
+    if (resolvedExt == null || !DocumentAccessHelper.isSupportedExtension(resolvedExt)) {
+      val shownExt = rawExt.ifEmpty { DocumentAccessHelper.friendlyExtensionFromMime(rawMime) }
+      return IncomingResolveResult.Unsupported(
+        uri = uri,
+        displayName = rawName,
+        extension = shownExt,
+        mimeType = rawMime,
+        sizeBytes = queriedSize,
+      )
+    }
+
+    val canPersist = DocumentAccessHelper.tryPersistReadAccess(applicationContext, uri)
     val displayName =
       if (rawExt.isNotEmpty()) rawName else "${rawName.trimEnd('.')}.$resolvedExt"
 
-    return ActiveDocument(
-      uri = uri,
-      uriKey = uri.toString(),
-      displayName = displayName,
-      extension = resolvedExt,
-      persistInHistory = persistInHistory,
+    return IncomingResolveResult.Supported(
+      ActiveDocument(
+        uri = uri,
+        uriKey = uri.toString(),
+        displayName = displayName,
+        extension = resolvedExt,
+        persistInHistory = canPersist,
+      ),
     )
   }
 
-  /** Detects PDF, DOCX, PPTX, XLSX, RTF, or legacy OLE2 Office when URIs lack MIME/extension or are misnamed. */
+  /** Detects PDF, DOCX, PPTX, ODP, XLSX, RTF, legacy OLE2 Office, or plain text vs unsupported binary. */
   private fun sniffExtensionFromHeader(uri: Uri): String? =
     runCatching {
       val input = if (uri.scheme.equals("file", ignoreCase = true)) {
@@ -971,26 +1062,26 @@ class MainActivity : Activity() {
       }
       input?.use { raw ->
         val stream = BufferedInputStream(raw, 8192)
-        stream.mark(16)
-        val header = ByteArray(8)
+        stream.mark(528)
+        val sample = ByteArray(512)
         var read = 0
-        while (read < header.size) {
-          val n = stream.read(header, read, header.size - read)
+        while (read < sample.size) {
+          val n = stream.read(sample, read, sample.size - read)
           if (n < 0) break
           if (n == 0) continue
           read += n
         }
-        if (read < 4) return@use null
-        if (header[0] == '%'.code.toByte() && header[1] == 'P'.code.toByte() &&
-          header[2] == 'D'.code.toByte() && header[3] == 'F'.code.toByte()
+        if (read == 0) return@use SNIFF_PLAIN_TEXT
+        if (read >= 4 && sample[0] == '%'.code.toByte() && sample[1] == 'P'.code.toByte() &&
+          sample[2] == 'D'.code.toByte() && sample[3] == 'F'.code.toByte()
         ) {
           return@use "pdf"
         }
-        if (read >= 5 && String(header, 0, 5, Charsets.US_ASCII).equals("{\\rtf", ignoreCase = true)) {
+        if (read >= 5 && String(sample, 0, 5, Charsets.US_ASCII).equals("{\\rtf", ignoreCase = true)) {
           return@use "rtf"
         }
-        if (header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
-          header[2] == 0x03.toByte() && header[3] == 0x04.toByte()
+        if (read >= 4 && sample[0] == 0x50.toByte() && sample[1] == 0x4B.toByte() &&
+          sample[2] == 0x03.toByte() && sample[3] == 0x04.toByte()
         ) {
           stream.reset()
           val ooxmlExt = ZipInputStream(stream).use { zis ->
@@ -1024,25 +1115,45 @@ class MainActivity : Activity() {
             }
             found ?: if (hasOdfContent && hasOdfStyles && !sawNonPresentationOdfMime) "odp" else null
           }
-          if (ooxmlExt != null) return@use ooxmlExt
+          return@use ooxmlExt ?: SNIFF_BINARY_UNSUPPORTED
         }
         if (read >= 8 &&
-          header[0] == 0xD0.toByte() && header[1] == 0xCF.toByte() &&
-          header[2] == 0x11.toByte() && header[3] == 0xE0.toByte()
+          sample[0] == 0xD0.toByte() && sample[1] == 0xCF.toByte() &&
+          sample[2] == 0x11.toByte() && sample[3] == 0xE0.toByte()
         ) {
           return@use "ole2"
         }
-        null
+        if (DocumentAccessHelper.isLikelyPlainTextBytes(sample, read)) {
+          SNIFF_PLAIN_TEXT
+        } else {
+          SNIFF_BINARY_UNSUPPORTED
+        }
       }
     }.getOrNull()
 
-  private fun queryDisplayName(uri: Uri): String? {
-    if (uri.scheme.equals("file", ignoreCase = true)) return uri.path?.substringAfterLast('/')
+  private fun queryDisplayNameAndSize(uri: Uri): Pair<String?, Long> {
+    if (uri.scheme.equals("file", ignoreCase = true)) {
+      val p = uri.path ?: return null to -1L
+      val f = java.io.File(p)
+      val sz = if (f.isFile) f.length() else -1L
+      return p.substringAfterLast('/') to sz
+    }
     return runCatching {
-      contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-        if (c.moveToFirst()) c.getString(0) else null
-      }
-    }.getOrNull()
+      contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+        null,
+        null,
+        null,
+      )?.use { c ->
+        if (!c.moveToFirst()) return@use null to -1L
+        val nameCol = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        val sizeCol = c.getColumnIndex(OpenableColumns.SIZE)
+        val name = if (nameCol >= 0 && !c.isNull(nameCol)) c.getString(nameCol) else null
+        val size = if (sizeCol >= 0 && !c.isNull(sizeCol)) c.getLong(sizeCol) else -1L
+        name to size
+      } ?: (null to -1L)
+    }.getOrDefault(null to -1L)
   }
 
   private fun cleanupStaleCacheFiles() {
@@ -1065,8 +1176,34 @@ class MainActivity : Activity() {
     const val STATE_INTENT_CONSUMED = "rh_intent_consumed"
     const val STATE_EXTERNAL_LAUNCH = "rh_external_launch"
 
-    val KNOWN_EXTENSIONS =
-      setOf("pdf", "docx", "pptx", "ppsx", "potx", "pptm", "odp", "otp", "xlsx", "xlsm", "xls", "doc", "ppt", "pps", "md", "markdown", "txt", "log", "csv", "tsv", "rtf")
+    const val SNIFF_PLAIN_TEXT = "__plain_text__"
+    const val SNIFF_BINARY_UNSUPPORTED = "__binary_unsupported__"
+    val KNOWN_EXTENSIONS = DocumentAccessHelper.SUPPORTED_EXTENSIONS
+    val PICKER_MIME_TYPES = arrayOf(
+      "application/pdf",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/msword",
+      "application/rtf",
+      "text/rtf",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+      "application/vnd.openxmlformats-officedocument.presentationml.template",
+      "application/vnd.ms-powerpoint.presentation.macroenabled.12",
+      "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
+      "application/vnd.ms-powerpoint",
+      "application/vnd.oasis.opendocument.presentation",
+      "application/x-vnd.oasis.opendocument.presentation",
+      "application/vnd.oasis.opendocument.presentation-template",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.ms-excel.sheet.macroenabled.12",
+      "application/vnd.ms-excel",
+      "text/plain",
+      "text/markdown",
+      "text/csv",
+      "text/tab-separated-values",
+      "text/*",
+      "application/octet-stream",
+    )
     val AMBIGUOUS_EXTENSIONS = setOf("doc", "ppt", "pps", "xls", "txt")
 
     fun mimeTypeToExtension(mime: String?): String? =

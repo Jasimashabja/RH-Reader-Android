@@ -2,6 +2,7 @@ package com.rhreader.app.ui
 
 import android.content.Context
 import android.graphics.Color
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -13,7 +14,6 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -26,7 +26,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.rhreader.app.R
 import com.rhreader.app.ReadingMode
+import com.rhreader.app.data.AppBuildInfo
 import com.rhreader.app.data.CacheStorageHelper
+import com.rhreader.app.data.DocumentAccessHelper
 import com.rhreader.app.data.DeviceDocument
 import com.rhreader.app.data.DeviceDocumentScanner
 import com.rhreader.app.data.DeviceSortOrder
@@ -167,7 +169,9 @@ internal class QuickOpenView(
   private var sortOrder = SortOrder.RECENT
   private var searchExpanded = false
   private var searchQuery = ""
+  private var leftInsetPx = 0
   private var topInsetPx = 0
+  private var rightInsetPx = 0
   private var bottomInsetPx = 0
   private var imeBottomPx = 0
   private var updatingSearchInternally = false
@@ -239,12 +243,7 @@ internal class QuickOpenView(
       setImageResource(R.drawable.rh_logo)
       scaleType = ImageView.ScaleType.CENTER_CROP
       contentDescription = "RH-Reader"
-      outlineProvider = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: android.graphics.Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, context.dpF(10f))
-        }
-      }
-      clipToOutline = true
+      clipRoundRect(context.dpF(10f))
     }
     topBar.addView(logoImg, LinearLayout.LayoutParams(context.dp(34f), context.dp(34f)))
 
@@ -269,7 +268,7 @@ internal class QuickOpenView(
       attachPressScale(0.92f)
       addView(refreshFilesIcon, LayoutParams(context.dp(19f), context.dp(19f), Gravity.CENTER))
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         refreshFilesIcon.animate().cancel()
         refreshFilesIcon.rotation = 0f
         refreshFilesIcon.animate().rotation(360f).setDuration(420L).setInterpolator(SnappyOutInterpolator).start()
@@ -290,7 +289,7 @@ internal class QuickOpenView(
       attachPressScale(0.92f)
       addView(searchToggleIcon, LayoutParams(context.dp(19.5f), context.dp(19.5f), Gravity.CENTER))
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         if (activeTab == HomeTab.SETTINGS) {
           selectTab(HomeTab.RECENTS)
         }
@@ -352,7 +351,7 @@ internal class QuickOpenView(
       contentDescription = "Clear search"
       addView(searchClearBtn, LayoutParams(context.dp(16f), context.dp(16f), Gravity.CENTER))
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         if (searchQuery.isNotEmpty()) {
           clearSearchQuietly()
           rebuildView()
@@ -410,7 +409,7 @@ internal class QuickOpenView(
         },
       )
       setOnClickListener { anchor ->
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         showFilterMenu(anchor)
       }
     }
@@ -456,7 +455,7 @@ internal class QuickOpenView(
         },
       )
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         hideKeyboard()
         onPickDocument()
       }
@@ -563,7 +562,7 @@ internal class QuickOpenView(
         },
       )
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         selectTab(tab)
       }
     }
@@ -575,7 +574,7 @@ internal class QuickOpenView(
     val overlay = SettingsSheetOverlay(context) {
       onNavStateChanged()
     }
-    overlay.setBottomInset(maxOf(bottomInsetPx, imeBottomPx))
+    overlay.setInsets(maxOf(bottomInsetPx, imeBottomPx), leftInsetPx, rightInsetPx, topInsetPx)
     addView(overlay, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     settingsSheetOverlay = overlay
     return overlay
@@ -649,11 +648,9 @@ internal class QuickOpenView(
   private fun selectTab(tab: HomeTab) {
     if (activeTab == tab) return
     activeTab = tab
-    if (tab == HomeTab.SETTINGS) {
+    if (tab == HomeTab.SETTINGS || searchExpanded) {
       hideKeyboard()
       if (searchExpanded) collapseSearchQuietly()
-    } else if (searchExpanded) {
-      collapseSearchQuietly()
     }
     visibleDeviceLimit = 80
     updateTopHeaderForTab()
@@ -667,6 +664,13 @@ internal class QuickOpenView(
       onRefreshDeviceDocuments(false)
     }
     scrollView.scrollTo(0, 0)
+  }
+
+  fun dismissTransientUi() {
+    hideKeyboard()
+    settingsSheetOverlay?.let { sheet ->
+      if (sheet.isShowing()) sheet.dismissOverlay()
+    }
   }
 
   fun hasBackStackState(): Boolean =
@@ -887,6 +891,30 @@ internal class QuickOpenView(
     showGlassToast(message, durationMs = 2200L)
   }
 
+  fun showUnsupportedFileSheet(
+    displayName: String,
+    extension: String,
+    mimeType: String? = null,
+    sizeBytes: Long = -1L,
+    onOpenWithOtherApp: (() -> Unit)? = null,
+  ) {
+    hideKeyboard()
+    val sheet = ensureSettingsSheet()
+    sheet.showUnsupportedFileSheet(
+      dark = darkTheme,
+      displayName = displayName,
+      extension = extension,
+      mimeType = mimeType,
+      sizeBytes = sizeBytes,
+      onOpenWithOtherApp = onOpenWithOtherApp,
+      onChooseAnother = {
+        hideKeyboard()
+        onPickDocument()
+      },
+    )
+    onNavStateChanged()
+  }
+
   private fun showGlassToast(message: String, undoItems: List<SavedDocumentState> = emptyList(), durationMs: Long = 1800L) {
     pendingUndoItems = undoItems
     toastMessage.text = message
@@ -938,7 +966,7 @@ internal class QuickOpenView(
     val showFab = !keyboardOpen && !searchExpanded && activeTab != HomeTab.SETTINGS && (recents.isNotEmpty() || activeTab != HomeTab.RECENTS)
     openFab.visibility = if (showFab) VISIBLE else GONE
     (toastPill.layoutParams as? LayoutParams)?.let { lp ->
-      val targetEnd = if (showFab) context.dp(116f) else context.dp(18f)
+      val targetEnd = rightInsetPx + if (showFab) context.dp(116f) else context.dp(18f)
       if (lp.marginEnd != targetEnd) {
         lp.marginEnd = targetEnd
         toastPill.layoutParams = lp
@@ -957,9 +985,13 @@ internal class QuickOpenView(
     }
   }
 
-  fun setSystemInsets(topPx: Int, bottomPx: Int, imePx: Int) {
-    if (topInsetPx == topPx && bottomInsetPx == bottomPx && imeBottomPx == imePx) return
+  fun setSystemInsets(topPx: Int, bottomPx: Int, imePx: Int, leftPx: Int = 0, rightPx: Int = 0) {
+    if (topInsetPx == topPx && bottomInsetPx == bottomPx && imeBottomPx == imePx &&
+      leftInsetPx == leftPx && rightInsetPx == rightPx
+    ) return
+    leftInsetPx = leftPx
     topInsetPx = topPx
+    rightInsetPx = rightPx
     bottomInsetPx = bottomPx
     imeBottomPx = imePx
     updateChromeSpacing()
@@ -972,27 +1004,29 @@ internal class QuickOpenView(
     val bottomSafe = maxOf(bottomInsetPx, imeBottomPx)
     val dockBarHeight = context.dp(60f)
     val dockClearance = if (imeBottomPx > context.dp(60f)) context.dp(24f) else dockBarHeight + context.dp(74f)
-    scrollView.setPadding(hPad, topPad, hPad, bottomSafe + dockClearance)
+    scrollView.setPadding(leftInsetPx + hPad, topPad, rightInsetPx + hPad, bottomSafe + dockClearance)
 
     bottomDock.setPadding(
-      context.dp(8f),
+      leftInsetPx + context.dp(8f),
       context.dp(6f),
-      context.dp(8f),
+      rightInsetPx + context.dp(8f),
       bottomInsetPx + context.dp(8f),
     )
 
     val fabBottom = bottomInsetPx + dockBarHeight + context.dp(16f)
     (openFab.layoutParams as? LayoutParams)?.let { lp ->
       lp.bottomMargin = fabBottom
+      lp.marginEnd = rightInsetPx + context.dp(18f)
       openFab.layoutParams = lp
     }
     (toastPill.layoutParams as? LayoutParams)?.let { lp ->
       val kbOpen = imeBottomPx > context.dp(60f)
       lp.bottomMargin = if (kbOpen) bottomSafe + context.dp(14f) else fabBottom
-      lp.marginEnd = if (openFab.visibility == VISIBLE && !kbOpen) context.dp(116f) else context.dp(18f)
+      lp.marginStart = leftInsetPx + context.dp(18f)
+      lp.marginEnd = rightInsetPx + if (openFab.visibility == VISIBLE && !kbOpen) context.dp(116f) else context.dp(18f)
       toastPill.layoutParams = lp
     }
-    settingsSheetOverlay?.setBottomInset(bottomSafe)
+    settingsSheetOverlay?.setInsets(bottomSafe, leftInsetPx, rightInsetPx, topInsetPx)
   }
 
   fun applyTheme(dark: Boolean) {
@@ -1102,6 +1136,10 @@ internal class QuickOpenView(
     cacheSizeGen++
     mainHandler.removeCallbacks(hideToastRunnable)
     mainHandler.removeCallbacks(searchRebuildRunnable)
+    refreshFilesIcon.animate().cancel()
+    bodyContainer.animate().cancel()
+    searchBar.animate().cancel()
+    toastPill.animate().cancel()
   }
 
   private fun clearSearchQuietly() {
@@ -1190,7 +1228,7 @@ internal class QuickOpenView(
         attachPressScale(0.96f)
         setOnClickListener {
           if (statusFilter != filter) {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             statusFilter = filter
             rebuildView()
           }
@@ -1384,17 +1422,13 @@ internal class QuickOpenView(
     return LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
       background = withRipple(roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1), p.ripple)
-      outlineProvider = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: android.graphics.Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
-        }
-      }
-      clipToOutline = true
+      clipRoundRect(cardRadius)
       isClickable = true
       isLongClickable = true
+      isHapticFeedbackEnabled = AppHaptics.enabled
       setOnClickListener { hideKeyboard(); onOpenRecent(item) }
       setOnLongClickListener {
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
         toggleStarFor(item)
         true
       }
@@ -1433,7 +1467,7 @@ internal class QuickOpenView(
           isClickable = true
           contentDescription = "Document options"
           setOnClickListener { anchor ->
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             showDocumentOptionsMenu(anchor, item)
           }
           val mIcon = VectorIconView(context, IconKind.MORE_VERT, p.textMuted)
@@ -1527,12 +1561,7 @@ internal class QuickOpenView(
     val card = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
       background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
-      outlineProvider = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: android.graphics.Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
-        }
-      }
-      clipToOutline = true
+      clipRoundRect(cardRadius)
     }
 
     val dividerH = context.dp(0.8f).coerceAtLeast(1)
@@ -1550,6 +1579,17 @@ internal class QuickOpenView(
       card.addView(buildDocumentStackRow(item, nowMs, p))
     }
     return card
+  }
+
+  private fun buildMiniProgressBar(p: PaperHomePalette, fraction: Float): LinearLayout {
+    val barH = context.dp(2f).coerceAtLeast(2)
+    return LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      background = roundRect(p.progressTrack, barH.toFloat())
+      val fill = View(context).apply { background = roundRect(p.garnetAccent, barH.toFloat()) }
+      addView(fill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, fraction))
+      addView(View(context), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (1f - fraction).coerceAtLeast(0.001f)))
+    }
   }
 
   private fun buildDocumentStackRow(
@@ -1578,9 +1618,10 @@ internal class QuickOpenView(
       setPadding(context.dp(14f), context.dp(12f), context.dp(8f), context.dp(12f))
       isClickable = true
       isLongClickable = true
+      isHapticFeedbackEnabled = AppHaptics.enabled
       setOnClickListener { hideKeyboard(); onOpenRecent(item) }
       setOnLongClickListener {
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
         toggleStarFor(item)
         true
       }
@@ -1634,20 +1675,9 @@ internal class QuickOpenView(
       )
       if (hasPaginatedTotal && item.totalPages > 1 && item.pageIndex > 0) {
         val frac = ((item.pageIndex + 1).toFloat() / item.totalPages.toFloat()).coerceIn(0.04f, 1f)
-        val barH = context.dp(2f).coerceAtLeast(2)
-        val miniTrack = LinearLayout(context).apply {
-          orientation = LinearLayout.HORIZONTAL
-          background = roundRect(p.progressTrack, barH.toFloat())
-        }
-        val miniFill = View(context).apply {
-          background = roundRect(p.garnetAccent, barH.toFloat())
-        }
-        val miniRem = View(context)
-        miniTrack.addView(miniFill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, frac))
-        miniTrack.addView(miniRem, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (1f - frac).coerceAtLeast(0.001f)))
         textCol.addView(
-          miniTrack,
-          LinearLayout.LayoutParams(context.dp(86f), barH).apply {
+          buildMiniProgressBar(p, frac),
+          LinearLayout.LayoutParams(context.dp(86f), context.dp(2f).coerceAtLeast(2)).apply {
             topMargin = context.dp(5f)
           },
         )
@@ -1664,7 +1694,7 @@ internal class QuickOpenView(
         isClickable = true
         contentDescription = "Document options"
         setOnClickListener { anchor ->
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           showDocumentOptionsMenu(anchor, item)
         }
         val icon = VectorIconView(context, IconKind.MORE_VERT, p.textMuted)
@@ -1732,7 +1762,7 @@ internal class QuickOpenView(
           isClickable = true
           attachPressScale(0.96f)
           setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             onRequestStorageAccess()
           }
         }
@@ -1747,7 +1777,7 @@ internal class QuickOpenView(
           isClickable = true
           attachPressScale(0.96f)
           setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             onAddLinkedFolder()
           }
         }
@@ -1784,7 +1814,7 @@ internal class QuickOpenView(
         isClickable = true
         attachPressScale(0.97f)
         setOnClickListener {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           deviceCategoryFilter = null
           visibleDeviceLimit = 80
           onNavStateChanged()
@@ -1858,12 +1888,7 @@ internal class QuickOpenView(
       val card = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
-        outlineProvider = object : ViewOutlineProvider() {
-          override fun getOutline(view: View, outline: android.graphics.Outline) {
-            outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
-          }
-        }
-        clipToOutline = true
+        clipRoundRect(cardRadius)
       }
 
       for ((idx, category) in categories.withIndex()) {
@@ -1885,7 +1910,7 @@ internal class QuickOpenView(
           setPadding(context.dp(14f), context.dp(11.5f), context.dp(16f), context.dp(11.5f))
           isClickable = true
           setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             if (deviceDocs.isNotEmpty()) {
               deviceCategoryFilter = category
               deviceFolderFilter = null
@@ -1986,7 +2011,7 @@ internal class QuickOpenView(
           isClickable = true
           attachPressScale(0.96f)
           setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             onTap()
           }
         }
@@ -2088,7 +2113,7 @@ internal class QuickOpenView(
         },
       )
       setOnClickListener { anchor ->
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         showDeviceSortMenu(anchor)
       }
     }
@@ -2113,12 +2138,7 @@ internal class QuickOpenView(
     val filesCard = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
       background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
-      outlineProvider = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: android.graphics.Outline) {
-          outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
-        }
-      }
-      clipToOutline = true
+      clipRoundRect(cardRadius)
     }
 
     for ((idx, doc) in shown.withIndex()) {
@@ -2149,7 +2169,7 @@ internal class QuickOpenView(
         isClickable = true
         attachPressScale(0.97f)
         setOnClickListener {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           visibleDeviceLimit += 80
           rebuildView()
         }
@@ -2194,11 +2214,12 @@ internal class QuickOpenView(
       setPadding(context.dp(14f), context.dp(12f), context.dp(8f), context.dp(12f))
       isClickable = true
       isLongClickable = true
+      isHapticFeedbackEnabled = AppHaptics.enabled
       setOnClickListener {
         openDeviceOrMatchingRecent(doc)
       }
       setOnLongClickListener {
-        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
         toggleStarForDeviceDoc(doc)
         true
       }
@@ -2249,17 +2270,9 @@ internal class QuickOpenView(
 
       if (saved != null && isPaginatedExtension(saved.extension) && saved.totalPages > 1 && saved.pageIndex > 0) {
         val frac = ((saved.pageIndex + 1).toFloat() / saved.totalPages.toFloat()).coerceIn(0.04f, 1f)
-        val barH = context.dp(2f).coerceAtLeast(2)
-        val miniTrack = LinearLayout(context).apply {
-          orientation = LinearLayout.HORIZONTAL
-          background = roundRect(p.progressTrack, barH.toFloat())
-        }
-        val miniFill = View(context).apply { background = roundRect(p.garnetAccent, barH.toFloat()) }
-        miniTrack.addView(miniFill, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, frac))
-        miniTrack.addView(View(context), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, (1f - frac).coerceAtLeast(0.001f)))
         textCol.addView(
-          miniTrack,
-          LinearLayout.LayoutParams(context.dp(86f), barH).apply {
+          buildMiniProgressBar(p, frac),
+          LinearLayout.LayoutParams(context.dp(86f), context.dp(2f).coerceAtLeast(2)).apply {
             topMargin = context.dp(5f)
           },
         )
@@ -2277,7 +2290,7 @@ internal class QuickOpenView(
         isClickable = true
         contentDescription = "File options"
         setOnClickListener { anchor ->
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           showDeviceDocumentOptionsMenu(anchor, doc)
         }
         val icon = VectorIconView(context, IconKind.MORE_VERT, p.textMuted)
@@ -2304,12 +2317,7 @@ internal class QuickOpenView(
       LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         background = roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1)
-        outlineProvider = object : ViewOutlineProvider() {
-          override fun getOutline(view: View, outline: android.graphics.Outline) {
-            outline.setRoundRect(0, 0, view.width, view.height, cardRadius)
-          }
-        }
-        clipToOutline = true
+        clipRoundRect(cardRadius)
       }
 
     fun addCardDivider(card: LinearLayout) {
@@ -2356,7 +2364,7 @@ internal class QuickOpenView(
           attachPressScale(0.95f)
           setOnClickListener {
             if (value != selectedValue) {
-              performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
               onSelect(value)
             }
           }
@@ -2423,9 +2431,9 @@ internal class QuickOpenView(
       }
       if (enabled) {
         row.setOnClickListener {
-          row.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
           val next = sw.toggleAnimated()
           onChanged(next)
+          row.triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         }
       }
       return row
@@ -2599,6 +2607,19 @@ internal class QuickOpenView(
     )
     addCardDivider(readingCard)
 
+    // 2.4 Haptic Feedback
+    readingCard.addView(
+      buildSwitchRow(
+        title = "Haptic Feedback",
+        subtitle = "Subtle vibration on taps, swipes, and controls",
+        checked = prefs.hapticFeedback,
+        onChanged = { next ->
+          onUpdatePrefs(false) { it.copy(hapticFeedback = next) }
+        },
+      ),
+    )
+    addCardDivider(readingCard)
+
     // 2.4 Office & Text Size (90% · 100% · 115% · 130%)
     val officeSizeRow = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
@@ -2725,7 +2746,7 @@ internal class QuickOpenView(
         isClickable = true
         attachPressScale(0.94f)
         setOnClickListener {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           if (linkedList.isEmpty()) {
             onAddLinkedFolder()
           } else {
@@ -2793,7 +2814,7 @@ internal class QuickOpenView(
         isClickable = true
         attachPressScale(0.94f)
         setOnClickListener {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           onClearCoverAndTempCache { freed ->
             cachedFootprintBytes = 0L
             cacheSizeLabelView?.text = CacheStorageHelper.formatByteSize(0L)
@@ -2818,7 +2839,7 @@ internal class QuickOpenView(
       isClickable = hasHistory
       if (hasHistory) {
         setOnClickListener {
-          performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
           onQueryDbStats { stats ->
             if (!isAttachedToWindow || activeTab != HomeTab.SETTINGS) return@onQueryDbStats
             if (stats.recentCount == 0) {
@@ -2876,13 +2897,159 @@ internal class QuickOpenView(
 
     // ==================== CARD 4: ABOUT ====================
     addSectionLabel("ABOUT", p, topMarginDp = 18f)
-    val aboutCard = newSectionCard().apply {
-      background = withRipple(roundRect(p.cardSurface, cardRadius, p.cardBorder, stroke1), p.ripple)
-      setPadding(context.dp(16f), context.dp(14f), context.dp(16f), context.dp(14f))
+    val aboutCard = newSectionCard()
+
+    val nativeReady = NativeDarkMode.isAvailable
+    val primaryAbi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+
+    // 4.1 Identity Header (app mark + title + version + kernel badge; long-press copies build version)
+    val identityRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      background = withRipple(roundRect(Color.TRANSPARENT, 0f), p.ripple)
+      setPadding(context.dp(16f), context.dp(15f), context.dp(16f), context.dp(15f))
       isClickable = true
-      attachPressScale(0.985f)
+      isLongClickable = true
+      isHapticFeedbackEnabled = AppHaptics.enabled
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        context.copyToClipboard("RH-Reader Version", "${AppBuildInfo.APP_NAME} ${AppBuildInfo.versionBuildDisplay}")
+        showGlassToast("Copied ${AppBuildInfo.versionBuildDisplay}", durationMs = 1500L)
+      }
+      setOnLongClickListener {
+        triggerHaptic(HapticFeedbackConstants.LONG_PRESS)
+        context.copyToClipboard("RH-Reader Version", "${AppBuildInfo.APP_NAME} ${AppBuildInfo.versionBuildDisplay}")
+        showGlassToast("Copied ${AppBuildInfo.versionBuildDisplay}", durationMs = 1500L)
+        true
+      }
+
+      val logoMark = ImageView(context).apply {
+        setImageResource(R.drawable.rh_logo)
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        contentDescription = AppBuildInfo.APP_NAME
+        clipRoundRect(context.dpF(11f))
+      }
+      addView(logoMark, LinearLayout.LayoutParams(context.dp(44f), context.dp(44f)))
+
+      val infoCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+      val topLine = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+      }
+      topLine.addView(
+        TextView(context).apply {
+          text = AppBuildInfo.APP_NAME
+          setTextColor(p.textPrimary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.2f)
+          typeface = TypefaceMediumBold
+          letterSpacing = -0.015f
+        },
+      )
+      topLine.addView(
+        TextView(context).apply {
+          text = AppBuildInfo.versionDisplay
+          setTextColor(p.textMuted)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+          typeface = TypefaceMedium
+          fontFeatureSettings = "tnum"
+        },
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          marginStart = context.dp(7f)
+        },
+      )
+      topLine.addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
+
+      val badgeBg = if (darkTheme) 0x24E8DAC6 else 0x146D1226
+      val badgeBorder = if (darkTheme) 0x2EE8DAC6 else 0x226D1226
+      val badgeFg = if (darkTheme) 0xFFE8DAC6.toInt() else p.garnetAccent
+      topLine.addView(
+        TextView(context).apply {
+          text = if (nativeReady) "C11 NEON" else "Kotlin"
+          setTextColor(badgeFg)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.2f)
+          typeface = TypefaceMediumBold
+          letterSpacing = 0.03f
+          setPadding(context.dp(7.5f), context.dp(3f), context.dp(7.5f), context.dp(3f))
+          background = roundRect(badgeBg, context.dpF(7f), badgeBorder, stroke1)
+        },
+      )
+      infoCol.addView(topLine, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+      infoCol.addView(
+        TextView(context).apply {
+          text = "Offline document reader · ${AppBuildInfo.CREATOR}"
+          setTextColor(p.textSecondary)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+          maxLines = 1
+          ellipsize = TextUtils.TruncateAt.END
+        },
+        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+          topMargin = context.dp(2.5f)
+        },
+      )
+
+      addView(
+        infoCol,
+        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+          marginStart = context.dp(13f)
+        },
+      )
+    }
+    aboutCard.addView(identityRow)
+    addCardDivider(aboutCard)
+
+    fun buildAboutActionRow(title: String, subtitle: String, onClick: () -> Unit): LinearLayout =
+      LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = withRipple(roundRect(Color.TRANSPARENT, 0f), p.ripple)
+        setPadding(context.dp(16f), context.dp(12.5f), context.dp(14f), context.dp(12.5f))
+        isClickable = true
+        setOnClickListener {
+          triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+          onClick()
+        }
+
+        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(
+          TextView(context).apply {
+            text = title
+            setTextColor(p.textPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = TypefaceMedium
+          },
+        )
+        col.addView(
+          TextView(context).apply {
+            text = subtitle
+            setTextColor(p.textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+            fontFeatureSettings = "tnum"
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+          },
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(2f)
+          },
+        )
+        addView(
+          col,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = context.dp(8f)
+          },
+        )
+        addView(
+          VectorIconView(context, IconKind.CHEVRON_RIGHT, p.textMuted),
+          LinearLayout.LayoutParams(context.dp(16f), context.dp(16f)),
+        )
+      }
+
+    // 4.2 Engine & Diagnostics row
+    aboutCard.addView(
+      buildAboutActionRow(
+        title = "Engine & Diagnostics",
+        subtitle = AppBuildInfo.formatEngineSummary(primaryAbi, nativeReady),
+      ) {
         onQueryDbStats { stats ->
           if (!isAttachedToWindow || activeTab != HomeTab.SETTINGS) return@onQueryDbStats
           val sheet = ensureSettingsSheet()
@@ -2891,73 +3058,39 @@ internal class QuickOpenView(
             stats = stats,
             activePdfCacheBytes = onGetActivePdfCacheBytes(),
             coverAndTempBytes = cachedFootprintBytes ?: 0L,
-            onCopied = { showGlassToast("Engine info copied", durationMs = 1500L) },
+            onCopied = { showGlassToast("Diagnostics copied", durationMs = 1500L) },
           )
           onNavStateChanged()
         }
-      }
+      },
+    )
+    addCardDivider(aboutCard)
 
-      val titleRow = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-      }
-      val vTitle = TextView(context).apply {
-        text = "RH-Reader v8.33"
-        setTextColor(p.textPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-        typeface = TypefaceMediumBold
-      }
-      titleRow.addView(vTitle)
+    // 4.3 Supported Formats row
+    aboutCard.addView(
+      buildAboutActionRow(
+        title = "Supported Formats",
+        subtitle = "${DocumentAccessHelper.SUPPORTED_EXTENSIONS.size} offline formats · PDF, Office, Slides & Notes",
+      ) {
+        val sheet = ensureSettingsSheet()
+        sheet.showSupportedFormatsSheet(dark = darkTheme)
+        onNavStateChanged()
+      },
+    )
+    addCardDivider(aboutCard)
 
-      val nativeReady = NativeDarkMode.isAvailable
-      val badgeBg = if (darkTheme) 0x24E8DAC6 else 0x166D1226
-      val badgeFg = if (darkTheme) 0xFFE8DAC6.toInt() else p.garnetAccent
-      val kernelBadge = TextView(context).apply {
-        text = if (nativeReady) "C11 NEON" else "Kotlin Fallback"
-        setTextColor(badgeFg)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.6f)
-        typeface = TypefaceMediumBold
-        letterSpacing = 0.02f
-        setPadding(context.dp(8f), context.dp(3f), context.dp(8f), context.dp(3f))
-        background = roundRect(badgeBg, context.dpF(8f))
-      }
-      titleRow.addView(
-        kernelBadge,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          marginStart = context.dp(8f)
-        },
-      )
+    // 4.4 Privacy & License row
+    aboutCard.addView(
+      buildAboutActionRow(
+        title = "Privacy & License",
+        subtitle = "100% offline · Zero trackers · ${AppBuildInfo.LICENSE_NAME}",
+      ) {
+        val sheet = ensureSettingsSheet()
+        sheet.showPrivacyAndLicenseSheet(dark = darkTheme)
+        onNavStateChanged()
+      },
+    )
 
-      val spacer = View(context)
-      titleRow.addView(spacer, LinearLayout.LayoutParams(0, 1, 1f))
-      val infoIcon = VectorIconView(context, IconKind.INFO, p.textMuted)
-      titleRow.addView(infoIcon, LinearLayout.LayoutParams(context.dp(17f), context.dp(17f)))
-      addView(titleRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-
-      val vSub = TextView(context).apply {
-        text = "Offline document reader by Jasim Ashabja."
-        setTextColor(p.textSecondary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f)
-      }
-      addView(
-        vSub,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          topMargin = context.dp(5f)
-        },
-      )
-
-      val creatorTv = TextView(context).apply {
-        text = "Tap for engine diagnostics"
-        setTextColor(p.textMuted)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-      }
-      addView(
-        creatorTv,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          topMargin = context.dp(4f)
-        },
-      )
-    }
     bodyContainer.addView(aboutCard)
   }
 
@@ -2975,12 +3108,7 @@ internal class QuickOpenView(
           setImageResource(R.drawable.rh_logo)
           scaleType = ImageView.ScaleType.CENTER_CROP
           contentDescription = "RH-Reader"
-          outlineProvider = object : ViewOutlineProvider() {
-            override fun getOutline(view: View, outline: android.graphics.Outline) {
-              outline.setRoundRect(0, 0, view.width, view.height, context.dpF(16f))
-            }
-          }
-          clipToOutline = true
+          clipRoundRect(context.dpF(16f))
         }
         addView(mark, LinearLayout.LayoutParams(context.dp(60f), context.dp(60f)))
       }
@@ -3028,7 +3156,7 @@ internal class QuickOpenView(
           isClickable = true
           attachPressScale(0.96f)
           setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             hideKeyboard()
             onPickDocument()
           }
@@ -3089,7 +3217,7 @@ internal class QuickOpenView(
           isClickable = true
           attachPressScale(0.95f)
           setOnClickListener {
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             if (activeTab == HomeTab.FOLDERS) {
               deviceCategoryFilter = null
               deviceFolderFilter = null

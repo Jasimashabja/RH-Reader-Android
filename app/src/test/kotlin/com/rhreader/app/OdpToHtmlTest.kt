@@ -381,4 +381,48 @@ class OdpToHtmlTest {
     assertEquals(3, tdCount)
     assertTrue(html.contains("Col3Val"))
   }
+
+  @Test
+  fun deeplyNestedOdpListsAndSpansDoNotStackOverflow() {
+    val odpFile = tempFolder.newFile("deeply_nested.odp")
+    val nestedListsOpen = "<text:list><text:list-item>".repeat(60)
+    val nestedListsClose = "</text:list-item></text:list>".repeat(60)
+    val nestedSpansOpen = "<text:span>".repeat(60)
+    val nestedSpansClose = "</text:span>".repeat(60)
+
+    ZipOutputStream(odpFile.outputStream()).use { zos ->
+      fun put(name: String, body: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(body.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put("mimetype", "application/vnd.oasis.opendocument.presentation")
+      put(
+        "content.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <office:document-content
+            xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+            xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+            xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+            xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+          <office:body>
+            <office:presentation>
+              <draw:page draw:name="p1">
+                <draw:frame svg:x="1in" svg:y="1in" svg:width="8in" svg:height="3in">
+                  <draw:text-box>
+                    <text:p>TopSafe${nestedSpansOpen}DeepSpan${nestedSpansClose}</text:p>
+                    ${nestedListsOpen}<text:p>DeepList</text:p>${nestedListsClose}
+                  </draw:text-box>
+                </draw:frame>
+              </draw:page>
+            </office:presentation>
+          </office:body>
+        </office:document-content>""".trimIndent(),
+      )
+    }
+
+    val compiled = OdpToHtml.compile(odpFile)
+    assertEquals(1, compiled.slides.size)
+    assertTrue(compiled.bodyHtml.contains("TopSafe"))
+  }
 }

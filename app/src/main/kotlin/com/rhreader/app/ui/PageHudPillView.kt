@@ -379,4 +379,9 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
         .start()
     }
   }
+
+  override fun onDetachedFromWindow() {
+    super.onDetachedFromWindow()
+    animate().cancel()
+  }
 }

@@ -20,7 +20,7 @@ jobs:
 
       - name: Verify C11 Smart Dark Mode kernel compiles cleanly
         run: >
-          gcc -std=c11 -O3
+          gcc -std=c11 -O2
           -Wall -Wextra -Werror -Wpedantic
           -Wconversion -Wsign-conversion -Wshadow
           -Wstrict-prototypes -Wmissing-prototypes -Wcast-qual -Wundef

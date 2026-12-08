@@ -11,8 +11,8 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 80
-    versionName = "12.2"
+    versionCode = 88
+    versionName = "14.3"
 
     if (enableNativeKernel) {
       ndk {
@@ -43,6 +43,7 @@ android {
     release {
       isMinifyEnabled = true
       isShrinkResources = true
+      vcsInfo.include = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("debug")
     }
@@ -74,6 +75,7 @@ android {
         "/META-INF/LICENSE*",
         "/META-INF/NOTICE*",
         "/META-INF/services/**",
+        "/META-INF/com/android/build/gradle/**",
         "/META-INF/*.version",
         "/META-INF/*.kotlin_module",
         "**/*.kotlin_builtins",

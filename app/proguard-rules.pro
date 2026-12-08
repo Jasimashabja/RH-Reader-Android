@@ -1,6 +1,8 @@
 -dontwarn java.awt.**
 -dontwarn org.kxml2.**
 -renamesourcefileattribute RH
+-allowaccessmodification
+-repackageclasses ''
 
 # Preserve JNI class & method signature for librh_darkmode.so lookup
 -keep class com.rhreader.app.pdf.NativeDarkMode {
@@ -9,7 +11,9 @@
 }
 
 # Preserve read-only local document share ContentProvider
--keep class com.rhreader.app.data.LocalDocumentProvider
+-keep class com.rhreader.app.data.LocalDocumentProvider {
+    public <init>();
+}
 
 # Strip Kotlin compiler-generated parameter/expression null-check boilerplate strings safely
 -assumenosideeffects class kotlin.jvm.internal.Intrinsics {

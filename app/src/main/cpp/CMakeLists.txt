@@ -11,8 +11,10 @@ set_target_properties(rh_darkmode PROPERTIES
     C_EXTENSIONS OFF
 )
 
+# -O2 keeps explicit ARM NEON intrinsics & packed 32-bit Paper LUT loops at full speed
+# while fitting .text inside a single 16 KB ELF page (saving ~33 KB per ABI / ~66 KB in APK).
 target_compile_options(rh_darkmode PRIVATE
-    -O3
+    -O2
     -fomit-frame-pointer
     -fno-asynchronous-unwind-tables
     -fno-unwind-tables
@@ -31,6 +33,8 @@ target_link_options(rh_darkmode PRIVATE
     -Wl,--gc-sections
     -Wl,--strip-all
     -Wl,--as-needed
+    -Wl,--hash-style=gnu
+    -Wl,--build-id=none
 )
 
 find_library(jnigraphics-lib jnigraphics REQUIRED)

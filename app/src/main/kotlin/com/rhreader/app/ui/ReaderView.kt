@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
@@ -25,7 +26,9 @@ import com.rhreader.app.converter.DocxToHtml
 import com.rhreader.app.converter.LegacyOfficeToHtml
 import com.rhreader.app.converter.PptxToHtml
 import com.rhreader.app.converter.XlsxToHtml
+import com.rhreader.app.data.DocumentAccessHelper
 import com.rhreader.app.data.DocumentUnavailableException
+import com.rhreader.app.data.UnsupportedFormatException
 import com.rhreader.app.data.LocalDocumentProvider
 import com.rhreader.app.data.PdfLayoutDefault
 import com.rhreader.app.data.ReaderDatabase
@@ -102,7 +105,9 @@ internal class ReaderView(
   private var zoom = 1f
   private var singlePageMode = false
 
+  private var leftInsetPx = 0
   private var topInsetPx = 0
+  private var rightInsetPx = 0
   private var bottomInsetPx = 0
   private var imeBottomPx = 0
 
@@ -120,6 +125,7 @@ internal class ReaderView(
   private val modeSwitcherPill: ReadingModePillView
 
   private var lastPersistedKey: PersistedReadingKey? = null
+  private var lastFlushedKey: PersistedReadingKey? = null
   private var lastHudPulseMs = 0L
   private var hudShown = false
   private var themeToggleShown = false
@@ -147,7 +153,9 @@ internal class ReaderView(
   }
 
   private val saveStateRunnable = Runnable {
+    val key = currentReadingKey()
     buildCurrentSnapshot()?.let { snap ->
+      lastFlushedKey = key
       database.enqueueUpsert(snap, maxSavedFiles)
     }
   }
@@ -157,8 +165,7 @@ internal class ReaderView(
 
     // Minimal auto-fading HUD pill (ZERO buttons)
     hudPill = PageHudPillView(context).apply {
-      applyReadingMode(readingMode)
-    }
+      }
     addView(
       hudPill,
       LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
@@ -291,7 +298,7 @@ internal class ReaderView(
         }
       },
     )
-    overlay.setImeBottomInset(maxOf(bottomInsetPx, imeBottomPx))
+    overlay.setImeBottomInset(maxOf(bottomInsetPx, imeBottomPx), leftInsetPx, rightInsetPx, topInsetPx)
     // Insert directly beneath modeSwitcherPill so the top mode switcher stays interactive above the sheet.
     val switcherIdx = indexOfChild(modeSwitcherPill).coerceAtLeast(0)
     addView(overlay, switcherIdx, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -310,16 +317,20 @@ internal class ReaderView(
     return false
   }
 
-  fun setSystemInsets(topPx: Int, bottomPx: Int, imePx: Int) {
+  fun setSystemInsets(topPx: Int, bottomPx: Int, imePx: Int, leftPx: Int = 0, rightPx: Int = 0) {
+    leftInsetPx = leftPx
     topInsetPx = topPx
+    rightInsetPx = rightPx
     bottomInsetPx = bottomPx
     imeBottomPx = imePx
 
-    pdfCanvasView?.setSystemInsets(topPx, bottomPx)
+    pdfCanvasView?.setSystemInsets(topPx, bottomPx, leftPx, rightPx)
     webView?.let { wv ->
       val lp = wv.layoutParams as? MarginLayoutParams
-      if (lp != null && (lp.topMargin != topPx || lp.bottomMargin != bottomPx)) {
+      if (lp != null && (lp.leftMargin != leftPx || lp.topMargin != topPx || lp.rightMargin != rightPx || lp.bottomMargin != bottomPx)) {
+        lp.leftMargin = leftPx
         lp.topMargin = topPx
+        lp.rightMargin = rightPx
         lp.bottomMargin = bottomPx
         wv.layoutParams = lp
       }
@@ -327,11 +338,17 @@ internal class ReaderView(
     syncHudPillLayoutParams()
     val toggleLp = modeSwitcherPill.layoutParams as? LayoutParams
     val targetToggleTop = topPx + context.dp(14f)
-    if (toggleLp != null && toggleLp.topMargin != targetToggleTop) {
+    val targetToggleEnd = rightPx + context.dp(16f)
+    if (toggleLp != null && (toggleLp.topMargin != targetToggleTop || toggleLp.marginEnd != targetToggleEnd)) {
       toggleLp.topMargin = targetToggleTop
+      toggleLp.marginEnd = targetToggleEnd
       modeSwitcherPill.layoutParams = toggleLp
     }
-    jumpOverlay?.setImeBottomInset(maxOf(bottomPx, imePx))
+    jumpOverlay?.setImeBottomInset(maxOf(bottomPx, imePx), leftPx, rightPx, topPx)
+    errorView?.let { ev ->
+      val p = context.dp(24f)
+      ev.setPadding(leftPx + p, topPx + p, rightPx + p, bottomPx + p)
+    }
   }
 
   private fun syncHudPillLayoutParams() {
@@ -356,6 +373,7 @@ internal class ReaderView(
     if (readingMode == mode) return
     readingMode = mode
     val isDark = mode == ReadingMode.DARK
+    onSystemBarDarkChanged(isDark)
     setBackgroundColor(canvasBgFor(mode))
     loadingLabel?.setTextColor(
       when (mode) {
@@ -410,10 +428,25 @@ internal class ReaderView(
   /** Commits any pending reading position/bookmarks to FIFO SQLite immediately before Home queries recents. */
   fun flushPendingSave() {
     mainHandler.removeCallbacks(saveStateRunnable)
+    val key = currentReadingKey()
+    if (key == lastFlushedKey) return
     buildCurrentSnapshot()?.let { snap ->
+      lastFlushedKey = key
+      lastPersistedKey = key
       database.enqueueUpsert(snap, maxSavedFiles)
     }
   }
+
+  private fun currentReadingKey(): PersistedReadingKey =
+    PersistedReadingKey(
+      pageIndex = currentPage,
+      totalPages = totalPages,
+      scrollY = scrollY,
+      zoom = zoom,
+      readingMode = readingMode,
+      singlePageMode = singlePageMode,
+      bookmarks = bookmarks,
+    )
 
   fun onHostStop() {
     flushPendingSave()
@@ -642,7 +675,7 @@ internal class ReaderView(
       },
       onSingleTap = { toggleHudOnTap() },
     )
-    canvasView.setSystemInsets(topInsetPx, bottomInsetPx)
+    canvasView.setSystemInsets(topInsetPx, bottomInsetPx, leftInsetPx, rightInsetPx)
     canvasView.setBookmarkedPages(bookmarks.toSet())
     pdfCanvasView = canvasView
     addView(canvasView, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -697,7 +730,7 @@ internal class ReaderView(
         onSingleTapCallback = { toggleHudOnTap() },
         onDoubleTapCallback = if (compiled.isSlideDeck && slideCount > 0) {
           { tapDocFrac ->
-            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
             toggleHtmlSlideSinglePageMode(tappedDocFraction = tapDocFrac)
           }
         } else {
@@ -719,7 +752,9 @@ internal class ReaderView(
       wv.setDocumentTextZoom(prefs.officeTextScale)
     }
     val lp = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT).apply {
+      leftMargin = leftInsetPx
       topMargin = topInsetPx
+      rightMargin = rightInsetPx
       bottomMargin = bottomInsetPx
     }
     if (!compiled.isSlideDeck) {
@@ -847,7 +882,7 @@ internal class ReaderView(
     currentPage = nextIdx
     scrollY = 0
     htmlProgress = nextIdx.toFloat() / (compiled.slides.size - 1).toFloat()
-    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
     val slideHtml = compiled.renderSingleSlideForWebView(nextIdx, readingMode)
     webView?.loadDocumentHtml(
       html = slideHtml,
@@ -1101,81 +1136,163 @@ internal class ReaderView(
     jumpOverlay?.visibility = GONE
     errorView?.let { removeView(it) }
 
-    val primaryText = if (darkMode) 0xFFF3F4F6.toInt() else 0xFF111827.toInt()
-    val secondaryText = if (darkMode) 0xFF9CA3AF.toInt() else 0xFF4B5563.toInt()
-    val removeBg = if (darkMode) 0x18FFFFFF else 0x120F172A
-    val removeBorder = if (darkMode) 0x28FFFFFF else 0x220F172A
-    val removeText = if (darkMode) 0xFFE8DAC6.toInt() else 0xFF6B5C4C.toInt()
+    val isPaper = readingMode == ReadingMode.PAPER
+    val cardBg = when {
+      darkMode -> 0xFF1B1917.toInt()
+      isPaper -> 0xFFFCF8F0.toInt()
+      else -> 0xFFFFFFFF.toInt()
+    }
+    val cardBorder = if (darkMode) 0xFF2B2825.toInt() else 0xFFE6E1D9.toInt()
+    val badgeBg = if (darkMode) 0xFF25221F.toInt() else 0xFFF0ECE5.toInt()
+    val primaryText = if (darkMode) 0xFFF4EFE8.toInt() else 0xFF1A1816.toInt()
+    val secondaryText = if (darkMode) 0xFFB0A79D.toInt() else 0xFF5C5650.toInt()
+    val garnet = if (darkMode) 0xFF9C203B.toInt() else 0xFF6D1226.toInt()
+    val secondaryBtnBg = if (darkMode) 0xFF24211E.toInt() else 0xFFF3EFEA.toInt()
+    val ripple = if (darkMode) 0x22F2E7D8 else 0x146D1226
     val stroke1 = context.dp(1f).coerceAtLeast(1)
+    val extBadgeText = extension.trim().removePrefix(".").uppercase(Locale.ROOT).take(4)
 
     val container = LinearLayout(context).apply {
       tag = message
       orientation = LinearLayout.VERTICAL
       gravity = Gravity.CENTER
-      val p = context.dp(32f)
-      setPadding(p, p, p, p)
+      val p = context.dp(24f)
+      setPadding(leftInsetPx + p, topInsetPx + p, rightInsetPx + p, bottomInsetPx + p)
 
-      val title = TextView(context).apply {
-        text = "Cannot Open File"
-        setTextColor(primaryText)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        typeface = TypefaceMediumBold
-      }
-      addView(title)
+      val card = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundRect(cardBg, context.dpF(16f), cardBorder, stroke1)
+        setPadding(context.dp(20f), context.dp(20f), context.dp(20f), context.dp(18f))
 
-      val body = TextView(context).apply {
-        text = message
-        setTextColor(secondaryText)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        gravity = Gravity.CENTER
-      }
-      addView(
-        body,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          topMargin = context.dp(8f)
-        },
-      )
+        val hdrRow = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+        }
+        val badge = FrameLayout(context).apply {
+          background = roundRect(badgeBg, context.dpF(10f), cardBorder, stroke1)
+          if (extBadgeText.isNotEmpty()) {
+            addView(
+              TextView(context).apply {
+                text = extBadgeText
+                setTextColor(secondaryText)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+                typeface = TypefaceMediumBold
+                letterSpacing = 0.04f
+                maxLines = 1
+              },
+              LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+            )
+          } else {
+            addView(
+              VectorIconView(context, IconKind.FILE_OFF, secondaryText),
+              LayoutParams(context.dp(20f), context.dp(20f), Gravity.CENTER),
+            )
+          }
+        }
+        hdrRow.addView(badge, LinearLayout.LayoutParams(context.dp(44f), context.dp(44f)))
 
-      val btnRow = LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER
-      }
+        val hdrText = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        hdrText.addView(
+          TextView(context).apply {
+            text = when {
+              message.contains("password", ignoreCase = true) -> "Password-protected PDF"
+              message.contains("not support", ignoreCase = true) -> "File format not supported"
+              else -> "Can’t open file"
+            }
+            setTextColor(primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            typeface = TypefaceMediumBold
+            letterSpacing = -0.015f
+          },
+        )
+        hdrText.addView(
+          TextView(context).apply {
+            text = displayName
+            setTextColor(secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+          },
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(2f)
+          },
+        )
+        hdrRow.addView(
+          hdrText,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = context.dp(12f)
+          },
+        )
+        addView(hdrRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
-      val backBtn = TextView(context).apply {
-        text = "Back"
-        setTextColor(if (darkMode) 0xFF231C16.toInt() else 0xFF26201B.toInt())
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = TypefaceMediumBold
-        setPadding(context.dp(20f), context.dp(10f), context.dp(20f), context.dp(10f))
-        background = withRipple(roundRect(if (darkMode) 0xFFE6D6C0.toInt() else 0xFFE7DCCA.toInt(), context.dpF(12f), 0x265C4D3C, stroke1), 0x245C4D3C)
-        setOnClickListener { onBack() }
-      }
-      btnRow.addView(backBtn)
+        val body = TextView(context).apply {
+          text = message
+          setTextColor(secondaryText)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+          setLineSpacing(context.dpF(3f), 1f)
+        }
+        addView(
+          body,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(12f)
+          },
+        )
 
-      val removeBtn = TextView(context).apply {
-        text = "Remove"
-        setTextColor(removeText)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = TypefaceMedium
-        setPadding(context.dp(16f), context.dp(10f), context.dp(16f), context.dp(10f))
-        background = withRipple(roundRect(removeBg, context.dpF(12f), removeBorder, stroke1), 0x22FFFFFF)
-        setOnClickListener { onRemoveFromRecents() }
-      }
-      if (persistInHistory) {
-        btnRow.addView(
-          removeBtn,
-          LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            marginStart = context.dp(10f)
+        val btnRow = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val backBtn = TextView(context).apply {
+          text = "Back"
+          setTextColor(Color.WHITE)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+          typeface = TypefaceMediumBold
+          gravity = Gravity.CENTER
+          setPadding(context.dp(18f), context.dp(10.5f), context.dp(18f), context.dp(10.5f))
+          background = withRipple(roundRect(garnet, context.dpF(10f)), 0x2CFFFFFF)
+          isClickable = true
+          attachPressScale(0.96f)
+          setOnClickListener {
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            onBack()
+          }
+        }
+        if (persistInHistory) {
+          val removeBtn = TextView(context).apply {
+            text = "Remove"
+            setTextColor(primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = TypefaceMedium
+            gravity = Gravity.CENTER
+            setPadding(context.dp(16f), context.dp(10.5f), context.dp(16f), context.dp(10.5f))
+            background = withRipple(roundRect(secondaryBtnBg, context.dpF(10f), cardBorder, stroke1), ripple)
+            isClickable = true
+            attachPressScale(0.96f)
+            setOnClickListener {
+              triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+              onRemoveFromRecents()
+            }
+          }
+          btnRow.addView(removeBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+          btnRow.addView(
+            backBtn,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+              marginStart = context.dp(10f)
+            },
+          )
+        } else {
+          btnRow.addView(backBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+
+        addView(
+          btnRow,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(18f)
           },
         )
       }
-
-      addView(
-        btnRow,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          topMargin = context.dp(20f)
-        },
-      )
+      addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
     }
 
     errorView = container
@@ -1202,7 +1319,10 @@ internal class ReaderView(
       extension: String,
       cancelled: AtomicBoolean,
     ): CompiledHtml {
-      val safeExt = extension.lowercase(Locale.ROOT).replace(SAFE_EXT_REGEX, "").ifEmpty { "txt" }
+      val safeExt = extension.lowercase(Locale.ROOT).replace(SAFE_EXT_REGEX, "")
+      if (!DocumentAccessHelper.isSupportedExtension(safeExt)) {
+        throw UnsupportedFormatException(displayName, safeExt)
+      }
       val title = QuickOpenView.stripKnownExtension(displayName, safeExt)
 
       val isOoxmlZip = safeExt == "docx" || safeExt == "pptx" || safeExt == "ppsx" || safeExt == "potx" || safeExt == "pptm" || safeExt == "odp" || safeExt == "otp" || safeExt == "xlsx" || safeExt == "xlsm"
@@ -1236,13 +1356,15 @@ internal class ReaderView(
           else -> XlsxToHtml.compile(file)
         }
 
-      // Direct zero-copy path for local file:// DOCX/PPTX/XLSX.
-      val localZipPath = if (uri.scheme.equals("file", ignoreCase = true)) uri.path else null
-      if (localZipPath != null) {
+      // Direct zero-copy path for local file:// DOCX/PPTX/ODP/XLSX.
+      if (uri.scheme.equals("file", ignoreCase = true)) {
+        val localZipPath = uri.path
+          ?: throw DocumentUnavailableException("File is no longer available.")
         val src = File(localZipPath)
-        if (src.exists() && src.canRead()) {
+        if (src.isFile && src.canRead()) {
           return compileOoxml(src).copy(title = title)
         }
+        throw DocumentUnavailableException("File is no longer available.")
       }
 
       // Seekable temp file for content:// DOCX/PPTX/XLSX (bounded to 128 MB), deleted immediately after compile.

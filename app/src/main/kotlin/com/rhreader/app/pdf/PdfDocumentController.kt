@@ -612,9 +612,14 @@ class PdfDocumentController private constructor(
         height = (height * scale).toInt().coerceAtLeast(64)
       }
       val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-      bmp.eraseColor(Color.WHITE)
-      page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-      return bmp
+      return try {
+        bmp.eraseColor(Color.WHITE)
+        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        bmp
+      } catch (t: Throwable) {
+        bmp.recycle()
+        throw t
+      }
     }
 
     /** Stage 1: Opens ParcelFileDescriptor + PdfRenderer off-thread with instant cancellation checks. */
@@ -749,18 +754,23 @@ class PdfDocumentController private constructor(
             firstBitmap = runCatching {
               val preMaxPixels = (computeCacheBytes().toLong() / 16L).coerceIn(1_500_000L, 4_800_000L)
               val bmp = rasterizeRawBitmap(page, defaultSize.aspectRatio, bucketW, preMaxPixels)
-              if (paperAutoTrim && readingMode == ReadingMode.PAPER) {
-                firstCrop = PdfDarkModeProcessor.detectContentCrop(bmp)
-                  ?.let { PdfContentCrop(it[0], it[1], it[2], it[3]) }
-                  ?: PdfContentCrop()
+              try {
+                if (paperAutoTrim && readingMode == ReadingMode.PAPER) {
+                  firstCrop = PdfDarkModeProcessor.detectContentCrop(bmp)
+                    ?.let { PdfContentCrop(it[0], it[1], it[2], it[3]) }
+                    ?: PdfContentCrop()
+                }
+                when (readingMode) {
+                  ReadingMode.DARK -> PdfDarkModeProcessor.applyInPlace(bmp)
+                  ReadingMode.PAPER -> PdfDarkModeProcessor.applyPaperModeInPlace(bmp)
+                  ReadingMode.WHITE -> Unit
+                }
+                bmp.setHasAlpha(false)
+                bmp
+              } catch (t: Throwable) {
+                bmp.recycle()
+                throw t
               }
-              when (readingMode) {
-                ReadingMode.DARK -> PdfDarkModeProcessor.applyInPlace(bmp)
-                ReadingMode.PAPER -> PdfDarkModeProcessor.applyPaperModeInPlace(bmp)
-                ReadingMode.WHITE -> Unit
-              }
-              bmp.setHasAlpha(false)
-              bmp
             }.getOrNull()
           }
         }

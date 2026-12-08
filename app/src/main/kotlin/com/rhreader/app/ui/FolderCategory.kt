@@ -123,11 +123,20 @@ internal class FolderCategoryIconView(
   category: FolderCategory,
   theme: FolderSurfaceTheme,
   heroStyle: Boolean = false,
+  compact: Boolean = false,
 ) : FrameLayout(context) {
   init {
     val tokens = category.tokensFor(theme)
-    val padPx = context.dp(if (heroStyle) 12f else 9.5f)
-    val radiusPx = context.dpF(if (heroStyle) 12f else 10f)
+    val padPx = context.dp(when {
+      heroStyle -> 12f
+      compact -> 7f
+      else -> 9.5f
+    })
+    val radiusPx = context.dpF(when {
+      heroStyle -> 12f
+      compact -> 8.5f
+      else -> 10f
+    })
     val strokePx = context.dp(0.8f).coerceAtLeast(1)
     setPadding(padPx, padPx, padPx, padPx)
     background = roundRect(tokens.containerColor, radiusPx, tokens.borderColor, strokePx)

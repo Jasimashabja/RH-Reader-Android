@@ -96,7 +96,9 @@ internal class PdfCanvasView(
   private var zoom = initialZoom.coerceIn(1f, 4.5f)
   private var renderScale = tierScaleForZoom(zoom)
 
+  private var leftInsetPx = 0
   private var topInsetPx = 0
+  private var rightInsetPx = 0
   private var bottomInsetPx = 0
   private var initialScrollPending = true
 
@@ -412,10 +414,12 @@ internal class PdfCanvasView(
     }
   }
 
-  fun setSystemInsets(topPx: Int, bottomPx: Int) {
-    if (topInsetPx == topPx && bottomInsetPx == bottomPx) return
+  fun setSystemInsets(topPx: Int, bottomPx: Int, leftPx: Int = 0, rightPx: Int = 0) {
+    if (topInsetPx == topPx && bottomInsetPx == bottomPx && leftInsetPx == leftPx && rightInsetPx == rightPx) return
     val deltaTop = topPx - topInsetPx
+    leftInsetPx = leftPx
     topInsetPx = topPx
+    rightInsetPx = rightPx
     bottomInsetPx = bottomPx
     if (width > 0 && height > 0) {
       if (!singlePageMode) {
@@ -523,13 +527,13 @@ internal class PdfCanvasView(
       return true
     }
     jumpToPage(target)
-    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
     return true
   }
 
   fun toggleSinglePageMode(focusPage: Int = currentPage) {
     isScrubbingFastBar = false
-    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
     cancelFlingAndAnimations()
     releaseAllEdges()
 
@@ -611,7 +615,7 @@ internal class PdfCanvasView(
     triggerPrefetch()
   }
 
-  private fun activeSideInsetPx(): Float = if (isPaperMode) paperSidePadPx else sideMarginPx
+  private fun activeSideInsetPx(): Float = maxOf(leftInsetPx, rightInsetPx).toFloat() + (if (isPaperMode) paperSidePadPx else sideMarginPx)
 
   private fun activePageGapPx(): Float = if (isPaperMode) paperPageGapPx else pageGapPx
 
@@ -1011,7 +1015,7 @@ internal class PdfCanvasView(
           if (scroller.isFinished) {
             if (pendingSnapPage in 0 until controller.pageCount && pendingSnapPage != currentPage) {
               currentPage = pendingSnapPage
-              performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
               onPageChanged(currentPage)
               triggerPrefetch()
             }
@@ -1214,7 +1218,7 @@ internal class PdfCanvasView(
     scrollbarPaint.color = (a shl 24) or sbRgb
 
     val activeBarW = if (isScrubbingFastBar) scrollbarWidthPx * 1.65f else scrollbarWidthPx
-    val right = w - scrollbarMarginPx
+    val right = w - rightInsetPx - scrollbarMarginPx
     val left = right - activeBarW
     scrollbarRect.set(left, thumbTop, right, thumbTop + thumbH)
     canvas.drawRoundRect(scrollbarRect, scrollbarWidthPx, scrollbarWidthPx, scrollbarPaint)
@@ -1452,7 +1456,7 @@ internal class PdfCanvasView(
     val padH = context.dpF(12f)
     val bubbleW = (textW + padH * 2f).coerceAtLeast(context.dpF(64f))
     val bubbleH = context.dpF(30f)
-    val right = vpW - context.dpF(20f)
+    val right = vpW - rightInsetPx - context.dpF(20f)
     val left = right - bubbleW
     val minTop = topInsetPx + context.dpF(12f)
     val maxTop = (vpH - bottomInsetPx - bubbleH - context.dpF(12f)).coerceAtLeast(minTop)
@@ -1555,7 +1559,7 @@ internal class PdfCanvasView(
         MotionEvent.ACTION_DOWN -> {
           val canGrab = lastScrollActivityMs > 0L &&
             (SystemClock.uptimeMillis() - lastScrollActivityMs < 1400L) &&
-            event.x >= width - scrubberTouchZonePx
+            event.x >= width - rightInsetPx - scrubberTouchZonePx
           if (canGrab) {
             isScrubbingFastBar = true
             cancelFlingAndAnimations()

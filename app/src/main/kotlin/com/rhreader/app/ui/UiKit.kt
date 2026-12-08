@@ -1,11 +1,14 @@
 package com.rhreader.app.ui
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -21,6 +24,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.rhreader.app.ReadingMode
@@ -43,6 +47,37 @@ internal fun Context.dp(value: Float): Int =
 
 internal fun Context.dpF(value: Float): Float =
   value * resources.displayMetrics.density
+
+/** Centralized zero-allocation haptic feedback gate synced from [com.rhreader.app.data.ReaderPrefs]. */
+internal object AppHaptics {
+  @Volatile
+  var enabled: Boolean = true
+}
+
+internal fun View.triggerHaptic(feedbackConstant: Int) {
+  if (AppHaptics.enabled) {
+    performHapticFeedback(feedbackConstant)
+  }
+}
+
+private class RoundRectOutlineProvider(private val radiusPx: Float) : ViewOutlineProvider() {
+  override fun getOutline(view: View, outline: Outline) {
+    outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+  }
+}
+
+/** Clips any View to a rounded rectangle using a single shared OutlineProvider class (avoids anonymous DEX classes). */
+internal fun View.clipRoundRect(radiusPx: Float) {
+  outlineProvider = RoundRectOutlineProvider(radiusPx)
+  clipToOutline = true
+}
+
+internal fun Context.copyToClipboard(label: String, text: String) {
+  runCatching {
+    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+  }
+}
 
 internal fun View.setTintedElevation(elevationDp: Float, shadowColor: Int) {
   elevation = context.dpF(elevationDp)
@@ -171,6 +206,7 @@ internal enum class IconKind {
   SHARE,
   CHEVRON_UP,
   CHEVRON_DOWN,
+  CHEVRON_RIGHT,
   SETTINGS,
   CLOCK,
   CLOCK_FILLED,
@@ -181,6 +217,7 @@ internal enum class IconKind {
   INFO,
   REFRESH,
   ARROW_LEFT,
+  FILE_OFF,
 }
 
 /** Crisp Canvas-drawn geometric vector icons (1.8px architectural stroke, zero XML bloat). */
@@ -377,6 +414,13 @@ internal class VectorIconView(
         path.lineTo(17.5f, 9.2f)
         canvas.drawPath(path, paint)
       }
+      IconKind.CHEVRON_RIGHT -> {
+        paint.strokeWidth = 1.85f
+        path.moveTo(9.2f, 6.5f)
+        path.lineTo(14.8f, 12f)
+        path.lineTo(9.2f, 17.5f)
+        canvas.drawPath(path, paint)
+      }
       IconKind.SETTINGS -> {
         paint.strokeWidth = 1.75f
         canvas.drawCircle(12f, 12f, 3.0f, paint)
@@ -453,6 +497,23 @@ internal class VectorIconView(
         path.lineTo(5f, 12f)
         path.lineTo(11f, 18f)
         canvas.drawPath(path, paint)
+      }
+      IconKind.FILE_OFF -> {
+        paint.strokeWidth = 1.75f
+        path.moveTo(6.5f, 4.2f)
+        path.lineTo(14.0f, 4.2f)
+        path.lineTo(18.0f, 8.2f)
+        path.lineTo(18.0f, 19.8f)
+        path.lineTo(6.5f, 19.8f)
+        path.close()
+        canvas.drawPath(path, paint)
+        path.reset()
+        path.moveTo(13.8f, 4.4f)
+        path.lineTo(13.8f, 8.4f)
+        path.lineTo(17.8f, 8.4f)
+        canvas.drawPath(path, paint)
+        canvas.drawLine(9.5f, 11.5f, 14.5f, 16.5f, paint)
+        canvas.drawLine(14.5f, 11.5f, 9.5f, 16.5f, paint)
       }
     }
     paint.style = Paint.Style.STROKE
@@ -739,7 +800,7 @@ internal class ReadingModeSwatchView(
     isClickable = true
     attachPressScale(0.95f)
     setOnClickListener {
-      performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+      triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
       onSelected()
     }
 

@@ -28,6 +28,7 @@ data class ReaderPrefs(
   val defaultPdfLayout: PdfLayoutDefault = PdfLayoutDefault.CONTINUOUS,
   val paperAutoTrim: Boolean = true,
   val keepScreenAwake: Boolean = false,
+  val hapticFeedback: Boolean = true,
   val officeTextScale: Int = DEFAULT_OFFICE_TEXT_SCALE,
   val recentLimit: Int = ALL_RECENT_LIMIT,
   val linkedFolderUris: Set<String> = emptySet(),
@@ -208,6 +209,7 @@ class SettingsRepository internal constructor(
 
     val paperAutoTrim = store.getBoolean(KEY_PAPER_AUTO_TRIM, true)
     val keepScreenAwake = store.getBoolean(KEY_KEEP_SCREEN_AWAKE, false)
+    val hapticFeedback = store.getBoolean(KEY_HAPTIC_FEEDBACK, true)
     val officeTextScale = ReaderPrefs.sanitizeOfficeTextScale(
       store.getInt(KEY_OFFICE_TEXT_SCALE, ReaderPrefs.DEFAULT_OFFICE_TEXT_SCALE),
     )
@@ -227,6 +229,7 @@ class SettingsRepository internal constructor(
       defaultPdfLayout = defaultPdfLayout,
       paperAutoTrim = paperAutoTrim,
       keepScreenAwake = keepScreenAwake,
+      hapticFeedback = hapticFeedback,
       officeTextScale = officeTextScale,
       recentLimit = recentLimit,
       linkedFolderUris = linkedFolderUris,
@@ -241,6 +244,7 @@ class SettingsRepository internal constructor(
       putString(KEY_DEFAULT_PDF_LAYOUT, prefs.defaultPdfLayout.name)
       putBoolean(KEY_PAPER_AUTO_TRIM, prefs.paperAutoTrim)
       putBoolean(KEY_KEEP_SCREEN_AWAKE, prefs.keepScreenAwake)
+      putBoolean(KEY_HAPTIC_FEEDBACK, prefs.hapticFeedback)
       putInt(KEY_OFFICE_TEXT_SCALE, prefs.officeTextScale)
       putInt(KEY_MAX_SAVED_FILES, prefs.recentLimit)
       putStringSet(KEY_LINKED_FOLDER_URIS, prefs.linkedFolderUris)
@@ -257,6 +261,7 @@ class SettingsRepository internal constructor(
     const val KEY_DEFAULT_PDF_LAYOUT = "default_pdf_layout"
     const val KEY_PAPER_AUTO_TRIM = "paper_auto_trim"
     const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
+    const val KEY_HAPTIC_FEEDBACK = "haptic_feedback"
     const val KEY_OFFICE_TEXT_SCALE = "office_text_scale"
     const val KEY_LINKED_FOLDER_URIS = "linked_folder_uris"
   }
@@ -323,4 +328,34 @@ internal object CacheStorageHelper {
     val gb = mb / 1024.0
     return String.format(Locale.US, "%.2f GB", gb)
   }
+}
+
+/**
+ * Centralized app version, attribution, and diagnostic-report formatting helpers.
+ * Keeps Settings About card, Engine Diagnostics sheet, and unit tests strictly in sync.
+ */
+internal object AppBuildInfo {
+  const val APP_NAME = "RH-Reader"
+  const val VERSION_NAME = "8.42"
+  const val VERSION_CODE = 88
+  const val CREATOR = "Jasim Ashabja"
+  const val LICENSE_NAME = "MIT License"
+  const val COPYRIGHT_YEAR = "2026"
+
+  val versionDisplay: String = "v$VERSION_NAME"
+  val versionBuildDisplay: String = "v$VERSION_NAME ($VERSION_CODE)"
+
+  fun formatEngineSummary(primaryAbi: String, nativeKernelReady: Boolean): String {
+    val abi = primaryAbi.trim().ifBlank { "arm64-v8a" }
+    val kernel = if (nativeKernelReady) "C11 NEON" else "Kotlin Engine"
+    return "$abi · $kernel · 16 KB ELF"
+  }
+
+  fun formatDiagnosticReport(rows: List<Pair<String, String>>): String =
+    buildString {
+      append(APP_NAME).append(' ').append(versionBuildDisplay).append('\n')
+      for ((k, v) in rows) {
+        append(k).append(": ").append(v).append('\n')
+      }
+    }.trimEnd()
 }

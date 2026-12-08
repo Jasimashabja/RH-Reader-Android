@@ -91,7 +91,7 @@ internal class ReadingModePillView(
         },
       )
       setOnClickListener {
-        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
         icon.animate().cancel()
         icon.scaleX = 0.84f
         icon.scaleY = 0.84f
