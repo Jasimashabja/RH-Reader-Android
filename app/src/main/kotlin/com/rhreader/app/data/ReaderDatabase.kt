@@ -116,9 +116,16 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
     fun enqueueUpsert(state: SavedDocumentState, maxSavedFiles: Int = 0) {
         dbExecutor.execute {
             runCatching {
-                val existingPinned = getPinnedFlag(state.uriKey)
-                upsertState(state.copy(pinned = state.pinned || existingPinned))
-                if (maxSavedFiles > 0) trimToLimit(maxSavedFiles)
+                val db = writableDatabase
+                db.beginTransaction()
+                try {
+                    val existingPinned = getPinnedFlag(state.uriKey)
+                    upsertState(state.copy(pinned = state.pinned || existingPinned))
+                    if (maxSavedFiles > 0) trimToLimit(maxSavedFiles)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
             }
         }
     }
@@ -214,7 +221,7 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
             while (c.moveToNext()) {
                 total++
                 if (c.getInt(0) != 0) starred++
-                bookmarks += parseBookmarks(c.getString(1)).size
+                bookmarks += countBookmarksFast(c.getString(1))
             }
         }
         return LibraryDbStats(
@@ -413,6 +420,23 @@ class ReaderDatabase private constructor(context: Context) : SQLiteOpenHelper(
                 compareByDescending<SavedDocumentState> { it.pinned }.thenByDescending { it.lastOpenedMs },
             )
             return combined to removedCount
+        }
+
+        internal fun countBookmarksFast(csv: String?): Int {
+            if (csv.isNullOrBlank()) return 0
+            var count = 0
+            var inToken = false
+            for (ch in csv) {
+                if (ch in '0'..'9') {
+                    if (!inToken) {
+                        inToken = true
+                        count++
+                    }
+                } else if (ch == ',') {
+                    inToken = false
+                }
+            }
+            return count
         }
 
         internal fun serializeBookmarks(pages: List<Int>): String =

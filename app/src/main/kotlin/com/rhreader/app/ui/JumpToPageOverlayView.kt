@@ -138,7 +138,6 @@ internal class JumpToPageOverlayView(
   private var initialPageOnOpen = 1
   private var selectedPage = 1
   private var docProgressPct = 0
-  private var slideCurrentOneBased = 0
   private var slideTotalCount = 0
   private var docTextZoomPct = 100
   private var scrubChangedPage = false
@@ -171,6 +170,7 @@ internal class JumpToPageOverlayView(
       gravity = Gravity.CENTER_HORIZONTAL
       setPadding(0, context.dp(2f), 0, context.dp(8f))
       setOnTouchListener { _, ev ->
+        if (isDismissing) return@setOnTouchListener false
         when (ev.actionMasked) {
           MotionEvent.ACTION_DOWN -> {
             sheet.animate().cancel()
@@ -218,7 +218,7 @@ internal class JumpToPageOverlayView(
 
     docTitleView = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       maxLines = 1
       ellipsize = TextUtils.TruncateAt.MIDDLE
     }
@@ -275,7 +275,7 @@ internal class JumpToPageOverlayView(
 
     counterView = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f)
-      typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+      typeface = TypefaceSansNormal
       fontFeatureSettings = "tnum"
       letterSpacing = -0.015f
       maxLines = 1
@@ -297,7 +297,7 @@ internal class JumpToPageOverlayView(
     segScrollBtn = TextView(context).apply {
       text = "Scroll"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       setPadding(context.dp(10.5f), context.dp(5f), context.dp(10.5f), context.dp(5f))
       isClickable = true
       setOnClickListener {
@@ -312,7 +312,7 @@ internal class JumpToPageOverlayView(
     segSingleBtn = TextView(context).apply {
       text = "Single"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       setPadding(context.dp(10.5f), context.dp(5f), context.dp(10.5f), context.dp(5f))
       isClickable = true
       setOnClickListener {
@@ -338,7 +338,7 @@ internal class JumpToPageOverlayView(
     textMinusBtn = TextView(context).apply {
       text = "A-"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      typeface = TypefaceMediumBold
       setPadding(context.dp(9.5f), context.dp(4.5f), context.dp(9.5f), context.dp(4.5f))
       isClickable = true
       attachPressScale(0.92f)
@@ -351,14 +351,14 @@ internal class JumpToPageOverlayView(
     textScaleLabel = TextView(context).apply {
       text = "100%"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       fontFeatureSettings = "tnum"
       setPadding(context.dp(5f), 0, context.dp(5f), 0)
     }
     textPlusBtn = TextView(context).apply {
       text = "A+"
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      typeface = TypefaceMediumBold
       setPadding(context.dp(9.5f), context.dp(4.5f), context.dp(9.5f), context.dp(4.5f))
       isClickable = true
       attachPressScale(0.92f)
@@ -460,7 +460,7 @@ internal class JumpToPageOverlayView(
       setSelectAllOnFocus(true)
       filters = arrayOf(InputFilter.LengthFilter(6))
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       fontFeatureSettings = "tnum"
       val ph = context.dp(14f)
       val pv = context.dp(10f)
@@ -490,7 +490,7 @@ internal class JumpToPageOverlayView(
 
     returnChip = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       fontFeatureSettings = "tnum"
       setPadding(context.dp(12f), context.dp(10f), context.dp(12f), context.dp(10f))
       isClickable = true
@@ -555,7 +555,7 @@ internal class JumpToPageOverlayView(
         if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
           hideKeyboard()
           onFindStep(true)
-          true
+          false
         } else {
           false
         }
@@ -593,7 +593,7 @@ internal class JumpToPageOverlayView(
 
     findCountLabel = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       fontFeatureSettings = "tnum"
       setPadding(context.dp(4f), 0, context.dp(4f), 0)
       visibility = GONE
@@ -678,9 +678,9 @@ internal class JumpToPageOverlayView(
       selectedPage = page
       scrubChangedPage = true
       v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-      setTextQuietly(page.toString())
+      if (isPdfSheet) setTextQuietly(page.toString())
       updateScrubFill()
-      updateBookmarkUi()
+      if (isPdfSheet) updateBookmarkUi()
     }
   }
 
@@ -753,8 +753,13 @@ internal class JumpToPageOverlayView(
     findActive = false
     setBackgroundColor(0x47000000)
 
-    slideCurrentOneBased = currentSlideOneBased
+    val multiSlide = isSlideDeck && totalSlides > 1
     slideTotalCount = totalSlides
+    totalPages = totalSlides.coerceAtLeast(1)
+    selectedPage = if (totalSlides > 0) currentSlideOneBased.coerceIn(1, totalPages) else 1
+    initialPageOnOpen = selectedPage
+    scrubChangedPage = false
+    currentBookmarks = emptyList()
     docProgressPct = (progressFraction.coerceIn(0f, 1f) * 100f).roundToInt()
     singlePageActive = singlePageMode
     docTextZoomPct = textZoomPercent.coerceIn(80, 150)
@@ -766,7 +771,10 @@ internal class JumpToPageOverlayView(
     shareBtn.visibility = if (canShare) VISIBLE else GONE
     segmentTrack.visibility = if (isSlideDeck) VISIBLE else GONE
     textScaleGroup.visibility = if (isSlideDeck) GONE else VISIBLE
-    pdfSection.visibility = GONE
+    pdfSection.visibility = if (multiSlide) VISIBLE else GONE
+    scrubContainer.visibility = if (multiSlide) VISIBLE else GONE
+    bookmarksScroll.visibility = GONE
+    pdfActionRow.visibility = GONE
     docFindSection.visibility = VISIBLE
 
     updatingTextInternally = true
@@ -779,6 +787,7 @@ internal class JumpToPageOverlayView(
 
     applyReadingMode(readingMode)
     animateSheetIn()
+    if (multiSlide) post { updateScrubFill() }
   }
 
   private fun setTitleText(documentTitle: String?) {
@@ -802,31 +811,20 @@ internal class JumpToPageOverlayView(
     val isPaper = mode == ReadingMode.PAPER
     val stroke1 = context.dp(1f).coerceAtLeast(1)
 
-    val topFill = when (mode) {
-      ReadingMode.DARK -> 0xEE1F1C18.toInt()
-      ReadingMode.PAPER -> 0xFAF4EDE0.toInt()
-      ReadingMode.WHITE -> 0xF5FCF9F5.toInt()
+    val sheetBg = when (mode) {
+      ReadingMode.DARK -> 0xFF1B1917.toInt()
+      ReadingMode.PAPER -> 0xFFF4EDE0.toInt()
+      ReadingMode.WHITE -> 0xFFFFFFFF.toInt()
     }
-    val botFill = when (mode) {
-      ReadingMode.DARK -> 0xF5151310.toInt()
-      ReadingMode.PAPER -> 0xFCEFE5D9.toInt()
-      ReadingMode.WHITE -> 0xFAF2ECE3.toInt()
+    val sheetBorder = when (mode) {
+      ReadingMode.DARK -> 0x22F2E7D8
+      ReadingMode.PAPER -> 0x226E5E4B
+      ReadingMode.WHITE -> 0x1A3B342E
     }
-    val topRim = if (isDark) 0x4CE8DAC6 else 0xFFFFFFFF.toInt()
-    val botRim = when (mode) {
-      ReadingMode.DARK -> 0x18E8DAC6
-      ReadingMode.PAPER -> 0x2A6E5E4B
-      ReadingMode.WHITE -> 0x246E5E4B
-    }
-    val sheen = if (isDark) 0x12E8DAC6 else 0x2CFFFFFF
-    val shadow = when (mode) {
-      ReadingMode.DARK -> 0xCC000000.toInt()
-      ReadingMode.PAPER -> 0x303A2F22
-      ReadingMode.WHITE -> 0x2A3A2F22
-    }
+    val shadow = if (isDark) 0x80000000.toInt() else 0x22000000
 
-    sheet.background = liquidGlassPanel(topFill, botFill, context.dpF(24f), topRim, botRim, sheen, context.dpF(1f))
-    sheet.setTintedElevation(12f, shadow)
+    sheet.background = roundRect(sheetBg, context.dpF(18f), sheetBorder, stroke1)
+    sheet.setTintedElevation(6f, shadow)
 
     handleBar.background = roundRect(
       when (mode) {
@@ -998,7 +996,7 @@ internal class JumpToPageOverlayView(
       val chip = TextView(context).apply {
         text = "p. $oneBased"
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-        typeface = Typeface.create("sans-serif-medium", if (isCur) Typeface.BOLD else Typeface.NORMAL)
+        typeface = if (isCur) TypefaceMediumBold else TypefaceMedium
         fontFeatureSettings = "tnum"
         setTextColor(if (isCur) activeText else idleText)
         setPadding(context.dp(10f), context.dp(4.5f), context.dp(10f), context.dp(4.5f))
@@ -1060,17 +1058,17 @@ internal class JumpToPageOverlayView(
     if (!singlePageActive) {
       segScrollBtn.background = roundRect(activeBg, r, activeStroke, stroke1)
       segScrollBtn.setTextColor(activeText)
-      segScrollBtn.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      segScrollBtn.typeface = TypefaceMediumBold
       segSingleBtn.background = null
       segSingleBtn.setTextColor(inactiveText)
-      segSingleBtn.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      segSingleBtn.typeface = TypefaceMedium
     } else {
       segSingleBtn.background = roundRect(activeBg, r, activeStroke, stroke1)
       segSingleBtn.setTextColor(activeText)
-      segSingleBtn.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+      segSingleBtn.typeface = TypefaceMediumBold
       segScrollBtn.background = null
       segScrollBtn.setTextColor(inactiveText)
-      segScrollBtn.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      segScrollBtn.typeface = TypefaceMedium
     }
   }
 
@@ -1099,7 +1097,7 @@ internal class JumpToPageOverlayView(
       ssb.setSpan(RelativeSizeSpan(0.72f), tailStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
       ssb.setSpan(ForegroundColorSpan(secondary), tailStart, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     } else if (isSlideDeckSheet && slideTotalCount > 0) {
-      val curStr = slideCurrentOneBased.coerceIn(1, slideTotalCount).toString()
+      val curStr = selectedPage.coerceIn(1, slideTotalCount).toString()
       ssb.append(curStr)
       ssb.setSpan(StyleSpan(Typeface.BOLD), 0, curStr.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
       ssb.setSpan(ForegroundColorSpan(primary), 0, curStr.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1170,6 +1168,10 @@ internal class JumpToPageOverlayView(
     if (isDismissing) return
     val clamped = targetOneBased.coerceIn(1, totalPages)
     hideKeyboard()
+    if (!isPdfSheet && findActive) {
+      findActive = false
+      onClearFind()
+    }
     animate().cancel()
     sheet.animate().cancel()
     visibility = GONE
@@ -1179,7 +1181,11 @@ internal class JumpToPageOverlayView(
   }
 
   private fun submit() {
-    val parsed = inputField.text?.toString()?.trim()?.toIntOrNull() ?: selectedPage
+    val parsed = if (isPdfSheet) {
+      inputField.text?.toString()?.trim()?.toIntOrNull() ?: selectedPage
+    } else {
+      selectedPage
+    }
     completeJumpAndClose(parsed)
   }
 

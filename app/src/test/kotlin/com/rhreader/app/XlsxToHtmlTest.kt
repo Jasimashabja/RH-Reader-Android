@@ -242,4 +242,40 @@ class XlsxToHtmlTest {
     assertTrue(html.contains("RowThree"))
     assertTrue(html.contains("class=\"tc-dark\""))
   }
+
+  @Test
+  fun allHiddenWorkbookFallsBackGracefullyWhileHidingHelperSheetsNormally() {
+    val file = tempFolder.newFile("all_hidden.xlsx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, body: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(body.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "xl/workbook.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+                  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <sheets><sheet name="OnlyHidden" sheetId="1" state="hidden" r:id="rId1"/></sheets>
+        </workbook>""".trimIndent(),
+      )
+      put(
+        "xl/_rels/workbook.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+        </Relationships>""".trimIndent(),
+      )
+      put(
+        "xl/worksheets/sheet1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>RecoveredCell</t></is></c></row></sheetData>
+        </worksheet>""".trimIndent(),
+      )
+    }
+    val html = XlsxToHtml.convertToHtml(file, darkMode = false)
+    assertTrue(html.contains("RecoveredCell"))
+  }
 }

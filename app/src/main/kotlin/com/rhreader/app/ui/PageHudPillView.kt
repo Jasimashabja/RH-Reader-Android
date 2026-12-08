@@ -165,7 +165,7 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     progressThread = ProgressThreadView(context, 0xFFB09677.toInt(), 0xFF8B7154.toInt())
     labelText = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       letterSpacing = 0.015f
       fontFeatureSettings = "tnum"
       setTextColor(primaryInk)
@@ -233,31 +233,20 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
       }
       labelText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
 
-      val topFill = if (isDark) 0xE2221E1A.toInt() else 0xEDEEE5D8.toInt()
-      val botFill = if (isDark) 0xEE161310.toInt() else 0xF2E2D6C5.toInt()
-      val topRim = if (isDark) 0x54E8DAC6 else 0xCCFFFFFF.toInt()
-      val botRim = if (isDark) 0x1AE8DAC6 else 0x366E5E4B
-      val sheen = if (isDark) 0x16E8DAC6 else 0x3EFFFFFF
-      val shadow = if (isDark) 0xCC000000.toInt() else 0x303A2F22
+      val fillBg = if (isDark) 0xF41B1917.toInt() else 0xF8FAF8F5.toInt()
+      val borderCol = if (isDark) 0x22F2E7D8 else 0x1F3B342E
+      val shadow = if (isDark) 0x70000000 else 0x1E000000
+      val stroke1 = context.dp(1f).coerceAtLeast(1)
 
-      primaryInk = if (isDark) 0xFFF0E6D8.toInt() else 0xFF241E19.toInt()
-      mutedInk = if (isDark) 0xB3E5D7C3.toInt() else 0xFF6B5F53.toInt()
+      primaryInk = if (isDark) 0xFFF2ECE4.toInt() else 0xFF1C1917.toInt()
+      mutedInk = if (isDark) 0xFF9C9389.toInt() else 0xFF6B635B.toInt()
 
-      val trackBg = if (isDark) 0x26E8DAC6 else 0x245C4D3C
-      val fillStart = if (isDark) 0xFFD4C0A4.toInt() else 0xFFB09677.toInt()
-      val fillEnd = if (isDark) 0xFFEFE3D0.toInt() else 0xFF8B7154.toInt()
+      val trackBg = if (isDark) 0x26F2E7D8 else 0x1C3B342E
+      val fillSolid = if (isDark) 0xFFD6C8B8.toInt() else 0xFF6D1226.toInt()
 
-      background = liquidGlassPanel(
-        topFill = topFill,
-        bottomFill = botFill,
-        radiusPx = context.dpF(22f),
-        topRim = topRim,
-        bottomRim = botRim,
-        sheenTop = sheen,
-        strokePx = context.dpF(0.9f).coerceAtLeast(1f),
-      )
-      setTintedElevation(8f, shadow)
-      progressThread.setColors(trackBg, fillStart, fillEnd)
+      background = roundRect(fillBg, context.dpF(14f), borderCol, stroke1)
+      setTintedElevation(3f, shadow)
+      progressThread.setColors(trackBg, fillSolid, fillSolid)
     }
 
     renderStyledLabel()

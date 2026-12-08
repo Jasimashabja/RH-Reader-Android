@@ -112,6 +112,8 @@ internal object OoxmlHelper {
     private const val DOWNSAMPLE_THRESHOLD_BYTES = 120_000
     private const val MAX_MEDIA_ENTRY_BYTES = 16 * 1024 * 1024
     private val ASSET_TOKEN_REGEX = Regex("https://rh\\.local/m/([0-9]+)")
+    private val DOWNSAMPLE_EXTS = setOf("png", "jpg", "webp", "bmp")
+    private val UNSUPPORTED_MEDIA_EXTS = setOf("wmf", "emf", "svm", "bin", "mp4", "mov", "avi", "wav", "mp3", "m4a")
 
     private val xmlFactory: XmlPullParserFactory? by lazy {
         runCatching {
@@ -250,6 +252,56 @@ internal object OoxmlHelper {
      * Registers a binary image into [mediaStore] and returns a tiny `https://rh.local/m/<id>` URL
      * (zero Base64 duplication across repeated Slide Master/Layout backgrounds!).
      */
+    /** Sniffs PNG, JPEG, GIF, WebP, BMP, or SVG from raw bytes (handles extensionless Google Slides / ODF images). */
+    internal fun sniffImageFormat(bytes: ByteArray): Pair<String, String>? {
+        if (bytes.size < 4) return null
+        if (bytes.size >= 8 &&
+            bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()
+        ) return "image/png" to "png"
+        if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {
+            return "image/jpeg" to "jpg"
+        }
+        if (bytes.size >= 6 &&
+            bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte()
+        ) return "image/gif" to "gif"
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+        ) return "image/webp" to "webp"
+        if (bytes[0] == 'B'.code.toByte() && bytes[1] == 'M'.code.toByte()) {
+            return "image/bmp" to "bmp"
+        }
+        val head = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart()
+        if (head.startsWith("<svg", ignoreCase = true) ||
+            (head.startsWith("<?xml", ignoreCase = true) && head.contains("<svg", ignoreCase = true))
+        ) {
+            return "image/svg+xml" to "svg"
+        }
+        return null
+    }
+
+    fun registerInlineMediaBytes(
+        cacheKey: String,
+        rawBytes: ByteArray,
+        mediaStore: OoxmlMediaStore,
+    ): String? {
+        mediaStore.getUrl(cacheKey)?.let { return it }
+        if (rawBytes.isEmpty() || rawBytes.size > MAX_MEDIA_ENTRY_BYTES) return null
+        val (detectedMime, detectedExt) = sniffImageFormat(rawBytes) ?: return null
+        var bytes = rawBytes
+        var mime = detectedMime
+        if (bytes.size > DOWNSAMPLE_THRESHOLD_BYTES && detectedExt in DOWNSAMPLE_EXTS) {
+            downsampleImageIfNeeded(bytes, detectedExt)?.let { (resized, newMime) ->
+                bytes = resized
+                mime = newMime
+            }
+        }
+        return mediaStore.putAsset(cacheKey, mime, bytes)
+    }
+
     fun getMediaAssetUrl(
         zip: ZipFile,
         zipPath: String,
@@ -259,19 +311,23 @@ internal object OoxmlHelper {
         mediaStore.getUrl(zipPath)?.let { return it }
         val entry = findZipEntry(zip, zipPath, zipIndex) ?: return null
         if (entry.size > MAX_MEDIA_ENTRY_BYTES) return null
-        val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        var mime = when (ext) {
-            "png" -> "image/png"
-            "jpg", "jpeg" -> "image/jpeg"
-            "gif" -> "image/gif"
-            "webp" -> "image/webp"
-            "svg" -> "image/svg+xml"
-            "bmp" -> "image/bmp"
-            else -> return null
-        }
+        val rawExt = entry.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        // Reject known non-renderable vector binaries early before reading huge payloads
+        if (rawExt in UNSUPPORTED_MEDIA_EXTS) return null
         var bytes = readEntryBounded(zip, entry, MAX_MEDIA_ENTRY_BYTES) ?: return null
-        if (bytes.size > DOWNSAMPLE_THRESHOLD_BYTES && ext in setOf("png", "jpg", "jpeg", "webp", "bmp")) {
-            downsampleImageIfNeeded(bytes, ext)?.let { (resized, newMime) ->
+        val extMime = when (rawExt) {
+            "png" -> "image/png" to "png"
+            "jpg", "jpeg", "jfif" -> "image/jpeg" to "jpg"
+            "gif" -> "image/gif" to "gif"
+            "webp" -> "image/webp" to "webp"
+            "svg" -> "image/svg+xml" to "svg"
+            "bmp" -> "image/bmp" to "bmp"
+            else -> null
+        }
+        val (resolvedMime, resolvedExt) = extMime ?: sniffImageFormat(bytes) ?: return null
+        var mime = resolvedMime
+        if (bytes.size > DOWNSAMPLE_THRESHOLD_BYTES && resolvedExt in DOWNSAMPLE_EXTS) {
+            downsampleImageIfNeeded(bytes, resolvedExt)?.let { (resized, newMime) ->
                 bytes = resized
                 mime = newMime
             }
@@ -426,10 +482,22 @@ internal object OoxmlHelper {
     }
 
     fun htmlEscape(text: String): String {
-        if (text.isEmpty()) return ""
-        val sb = StringBuilder(text.length + 16)
-        for (ch in text) {
-            when (ch) {
+        val len = text.length
+        if (len == 0) return ""
+        var firstSpecial = -1
+        for (i in 0 until len) {
+            when (text[i]) {
+                '&', '<', '>', '"', '\'' -> {
+                    firstSpecial = i
+                    break
+                }
+            }
+        }
+        if (firstSpecial < 0) return text
+        val sb = StringBuilder(len + 16)
+        if (firstSpecial > 0) sb.append(text, 0, firstSpecial)
+        for (i in firstSpecial until len) {
+            when (val ch = text[i]) {
                 '&' -> sb.append("&amp;")
                 '<' -> sb.append("&lt;")
                 '>' -> sb.append("&gt;")
@@ -476,19 +544,29 @@ internal object OoxmlHelper {
         return sb.toString()
     }
 
-    /** Formats a Double cleanly without NaN/Infinity/locale comma issues. */
+    /** Formats a Double cleanly without NaN/Infinity/locale comma issues or intermediate padStart/trimEnd allocations. */
     fun fmt(v: Double): String {
         if (!v.isFinite()) return "0"
         val clamped = v.coerceIn(-1_000_000.0, 1_000_000.0)
         val rounded = (clamped * 1000.0).roundToLong()
         if (rounded == 0L) return "0"
-        val sign = if (rounded < 0L) "-" else ""
+        val neg = rounded < 0L
         val absR = abs(rounded)
         val whole = absR / 1000L
         val frac = (absR % 1000L).toInt()
-        if (frac == 0) return "$sign$whole"
-        val fracStr = frac.toString().padStart(3, '0').trimEnd('0')
-        return "$sign$whole.$fracStr"
+        if (frac == 0) return if (neg) "-$whole" else whole.toString()
+        val d0 = frac / 100
+        val d1 = (frac / 10) % 10
+        val d2 = frac % 10
+        val sb = StringBuilder(14)
+        if (neg) sb.append('-')
+        sb.append(whole).append('.').append(('0'.code + d0).toChar())
+        if (d2 != 0) {
+            sb.append(('0'.code + d1).toChar()).append(('0'.code + d2).toChar())
+        } else if (d1 != 0) {
+            sb.append(('0'.code + d1).toChar())
+        }
+        return sb.toString()
     }
 
     fun mimeTypeForExtension(extension: String): String =
@@ -496,9 +574,14 @@ internal object OoxmlHelper {
             "pdf" -> "application/pdf"
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "ppsx" -> "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+            "potx" -> "application/vnd.openxmlformats-officedocument.presentationml.template"
+            "pptm" -> "application/vnd.ms-powerpoint.presentation.macroenabled.12"
+            "odp" -> "application/vnd.oasis.opendocument.presentation"
+            "otp" -> "application/vnd.oasis.opendocument.presentation-template"
             "xlsx", "xlsm" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             "doc" -> "application/msword"
-            "ppt" -> "application/vnd.ms-powerpoint"
+            "ppt", "pps" -> "application/vnd.ms-powerpoint"
             "xls" -> "application/vnd.ms-excel"
             "md", "markdown" -> "text/markdown"
             "csv" -> "text/csv"

@@ -9,7 +9,6 @@ import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Shader
-import android.graphics.Typeface
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -79,7 +78,7 @@ internal class PdfCanvasView(
   private val scrubBubbleTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     textSize = context.dpF(12.5f)
     textAlign = Paint.Align.CENTER
-    typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+    typeface = TypefaceMediumBold
   }
   private val scrollbarWidthPx = context.dpF(3f)
   private val scrollbarMarginPx = context.dpF(4f)
@@ -198,7 +197,7 @@ internal class PdfCanvasView(
     textSize = context.dpF(10.5f)
     textAlign = Paint.Align.CENTER
     color = 0xFF9C8E7E.toInt()
-    typeface = Typeface.create("serif", Typeface.NORMAL)
+    typeface = TypefaceSerifNormal
   }
   private val cropSrcRect = Rect()
   private val bookmarkRibbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -212,6 +211,7 @@ internal class PdfCanvasView(
   private val ribbonBaseW = context.dpF(11.5f)
   private val ribbonBaseH = context.dpF(20f)
   private val ribbonRightInset = context.dpF(14f)
+  private val ribbonShadowOffsetPx = context.dpF(1.2f)
   private val spinnerTrackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     style = Paint.Style.STROKE
     strokeWidth = context.dpF(2f)
@@ -624,14 +624,17 @@ internal class PdfCanvasView(
 
   private fun basePageWidthPx(): Float = (width - activeSideInsetPx() * 2f).coerceAtLeast(180f)
 
-  /** Fits Single-Page mode inside the exact same [basePageWidthPx] so portrait PDFs never resize on toggle. */
-  private fun singlePageFittedSize(pageIndex: Int, vpW: Int, vpH: Int): Pair<Float, Float> {
+  /** Zero-allocation Single-Page fitted width matching [basePageWidthPx] so portrait PDFs never resize on toggle. */
+  private fun singlePageFittedWidth(pageIndex: Int, vpW: Int, vpH: Int): Float {
     val aspect = effectiveAspectForMode(pageIndex)
     val contentW = (vpW - activeSideInsetPx() * 2f).coerceAtLeast(180f)
     val availH = (vpH - topInsetPx - bottomInsetPx - baseTopPadPx * 2f).coerceAtLeast(180f)
-    val fittedW = minOf(contentW, availH * aspect)
-    val fittedH = fittedW / aspect
-    return fittedW to fittedH
+    return minOf(contentW, availH * aspect)
+  }
+
+  private fun singlePageFittedHeight(pageIndex: Int, vpW: Int, vpH: Int): Float {
+    val aspect = effectiveAspectForMode(pageIndex)
+    return singlePageFittedWidth(pageIndex, vpW, vpH) / aspect
   }
 
   private fun singlePageCenterY(vpH: Int): Float {
@@ -639,10 +642,8 @@ internal class PdfCanvasView(
     return topInsetPx + safeH * 0.5f
   }
 
-  private fun singlePageCenteredTop(pageIndex: Int, vpW: Int, vpH: Int): Float {
-    val (_, fittedH) = singlePageFittedSize(pageIndex, vpW, vpH)
-    return singlePageCenterY(vpH) - fittedH * 0.5f
-  }
+  private fun singlePageCenteredTop(pageIndex: Int, vpW: Int, vpH: Int): Float =
+    singlePageCenterY(vpH) - singlePageFittedHeight(pageIndex, vpW, vpH) * 0.5f
 
   private fun rebuildContinuousLayout() {
     if (width <= 0 || controller.pageCount == 0) return
@@ -703,7 +704,7 @@ internal class PdfCanvasView(
   private fun maxPanXForZoom(z: Float): Float {
     if (z <= 1.02f || width <= 0 || height <= 0) return 0f
     return if (singlePageMode) {
-      val (fittedW, _) = singlePageFittedSize(currentPage, width, height)
+      val fittedW = singlePageFittedWidth(currentPage, width, height)
       ((fittedW * z - width) * 0.5f).coerceAtLeast(0f)
     } else {
       ((basePageWidthPx() * z - width) * 0.5f).coerceAtLeast(0f)
@@ -712,7 +713,7 @@ internal class PdfCanvasView(
 
   private fun maxPanYForZoom(z: Float): Float {
     if (z <= 1.02f || !singlePageMode || width <= 0 || height <= 0) return 0f
-    val (_, fittedH) = singlePageFittedSize(currentPage, width, height)
+    val fittedH = singlePageFittedHeight(currentPage, width, height)
     val safeH = (height - topInsetPx - bottomInsetPx).toFloat().coerceAtLeast(180f)
     return ((fittedH * z - safeH) * 0.5f).coerceAtLeast(0f)
   }
@@ -1335,14 +1336,16 @@ internal class PdfCanvasView(
     bookmarkRibbonShadowPaint.color = shAlpha shl 24
 
     canvas.save()
-    canvas.translate(0f, context.dpF(1.2f))
+    canvas.translate(0f, ribbonShadowOffsetPx)
     canvas.drawPath(bookmarkRibbonPath, bookmarkRibbonShadowPaint)
     canvas.restore()
     canvas.drawPath(bookmarkRibbonPath, bookmarkRibbonPaint)
   }
 
   private fun drawSinglePage(canvas: Canvas, pageIndex: Int, offsetX: Float, vpW: Int, vpH: Int): Boolean {
-    val (fittedW, fittedH) = singlePageFittedSize(pageIndex, vpW, vpH)
+    val aspect = effectiveAspectForMode(pageIndex)
+    val fittedW = singlePageFittedWidth(pageIndex, vpW, vpH)
+    val fittedH = fittedW / aspect
     val isCurrent = pageIndex == currentPage
     val z = if (isCurrent) zoom else 1f
     val px = if (isCurrent) panX else 0f
@@ -1466,7 +1469,7 @@ internal class PdfCanvasView(
 
     val r = bubbleH * 0.5f
     canvas.drawRoundRect(scrubBubbleRect, r, r, scrubBubbleBgPaint)
-    // Subtle upper specular highlight matching LiquidGlassDrawable
+    // Subtle upper specular highlight matching matte surface pill
     val sheenTop = scrubBubbleRect.top + context.dpF(1.5f)
     val sheenH = bubbleH * 0.36f
     scrubBubbleBgPaint.color = 0x1EFFF2E2

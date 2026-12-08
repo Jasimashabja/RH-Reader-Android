@@ -30,6 +30,7 @@ data class ReaderPrefs(
   val keepScreenAwake: Boolean = false,
   val officeTextScale: Int = DEFAULT_OFFICE_TEXT_SCALE,
   val recentLimit: Int = ALL_RECENT_LIMIT,
+  val linkedFolderUris: Set<String> = emptySet(),
 ) {
   /** Resolves the initial reading mode for newly opened documents (saved per-file mode takes precedence). */
   fun resolveInitialReadingMode(isSystemNight: Boolean): ReadingMode =
@@ -75,6 +76,7 @@ internal interface PrefEditor {
   fun putString(key: String, value: String)
   fun putInt(key: String, value: Int)
   fun putBoolean(key: String, value: Boolean)
+  fun putStringSet(key: String, values: Set<String>)
 }
 
 internal interface PrefStore {
@@ -82,6 +84,7 @@ internal interface PrefStore {
   fun getBoolean(key: String, defaultValue: Boolean): Boolean
   fun getInt(key: String, defaultValue: Int): Int
   fun getString(key: String, defaultValue: String?): String?
+  fun getStringSet(key: String): Set<String>
   fun edit(block: PrefEditor.() -> Unit)
 }
 
@@ -92,6 +95,7 @@ private class AndroidPrefStore(
   override fun getBoolean(key: String, defaultValue: Boolean): Boolean = prefs.getBoolean(key, defaultValue)
   override fun getInt(key: String, defaultValue: Int): Int = prefs.getInt(key, defaultValue)
   override fun getString(key: String, defaultValue: String?): String? = prefs.getString(key, defaultValue)
+  override fun getStringSet(key: String): Set<String> = prefs.getStringSet(key, emptySet())?.toSet() ?: emptySet()
 
   override fun edit(block: PrefEditor.() -> Unit) {
     val editor = prefs.edit()
@@ -106,6 +110,10 @@ private class AndroidPrefStore(
 
       override fun putBoolean(key: String, value: Boolean) {
         editor.putBoolean(key, value)
+      }
+
+      override fun putStringSet(key: String, values: Set<String>) {
+        editor.putStringSet(key, HashSet(values))
       }
     }
     wrapper.block()
@@ -123,6 +131,8 @@ internal class InMemoryPrefStore(
   override fun getBoolean(key: String, defaultValue: Boolean): Boolean = (map[key] as? Boolean) ?: defaultValue
   override fun getInt(key: String, defaultValue: Int): Int = (map[key] as? Int) ?: defaultValue
   override fun getString(key: String, defaultValue: String?): String? = (map[key] as? String) ?: defaultValue
+  @Suppress("UNCHECKED_CAST")
+  override fun getStringSet(key: String): Set<String> = (map[key] as? Set<String>)?.toSet() ?: emptySet()
 
   override fun edit(block: PrefEditor.() -> Unit) {
     val wrapper = object : PrefEditor {
@@ -136,6 +146,10 @@ internal class InMemoryPrefStore(
 
       override fun putBoolean(key: String, value: Boolean) {
         map[key] = value
+      }
+
+      override fun putStringSet(key: String, values: Set<String>) {
+        map[key] = values.toSet()
       }
     }
     wrapper.block()
@@ -200,6 +214,11 @@ class SettingsRepository internal constructor(
     val recentLimit = ReaderPrefs.normalizeRecentLimit(
       store.getInt(KEY_MAX_SAVED_FILES, ReaderPrefs.ALL_RECENT_LIMIT),
     )
+    val linkedFolderUris = store.getStringSet(KEY_LINKED_FOLDER_URIS)
+      .asSequence()
+      .filter { it.isNotBlank() }
+      .take(16)
+      .toSet()
 
     return ReaderPrefs(
       libraryTheme = libraryTheme,
@@ -210,6 +229,7 @@ class SettingsRepository internal constructor(
       keepScreenAwake = keepScreenAwake,
       officeTextScale = officeTextScale,
       recentLimit = recentLimit,
+      linkedFolderUris = linkedFolderUris,
     )
   }
 
@@ -223,6 +243,7 @@ class SettingsRepository internal constructor(
       putBoolean(KEY_KEEP_SCREEN_AWAKE, prefs.keepScreenAwake)
       putInt(KEY_OFFICE_TEXT_SCALE, prefs.officeTextScale)
       putInt(KEY_MAX_SAVED_FILES, prefs.recentLimit)
+      putStringSet(KEY_LINKED_FOLDER_URIS, prefs.linkedFolderUris)
     }
   }
 
@@ -237,6 +258,7 @@ class SettingsRepository internal constructor(
     const val KEY_PAPER_AUTO_TRIM = "paper_auto_trim"
     const val KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
     const val KEY_OFFICE_TEXT_SCALE = "office_text_scale"
+    const val KEY_LINKED_FOLDER_URIS = "linked_folder_uris"
   }
 }
 

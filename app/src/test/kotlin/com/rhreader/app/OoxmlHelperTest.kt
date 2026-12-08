@@ -121,4 +121,22 @@ class OoxmlHelperTest {
     )
     assertEquals(0.4f, QuickOpenView.computeProgressFraction(deck), 0.001f)
   }
+
+  @Test
+  fun stripKnownExtensionPreservesDotsInVersionedFilenamesWithoutExtension() {
+    assertEquals("5_4_storage_classes", QuickOpenView.stripKnownExtension("5_4_storage_classes.pdf", "pdf"))
+    assertEquals("Lecture.v2.1", QuickOpenView.stripKnownExtension("Lecture.v2.1.ODP", "odp"))
+    assertEquals("Ch 1.2 Notes", QuickOpenView.stripKnownExtension("Ch 1.2 Notes", "pdf"))
+    assertEquals("v2.1 Spec", QuickOpenView.stripKnownExtension("v2.1 Spec", "docx"))
+  }
+
+  @Test
+  fun htmlEscapeFastPathReturnsSameInstanceWhenPlainAndEscapesSpecialChars() {
+    val plain = "Optical Fibre Attenuation 10 dB/km"
+    assertTrue(OoxmlHelper.htmlEscape(plain) === plain)
+    assertEquals("A &amp; B &lt;C&gt; &quot;D&quot; &#39;E&#39;", OoxmlHelper.htmlEscape("A & B <C> \"D\" 'E'"))
+    assertEquals("0.05", OoxmlHelper.fmt(0.05))
+    assertEquals("0.005", OoxmlHelper.fmt(0.005))
+    assertEquals("-0.5", OoxmlHelper.fmt(-0.5))
+  }
 }

@@ -213,4 +213,14 @@ class ReaderPrefsAndSettingsTest {
       assertEquals(mode, ReaderDatabase.decodeReadingMode(code))
     }
   }
+
+  @Test
+  fun countBookmarksFastMatchesParseBookmarksWithoutAllocatingLists() {
+    assertEquals(0, ReaderDatabase.countBookmarksFast(null))
+    assertEquals(0, ReaderDatabase.countBookmarksFast(""))
+    assertEquals(0, ReaderDatabase.countBookmarksFast("   "))
+    assertEquals(1, ReaderDatabase.countBookmarksFast("5"))
+    assertEquals(4, ReaderDatabase.countBookmarksFast("0, 3, 12, 42"))
+    assertEquals(3, ReaderDatabase.countBookmarksFast("1,,7,9,"))
+  }
 }

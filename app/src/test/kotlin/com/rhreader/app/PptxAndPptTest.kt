@@ -337,4 +337,226 @@ class PptxAndPptTest {
     val contHtml = compiled.renderForWebView(ReadingMode.WHITE, singlePageMode = false)
     assertTrue(contHtml.contains("content-visibility: auto"))
   }
+
+  @Test
+  fun pptxPreservesCroppedImagesFlipsMasterDecorConnectorsTableGridHangingIndentsAndAlpha() {
+    val file = tempFolder.newFile("precision_deck.pptx")
+    val tinyPng = byteArrayOf(
+      0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+      0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x02, 0x00, 0x00, 0x00, 0x90.toByte(), 0x77, 0x53, 0xDE.toByte(),
+    )
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, body: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(body.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="12192000" cy="6858000"/>
+          </p:presentation>""".trimIndent(),
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""".trimIndent(),
+      )
+      put(
+        "ppt/slideMasters/slideMaster1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="TopAccentBar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr>
+                  <a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="182880"/></a:xfrm>
+                  <a:solidFill><a:srgbClr val="6D1226"/></a:solidFill>
+                </p:spPr>
+              </p:sp>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="3" name="MasterBody"/><p:cNvSpPr/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="914400" y="1371600"/><a:ext cx="10058400" cy="4572000"/></a:xfrm></p:spPr>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sldMaster>""".trimIndent(),
+      )
+      put(
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>""",
+      )
+      put(
+        "ppt/slideLayouts/slideLayout1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="4" name="BodyNoXfrm"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
+                <p:spPr/>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sldLayout>""".trimIndent(),
+      )
+      put(
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+          </Relationships>""".trimIndent(),
+      )
+      put(
+        "ppt/slides/_rels/slide1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+            <Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/photo.png"/>
+          </Relationships>""".trimIndent(),
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                 xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="5" name="InheritedBody"/><p:cNvSpPr/><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr>
+                <p:spPr/>
+                <p:txBody>
+                  <a:bodyPr/>
+                  <a:p>
+                    <a:pPr marL="274320" indent="-274320"><a:buChar char="•"/></a:pPr>
+                    <a:r><a:t>Hanging Bullet</a:t></a:r>
+                  </a:p>
+                </p:txBody>
+              </p:sp>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="6" name="Scrim"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr>
+                  <a:xfrm><a:off x="0" y="4572000"/><a:ext cx="6096000" cy="914400"/></a:xfrm>
+                  <a:solidFill><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:solidFill>
+                </p:spPr>
+              </p:sp>
+              <p:pic>
+                <p:nvPicPr><p:cNvPr id="7" name="CroppedAvatar"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
+                <p:blipFill>
+                  <a:blip r:embed="rIdImg"/>
+                  <a:srcRect l="25000" t="0" r="25000" b="0"/>
+                </p:blipFill>
+                <p:spPr>
+                  <a:xfrm flipH="1"><a:off x="6096000" y="914400"/><a:ext cx="2743200" cy="2743200"/></a:xfrm>
+                  <a:prstGeom prst="ellipse"/>
+                </p:spPr>
+              </p:pic>
+              <p:cxnSp>
+                <p:nvCxnSpPr><p:cNvPr id="8" name="Divider"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>
+                <p:spPr>
+                  <a:xfrm><a:off x="914400" y="1100000"/><a:ext cx="9144000" cy="0"/></a:xfrm>
+                  <a:ln w="19050"><a:solidFill><a:srgbClr val="334155"/></a:solidFill></a:ln>
+                </p:spPr>
+              </p:cxnSp>
+              <p:graphicFrame>
+                <p:xfrm><a:off x="914400" y="5486400"/><a:ext cx="9144000" cy="914400"/></p:xfrm>
+                <a:graphic><a:graphicData><a:tbl>
+                  <a:tblGrid><a:gridCol w="2286000"/><a:gridCol w="6858000"/></a:tblGrid>
+                  <a:tr h="457200">
+                    <a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>ID</a:t></a:r></a:p></a:txBody></a:tc>
+                    <a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>Details</a:t></a:r></a:p></a:txBody></a:tc>
+                  </a:tr>
+                </a:tbl></a:graphicData></a:graphic>
+              </p:graphicFrame>
+            </p:spTree></p:cSld>
+          </p:sld>""".trimIndent(),
+      )
+      zos.putNextEntry(ZipEntry("ppt/media/photo.png"))
+      zos.write(tinyPng)
+      zos.closeEntry()
+    }
+
+    val html = PptxToHtml.compile(file).renderForWebView(ReadingMode.WHITE)
+    // Master decorative bar rendered
+    assertTrue(html.contains("#6D1226"))
+    // Layout idx="1" inherited master type="body" box (left = 1in / 13.333in = 7.5%)
+    assertTrue(html.contains("left:7.5%;"))
+    // Hanging indent preserved
+    assertTrue(html.contains("text-indent:-"))
+    // Translucent alpha scrim preserved as rgba(0,0,0,0.4)
+    assertTrue(html.contains("rgba(0,0,0,0.4)"))
+    // Cropped + flipped + circular avatar image
+    assertTrue(html.contains("class=\"pic-wrap\""))
+    assertTrue(html.contains("border-radius:50%;"))
+    assertTrue(html.contains("scaleX(-1)"))
+    assertTrue(html.contains("width:200%;"))
+    // Connector SVG line rendered
+    assertTrue(html.contains("class=\"cxn-svg\""))
+    // Table colgroup widths (25% / 75%)
+    assertTrue(html.contains("<col style=\"width:25%\"/>"))
+    assertTrue(html.contains("<col style=\"width:75%\"/>"))
+  }
+
+  @Test
+  fun wingdingsAndSymbolBulletsNormalizeToCrispUnicodeGlyphs() {
+    assertEquals("•", PptxToHtml.normalizeBulletGlyph("l", "Wingdings"))
+    assertEquals("▪", PptxToHtml.normalizeBulletGlyph("§", "Wingdings"))
+    assertEquals("▫", PptxToHtml.normalizeBulletGlyph("q", "Wingdings"))
+    assertEquals("❖", PptxToHtml.normalizeBulletGlyph("v", "Wingdings"))
+    assertEquals("✓", PptxToHtml.normalizeBulletGlyph("ü", "Wingdings"))
+    assertEquals("➔", PptxToHtml.normalizeBulletGlyph("Ø", "Wingdings"))
+    assertEquals("•", PptxToHtml.normalizeBulletGlyph("", "Symbol"))
+    assertEquals("•", PptxToHtml.normalizeBulletGlyph("•", "Arial"))
+    assertEquals("→", PptxToHtml.normalizeBulletGlyph("→", null))
+  }
+
+  @Test
+  fun literalSlidePlaceholderTokensInsideSlideTextAreNeverMutated() {
+    val file = tempFolder.newFile("literal_tokens.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, body: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(body.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+          <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+          <p:sldSz cx="12192000" cy="6858000"/>
+        </p:presentation>""".trimIndent(),
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+        </Relationships>""".trimIndent(),
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+        <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+               xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree>
+            <p:sp>
+              <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="9144000" cy="914400"/></a:xfrm></p:spPr>
+              <p:txBody><a:bodyPr/><a:p><a:r><a:t>Macro __SLIDE_IDX__ / __SLIDE_TOTAL__</a:t></a:r></a:p></p:txBody>
+            </p:sp>
+          </p:spTree></p:cSld>
+        </p:sld>""".trimIndent(),
+      )
+    }
+    val html = PptxToHtml.compile(file).renderForWebView(ReadingMode.WHITE)
+    assertTrue(html.contains("Slide 1 / 1"))
+    assertTrue(html.contains("Macro __SLIDE_IDX__ / __SLIDE_TOTAL__"))
+  }
 }

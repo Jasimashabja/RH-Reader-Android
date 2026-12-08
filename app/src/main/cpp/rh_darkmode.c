@@ -1155,19 +1155,32 @@ int rh_apply_paper_mode_rgba8888(
         return 1;
     }
 
-    /* 4-pixel unrolled zero-branch LUT sweep (~1.6-2x faster than scalar pixel loop). */
+    /* 4-pixel unrolled zero-branch LUT sweep with packed 32-bit stores (4x fewer memory writes). */
     const uint8_t * restrict lut_r = RH_PAPER_LUT_R;
     const uint8_t * restrict lut_g = RH_PAPER_LUT_G;
     const uint8_t * restrict lut_b = RH_PAPER_LUT_B;
     for (uint32_t y = 0; y < height; ++y) {
         uint8_t * restrict p = pixels + (size_t)y * (size_t)stride;
         uint32_t x = 0;
+#if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+        for (; x + 4u <= width; x += 4u, p += 16u) {
+            const uint32_t w0 = (uint32_t)lut_r[p[0]]  | ((uint32_t)lut_g[p[1]]  << 8u) | ((uint32_t)lut_b[p[2]]  << 16u) | 0xFF000000u;
+            const uint32_t w1 = (uint32_t)lut_r[p[4]]  | ((uint32_t)lut_g[p[5]]  << 8u) | ((uint32_t)lut_b[p[6]]  << 16u) | 0xFF000000u;
+            const uint32_t w2 = (uint32_t)lut_r[p[8]]  | ((uint32_t)lut_g[p[9]]  << 8u) | ((uint32_t)lut_b[p[10]] << 16u) | 0xFF000000u;
+            const uint32_t w3 = (uint32_t)lut_r[p[12]] | ((uint32_t)lut_g[p[13]] << 8u) | ((uint32_t)lut_b[p[14]] << 16u) | 0xFF000000u;
+            memcpy(p,       &w0, 4u);
+            memcpy(p + 4u,  &w1, 4u);
+            memcpy(p + 8u,  &w2, 4u);
+            memcpy(p + 12u, &w3, 4u);
+        }
+#else
         for (; x + 4u <= width; x += 4u, p += 16u) {
             p[0]  = lut_r[p[0]];  p[1]  = lut_g[p[1]];  p[2]  = lut_b[p[2]];  p[3]  = 255u;
             p[4]  = lut_r[p[4]];  p[5]  = lut_g[p[5]];  p[6]  = lut_b[p[6]];  p[7]  = 255u;
             p[8]  = lut_r[p[8]];  p[9]  = lut_g[p[9]];  p[10] = lut_b[p[10]]; p[11] = 255u;
             p[12] = lut_r[p[12]]; p[13] = lut_g[p[13]]; p[14] = lut_b[p[14]]; p[15] = 255u;
         }
+#endif
         for (; x < width; ++x, p += 4u) {
             p[0] = lut_r[p[0]];
             p[1] = lut_g[p[1]];

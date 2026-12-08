@@ -475,7 +475,7 @@ internal object PdfDarkModeProcessor {
     for ((ri, gr) in gridRects.withIndex()) {
       val snapped = snapPhotoRect(bitmap, rowBuf, width, height, block, bgR, bgG, bgB, gr)
       pxRects.add(snapped)
-      pxDimMul[ri] = computeRectDimFactor(bitmap, snapped)
+      pxDimMul[ri] = computeRectDimFactor(bitmap, rowBuf, snapped)
     }
 
     // Build halo-free cell map only when irregular non-rectangular shapes also exist.
@@ -638,6 +638,7 @@ internal object PdfDarkModeProcessor {
 
   private fun countColNonPaper(
     bitmap: Bitmap,
+    colBuf: IntArray,
     x: Int,
     y0: Int,
     y1: Int,
@@ -647,10 +648,12 @@ internal object PdfDarkModeProcessor {
     samples: Int,
   ): Int {
     val span = (y1 - y0).coerceAtLeast(0)
+    val len = span + 1
+    bitmap.getPixels(colBuf, 0, 1, x, y0, 1, len)
     var hits = 0
     for (i in 0 until samples) {
-      val y = y0 + if (samples > 1) (span * i) / (samples - 1) else 0
-      val px = bitmap.getPixel(x, y)
+      val off = if (samples > 1) (span * i) / (samples - 1) else 0
+      val px = colBuf[off]
       val r = (px ushr 16) and 0xFF
       val g = (px ushr 8) and 0xFF
       val b = px and 0xFF
@@ -670,6 +673,7 @@ internal object PdfDarkModeProcessor {
     bgB: Int,
     gr: PhotoRect,
   ): PhotoRect {
+    val colBuf = IntArray(height)
     var px0 = gr.x0 * block
     var py0 = gr.y0 * block
     var px1 = minOf(width - 1, (gr.x1 + 1) * block - 1)
@@ -699,26 +703,26 @@ internal object PdfDarkModeProcessor {
       }
     }
 
-    if (countColNonPaper(bitmap, px0, py0, py1, bgR, bgG, bgB, 32) >= 4) {
+    if (countColNonPaper(bitmap, colBuf, px0, py0, py1, bgR, bgG, bgB, 32) >= 4) {
       var steps = 0
-      while (px0 > 0 && steps < block && countColNonPaper(bitmap, px0 - 1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
+      while (px0 > 0 && steps < block && countColNonPaper(bitmap, colBuf, px0 - 1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
         px0--; steps++
       }
     } else {
       var steps = 0
-      while (px0 < px1 && steps < block && countColNonPaper(bitmap, px0, py0, py1, bgR, bgG, bgB, 48) < 2) {
+      while (px0 < px1 && steps < block && countColNonPaper(bitmap, colBuf, px0, py0, py1, bgR, bgG, bgB, 48) < 2) {
         px0++; steps++
       }
     }
 
-    if (countColNonPaper(bitmap, px1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
+    if (countColNonPaper(bitmap, colBuf, px1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
       var steps = 0
-      while (px1 + 1 < width && steps < block && countColNonPaper(bitmap, px1 + 1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
+      while (px1 + 1 < width && steps < block && countColNonPaper(bitmap, colBuf, px1 + 1, py0, py1, bgR, bgG, bgB, 32) >= 4) {
         px1++; steps++
       }
     } else {
       var steps = 0
-      while (px1 > px0 && steps < block && countColNonPaper(bitmap, px1, py0, py1, bgR, bgG, bgB, 48) < 2) {
+      while (px1 > px0 && steps < block && countColNonPaper(bitmap, colBuf, px1, py0, py1, bgR, bgG, bgB, 48) < 2) {
         px1--; steps++
       }
     }
@@ -768,16 +772,17 @@ internal object PdfDarkModeProcessor {
     return (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
   }
 
-  private fun computeRectDimFactor(bitmap: Bitmap, r: PhotoRect): Int {
+  private fun computeRectDimFactor(bitmap: Bitmap, rowBuf: IntArray, r: PhotoRect): Int {
     val w = (r.x1 - r.x0 + 1).coerceAtLeast(1)
     val h = (r.y1 - r.y0 + 1).coerceAtLeast(1)
     var lumaSum = 0
     var count = 0
     for (sy in 0 until 8) {
       val py = r.y0 + if (h > 1) ((h - 1) * sy) / 7 else 0
+      bitmap.getPixels(rowBuf, 0, w, r.x0, py, w, 1)
       for (sx in 0 until 8) {
-        val px = r.x0 + if (w > 1) ((w - 1) * sx) / 7 else 0
-        val argb = bitmap.getPixel(px, py)
+        val off = if (w > 1) ((w - 1) * sx) / 7 else 0
+        val argb = rowBuf[off]
         val rr = (argb ushr 16) and 0xFF
         val gg = (argb ushr 8) and 0xFF
         val bb = argb and 0xFF
@@ -798,31 +803,43 @@ internal object PdfDarkModeProcessor {
     val expG = (bgG * dimMul) ushr 8
     val expB = (bgB * dimMul) ushr 8
     val obsidian = (0xFF shl 24) or (14 shl 16) or (16 shl 8) or 22
+    val patch = IntArray(maxR * maxR)
 
     for (corner in 0 until 4) {
-      val cx0 = if ((corner and 1) != 0) r.x1 else r.x0
-      val cy0 = if ((corner and 2) != 0) r.y1 else r.y0
-      val cp = bitmap.getPixel(cx0, cy0)
+      val rightSide = (corner and 1) != 0
+      val bottomSide = (corner and 2) != 0
+      val patchX = if (rightSide) r.x1 - maxR + 1 else r.x0
+      val patchY = if (bottomSide) r.y1 - maxR + 1 else r.y0
+      bitmap.getPixels(patch, 0, maxR, patchX, patchY, maxR, maxR)
+
+      val cornerIdx = (if (bottomSide) maxR - 1 else 0) * maxR + (if (rightSide) maxR - 1 else 0)
+      val cp = patch[cornerIdx]
       if (abs(((cp ushr 16) and 0xFF) - expR) > 10 ||
         abs(((cp ushr 8) and 0xFF) - expG) > 10 ||
         abs((cp and 0xFF) - expB) > 10
       ) {
         continue
       }
+      var modified = false
       for (dy in 0 until maxR) {
-        val py = if ((corner and 2) != 0) r.y1 - dy else r.y0 + dy
+        val ly = if (bottomSide) maxR - 1 - dy else dy
+        val rowOff = ly * maxR
         for (dx in 0 until (maxR - dy)) {
-          val px = if ((corner and 1) != 0) r.x1 - dx else r.x0 + dx
-          val p = bitmap.getPixel(px, py)
+          val lx = if (rightSide) maxR - 1 - dx else dx
+          val p = patch[rowOff + lx]
           if (abs(((p ushr 16) and 0xFF) - expR) <= 10 &&
             abs(((p ushr 8) and 0xFF) - expG) <= 10 &&
             abs((p and 0xFF) - expB) <= 10
           ) {
-            bitmap.setPixel(px, py, obsidian)
+            patch[rowOff + lx] = obsidian
+            modified = true
           } else {
             break
           }
         }
+      }
+      if (modified) {
+        bitmap.setPixels(patch, 0, maxR, patchX, patchY, maxR, maxR)
       }
     }
   }

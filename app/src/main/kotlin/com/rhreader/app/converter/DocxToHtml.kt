@@ -13,6 +13,7 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.Locale
 
 /**
  * Streaming pure-Kotlin OOXML .docx -> styled HTML converter using Android's XmlPullParser.
@@ -35,6 +36,7 @@ object DocxToHtml {
     )
 
     private data class NumLevel(val format: String, val isOrdered: Boolean)
+    private class DocxMediaCtx(val docPath: String, val zipIndex: Map<String, ZipEntry>, val store: OoxmlMediaStore)
 
     fun convertToHtml(file: File, darkMode: Boolean): String = compile(file).render(darkMode)
 
@@ -59,7 +61,7 @@ object DocxToHtml {
             val styles = loadStyles(zip, zipIndex)
             val resolvedCache = HashMap<String, StyleInfo>()
             val numbering = loadNumbering(zip, zipIndex)
-            val mediaStore = OoxmlMediaStore()
+            val mediaStore = DocxMediaCtx(docPath, zipIndex, OoxmlMediaStore())
 
             val bodySb = StringBuilder(32768)
             val listStack = ArrayDeque<Triple<String, String, Int>>()
@@ -98,7 +100,7 @@ object DocxToHtml {
 
             val css = "* { box-sizing: border-box; } html, body { margin: 0; max-width: 720px; margin: 0 auto; padding: 16px 18px 64px 18px; color: #181a1f; background: #ffffff; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; font-size: 15.5px; line-height: 1.5; overflow-wrap: break-word; word-wrap: break-word; } p { margin: 0 0 8px 0; } h1, h2, h3, h4, h5, h6 { color: #0f172a; line-height: 1.26; margin: 16px 0 6px 0; } h1 { font-size: 23px; font-weight: 700; color: #1e3a5f; } h2 { font-size: 19px; font-weight: 700; color: #1e3a5f; } h3 { font-size: 16.5px; font-weight: 700; color: #2b4c7e; } h4 { font-size: 15.5px; font-weight: 600; color: #334155; } p.doc-title { font-size: 26px; font-weight: 700; color: #0f172a; margin-bottom: 4px; line-height: 1.2; } p.doc-subtitle { font-size: 16px; color: #475569; margin-bottom: 14px; } .doc-math { font-style: italic; font-family: Georgia, serif; } p.doc-quote { border-left: 3px solid #9C8468; padding: 6px 12px; margin: 8px 0; color: #475569; background: #f8fafc; font-style: italic; } ul, ol { margin: 4px 0 8px 0; padding-left: 22px; } li { margin: 3px 0; } .tbl-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 10px 0 12px 0; } table { border-collapse: collapse; width: 100%; font-size: 14px; } td:not(.tc-dark), th:not(.tc-dark) { border: 1px solid #cbd5e1; padding: 6px 8px; vertical-align: top; text-align: left; } td.tc-dark, th.tc-dark { border: 1px solid #334155; padding: 6px 8px; vertical-align: top; text-align: left; } th { font-weight: 700; background: #f1f5f9; } td.tc-dark, th.tc-dark, td.tc-dark p, th.tc-dark p, td.tc-dark span:not(.c-accent), th.tc-dark span:not(.c-accent) { color: #f8fafc; } img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 3px; } a { color: #1d4ed8; text-decoration: underline; } .page-break { border-top: 1px dashed #cbd5e1; margin: 18px 0; height: 0; }"
 
-            return CompiledHtml(title = file.nameWithoutExtension, css = css, bodyHtml = bodySb.toString(), isSlideDeck = false, mediaAssets = mediaStore.snapshotAssets())
+            return CompiledHtml(title = file.nameWithoutExtension, css = css, bodyHtml = bodySb.toString(), isSlideDeck = false, mediaAssets = mediaStore.store.snapshotAssets())
         }
     }
 
@@ -110,7 +112,7 @@ object DocxToHtml {
         styles: Map<String, StyleInfo>,
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
-        mediaStore: OoxmlMediaStore,
+        mediaStore: DocxMediaCtx,
         listStack: ArrayDeque<Triple<String, String, Int>>,
         nestingDepth: Int = 0,
         closeListsDownTo: (Int) -> Unit,
@@ -146,7 +148,7 @@ object DocxToHtml {
         styles: Map<String, StyleInfo>,
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
-        mediaStore: OoxmlMediaStore,
+        mediaStore: DocxMediaCtx,
         listStack: ArrayDeque<Triple<String, String, Int>>,
         closeListsDownTo: (Int) -> Unit,
     ) {
@@ -379,13 +381,14 @@ object DocxToHtml {
         zip: ZipFile,
         rels: Map<String, OoxmlRel>,
         pStyle: StyleInfo,
-        mediaStore: OoxmlMediaStore,
+        mediaStore: DocxMediaCtx,
     ): Boolean {
         val rDepth = p.depth
         var bold = pStyle.bold ?: false
         var italic = pStyle.italic ?: false
         var underline = false
         var strike = false
+        var vanished = false
         var vert: String? = null
         var color = pStyle.color
         var highlight: String? = null
@@ -441,6 +444,7 @@ object DocxToHtml {
                                 underline = uVal != "none"
                             }
                             "strike", "dstrike" -> strike = isToggleOn(p)
+                            "vanish", "webHidden" -> vanished = isToggleOn(p)
                             "vertAlign" -> vert = attrAnyNs(p, "val")
                             "color" -> color = normalizeHex(attrAnyNs(p, "val")) ?: color
                             "highlight" -> highlight = attrAnyNs(p, "val")
@@ -449,11 +453,12 @@ object DocxToHtml {
                         }
                     }
                 }
-                "t" -> textBuf.append(htmlEscape(safeNextText(p)))
+                "t" -> if (vanished) skipElement(p) else textBuf.append(htmlEscape(safeNextText(p)))
                 "tab" -> textBuf.append("&emsp;&emsp;")
                 "cr" -> textBuf.append("<br/>")
                 "noBreakHyphen" -> textBuf.append("&#8209;")
                 "softHyphen" -> Unit
+                "instrText", "delText" -> skipElement(p)
                 "sym" -> {
                     val code = attrAnyNs(p, "char")?.toIntOrNull(16)
                     if (code != null && code in 32..0xFFFF) {
@@ -504,7 +509,7 @@ object DocxToHtml {
         inner: StringBuilder,
         zip: ZipFile,
         rels: Map<String, OoxmlRel>,
-        mediaStore: OoxmlMediaStore,
+        mediaStore: DocxMediaCtx,
     ) {
         val dDepth = p.depth
         var relId: String? = null
@@ -547,7 +552,7 @@ object DocxToHtml {
         inner: StringBuilder,
         zip: ZipFile,
         rels: Map<String, OoxmlRel>,
-        mediaStore: OoxmlMediaStore,
+        mediaStore: DocxMediaCtx,
     ) {
         val dDepth = p.depth
         var relId: String? = null
@@ -566,11 +571,11 @@ object DocxToHtml {
         inner: StringBuilder,
         zip: ZipFile,
         rels: Map<String, OoxmlRel>,
-        mediaStore: OoxmlMediaStore,
+        mediaStore: DocxMediaCtx,
     ) {
         val rel = rels[relId] ?: return
-        val zipPath = OoxmlHelper.resolveZipPath("word/document.xml", rel.target)
-        val uri = OoxmlHelper.getMediaAssetUrl(zip, zipPath, mediaStore) ?: return
+        val zipPath = OoxmlHelper.resolveZipPath(mediaStore.docPath, rel.target)
+        val uri = OoxmlHelper.getMediaAssetUrl(zip, zipPath, mediaStore.store, mediaStore.zipIndex) ?: return
         inner.append("<img loading=\"lazy\" decoding=\"async\" src=\"").append(uri).append("\" />")
     }
 
@@ -582,7 +587,7 @@ object DocxToHtml {
         styles: Map<String, StyleInfo>,
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
-        mediaStore: OoxmlMediaStore,
+        mediaStore: DocxMediaCtx,
         nestingDepth: Int = 0,
     ) {
         if (nestingDepth >= MAX_NESTING_DEPTH) {
@@ -633,7 +638,7 @@ object DocxToHtml {
         styles: Map<String, StyleInfo>,
         resolvedCache: MutableMap<String, StyleInfo>,
         numbering: Map<Pair<String, Int>, NumLevel>,
-        mediaStore: OoxmlMediaStore,
+        mediaStore: DocxMediaCtx,
         nestingDepth: Int = 0,
     ) {
         if (nestingDepth >= MAX_NESTING_DEPTH) {
@@ -889,7 +894,7 @@ object DocxToHtml {
 
     private fun normalizeHex(raw: String?): String? = OoxmlHelper.normalizeHex(raw)
 
-    private fun mapHighlight(hl: String): String = when (hl.lowercase()) {
+    private fun mapHighlight(hl: String): String = when (hl.lowercase(Locale.ROOT)) {
         "yellow" -> "#fef08a"
         "green" -> "#bbf7d0"
         "cyan" -> "#a5f3fc"

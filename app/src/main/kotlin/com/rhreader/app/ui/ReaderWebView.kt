@@ -19,6 +19,7 @@ import com.rhreader.app.converter.MediaAsset
 import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import java.util.Locale
 
 /**
  * Offline hardened WebView for DOCX, PPTX, DOC, PPT, XLSX, Markdown, CSV, RTF, and TXT documents:
@@ -52,6 +53,9 @@ internal class ReaderWebView(
   private var currentTextZoomPct = 100
   private var activeFindQuery: String? = null
   private var activeFindCallback: ((Int, Int) -> Unit)? = null
+  private var pendingScrollRunnable: Runnable? = null
+  private var pendingScrollRetryRunnable: Runnable? = null
+  private var pendingFindRunnable: Runnable? = null
 
   // Scale tracking for zoom-aware double-tap & single-slide swipe gating
   private var baseScale = 0f
@@ -173,7 +177,11 @@ internal class ReaderWebView(
               }
               return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             }
-            return null
+            if (path == "/" || path.isEmpty()) return null
+            if (path == "/favicon.ico") {
+              return WebResourceResponse("image/x-icon", null, 204, "No Content", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+            }
+            return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
           }
           // Enforce strict 100% offline subresource isolation (block external trackers/images).
           if (uri.scheme == "http" || uri.scheme == "https") {
@@ -203,7 +211,7 @@ internal class ReaderWebView(
           if (targetUri.host == "rh.local" && !targetUri.fragment.isNullOrEmpty()) {
             return false
           }
-          val scheme = targetUri.scheme?.lowercase()
+          val scheme = targetUri.scheme?.lowercase(Locale.ROOT)
           if ((scheme == "http" || scheme == "https" || scheme == "mailto") && targetUri.host != "rh.local") {
             runCatching {
               context.startActivity(
@@ -224,14 +232,16 @@ internal class ReaderWebView(
           if (!isSingleSlideMode && (restoreFraction != null || (restorePos != null && restorePos > 0))) {
             pendingScrollFraction = null
             pendingScrollY = null
-            postDelayed({
+            val firstStep = Runnable {
+              pendingScrollRunnable = null
               if (destroyed || !isAttachedToWindow || loadGeneration != finishedGen) {
                 if (loadGeneration == finishedGen) isRestoringScroll = false
-                return@postDelayed
+                return@Runnable
               }
               val (target, actual) = applyTargetScroll(restoreFraction, restorePos)
               if (target > 0 && actual < target - 24) {
-                postDelayed({
+                val retryStep = Runnable {
+                  pendingScrollRetryRunnable = null
                   if (!destroyed && isAttachedToWindow && loadGeneration == finishedGen) {
                     applyTargetScroll(restoreFraction, target)
                     isRestoringScroll = false
@@ -239,12 +249,16 @@ internal class ReaderWebView(
                   } else if (loadGeneration == finishedGen) {
                     isRestoringScroll = false
                   }
-                }, 80L)
+                }
+                pendingScrollRetryRunnable = retryStep
+                postDelayed(retryStep, 80L)
               } else {
                 isRestoringScroll = false
                 notifyRestoredPosition()
               }
-            }, 24L)
+            }
+            pendingScrollRunnable = firstStep
+            postDelayed(firstStep, 24L)
           } else {
             isRestoringScroll = false
             if (isSingleSlideMode) {
@@ -256,11 +270,14 @@ internal class ReaderWebView(
           val pendingFind = activeFindQuery
           val pendingCb = activeFindCallback
           if (!pendingFind.isNullOrEmpty() && pendingCb != null && loadGeneration == finishedGen) {
-            postDelayed({
+            val findStep = Runnable {
+              pendingFindRunnable = null
               if (!destroyed && loadGeneration == finishedGen && activeFindQuery == pendingFind) {
                 findText(pendingFind, pendingCb)
               }
-            }, 60L)
+            }
+            pendingFindRunnable = findStep
+            postDelayed(findStep, 60L)
           }
         }
       }
@@ -271,6 +288,15 @@ internal class ReaderWebView(
       lastKnownScrollFraction = progress
       onScrollChangedCallback(nextY, progress)
     }
+  }
+
+  private fun cancelPendingCallbacks() {
+    pendingScrollRunnable?.let { removeCallbacks(it) }
+    pendingScrollRunnable = null
+    pendingScrollRetryRunnable?.let { removeCallbacks(it) }
+    pendingScrollRetryRunnable = null
+    pendingFindRunnable?.let { removeCallbacks(it) }
+    pendingFindRunnable = null
   }
 
   val maxVerticalScroll: Int
@@ -312,7 +338,7 @@ internal class ReaderWebView(
       else -> null
     }
 
-    removeCallbacks(null)
+    cancelPendingCallbacks()
     animate().cancel()
     loadGeneration++
     baseScale = 0f
@@ -361,9 +387,26 @@ internal class ReaderWebView(
     }
   }
 
+  override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+    super.onSizeChanged(w, h, ow, oh)
+    if (ow > 0 && w != ow) {
+      // Orientation/viewport width change recalibrates WebView baseline zoom scale.
+      baseScale = 0f
+      currentScale = 0f
+    }
+  }
+
   private fun recycleSwipeVelocityTracker() {
     swipeVelocityTracker?.recycle()
     swipeVelocityTracker = null
+  }
+
+  private fun trackRawMovement(event: MotionEvent) {
+    val vt = swipeVelocityTracker ?: return
+    val rawCopy = MotionEvent.obtain(event)
+    rawCopy.setLocation(event.rawX, event.rawY)
+    vt.addMovement(rawCopy)
+    rawCopy.recycle()
   }
 
   override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -372,12 +415,12 @@ internal class ReaderWebView(
       blockDoubleTapStream = false
       isSwipingSlide = false
       swipeMultiTouch = false
-      swipeDownX = event.x
-      swipeDownY = event.y
+      swipeDownX = event.rawX
+      swipeDownY = event.rawY
       if (isSingleSlideMode && onSlideSwipeCallback != null) {
         if (swipeVelocityTracker == null) swipeVelocityTracker = VelocityTracker.obtain()
         swipeVelocityTracker?.clear()
-        swipeVelocityTracker?.addMovement(event)
+        trackRawMovement(event)
       }
     } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
       swipeMultiTouch = true
@@ -400,14 +443,19 @@ internal class ReaderWebView(
     // Native horizontal swipe-to-change-slide when in Single-Slide Focus mode at 1.0x zoom!
     val swipeCb = onSlideSwipeCallback
     if (isSingleSlideMode && swipeCb != null && !isZoomedIn() && !swipeMultiTouch && width > 0) {
-      swipeVelocityTracker?.addMovement(event)
+      if (action != MotionEvent.ACTION_DOWN) trackRawMovement(event)
       when (action) {
         MotionEvent.ACTION_MOVE -> {
-          val dx = event.x - swipeDownX
-          val dy = event.y - swipeDownY
+          val dx = event.rawX - swipeDownX
+          val dy = event.rawY - swipeDownY
           if (!isSwipingSlide && abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.35f) {
             isSwipingSlide = true
             animate().cancel()
+            // Release Blink's pending press/long-press timer cleanly once before dragging the slide.
+            val cancel = MotionEvent.obtain(event)
+            cancel.action = MotionEvent.ACTION_CANCEL
+            super.onTouchEvent(cancel)
+            cancel.recycle()
           }
           if (isSwipingSlide) {
             translationX = dx * 0.42f
@@ -417,7 +465,7 @@ internal class ReaderWebView(
         MotionEvent.ACTION_UP -> {
           if (isSwipingSlide) {
             isSwipingSlide = false
-            val dx = event.x - swipeDownX
+            val dx = event.rawX - swipeDownX
             var vx = 0f
             swipeVelocityTracker?.let { vt ->
               vt.computeCurrentVelocity(1000, maxFlingVel)
@@ -503,7 +551,7 @@ internal class ReaderWebView(
     activeFindQuery = null
     activeFindCallback = null
     recycleSwipeVelocityTracker()
-    removeCallbacks(null)
+    cancelPendingCallbacks()
     setFindListener(null)
     runCatching { clearMatches() }
     setOnScrollChangeListener(null)

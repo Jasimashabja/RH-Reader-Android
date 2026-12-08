@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.RenderEffect
 import android.graphics.Shader
-import android.graphics.Typeface
 import android.os.Build
 import android.net.Uri
 import android.os.Handler
@@ -20,11 +19,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.rhreader.app.ReadingMode
 import com.rhreader.app.converter.CompiledHtml
+import com.rhreader.app.converter.OdpToHtml
 import com.rhreader.app.converter.OoxmlHelper
 import com.rhreader.app.converter.DocxToHtml
 import com.rhreader.app.converter.LegacyOfficeToHtml
 import com.rhreader.app.converter.PptxToHtml
 import com.rhreader.app.converter.XlsxToHtml
+import com.rhreader.app.data.DocumentUnavailableException
+import com.rhreader.app.data.LocalDocumentProvider
 import com.rhreader.app.data.PdfLayoutDefault
 import com.rhreader.app.data.ReaderDatabase
 import com.rhreader.app.data.ReaderPrefs
@@ -32,14 +34,18 @@ import com.rhreader.app.data.SavedDocumentState
 import com.rhreader.app.pdf.OpenedPdfHandle
 import com.rhreader.app.pdf.PdfDocumentController
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
+import java.util.Locale
 
 /** Pure timestamp-free key so HUD fades/taps never trigger spurious SQLite writes. */
 private data class PersistedReadingKey(
@@ -68,8 +74,11 @@ internal class ReaderView(
   private val prefs: ReaderPrefs,
   private val isSystemNight: Boolean,
   private val database: ReaderDatabase,
+  private val persistInHistory: Boolean = true,
   private val onSystemBarDarkChanged: (Boolean) -> Unit,
   private val onRemoveFromRecents: () -> Unit,
+  private val onFileUnavailable: (() -> Unit)? = null,
+  private val onErrorShown: (() -> Unit)? = null,
   private val onBack: () -> Unit,
 ) : FrameLayout(context) {
 
@@ -445,37 +454,35 @@ internal class ReaderView(
     val vpH = dm.heightPixels.coerceAtLeast(240)
     val hInsetPx = context.dp(16f)
 
-    // Kick off FIFO SQLite state read in parallel with native file opening.
-    val savedFuture = database.submitGetState(uriKey)
+    // Kick off FIFO SQLite state read on independent dbExecutor in parallel with ioExecutor file open.
+    val savedFuture = if (persistInHistory) database.submitGetState(uriKey) else null
+    if (savedFuture != null) activeFutures.add(savedFuture)
 
     if (isPdf) {
-      val handleRef = AtomicReference<OpenedPdfHandle?>(null)
-      val handleFuture = ioExecutor.submit<OpenedPdfHandle> {
-        val opened = PdfDocumentController.openHandle(appCtx, uri, cancelled)
-        handleRef.set(opened)
-        if (cancelled.get()) {
-          handleRef.getAndSet(null)?.close()
-          throw InterruptedException("Cancelled")
-        }
-        opened
-      }
-
-      activeFutures.add(handleFuture)
-      val coordFuture = ioExecutor.submit(Runnable {
+      val openFuture = ioExecutor.submit(Runnable {
+        var openedHandle: OpenedPdfHandle? = null
         try {
-          val saved = runCatching { savedFuture.get() }.getOrNull()
+          openedHandle = PdfDocumentController.openHandle(appCtx, uri, cancelled)
+          if (cancelled.get()) {
+            openedHandle.close()
+            return@Runnable
+          }
+          val saved = savedFuture?.let { f -> runCatching { f.get() }.getOrNull() }
+          if (cancelled.get()) {
+            openedHandle.close()
+            return@Runnable
+          }
           val restoredZoom = (saved?.zoom ?: 1f).coerceIn(1f, 4.5f)
           val restoredSingle = saved?.singlePageMode ?: defaultSinglePdf
           val restoredPage = saved?.pageIndex ?: 0
           val restoredBookmarks = saved?.bookmarks ?: emptyList()
-          // Per-document saved mode takes precedence (preserving legacy v8.8 dark_mode=1 rows losslessly).
           val effectiveMode = saved?.savedReadingMode
             ?: if (saved?.darkMode == true) ReadingMode.DARK else defaultOpenMode
 
-          handleFuture.get()
-          val handle = handleRef.getAndSet(null) ?: throw InterruptedException("Cancelled")
+          val handleToUse = openedHandle
+          openedHandle = null // Ownership transferred to finalizeWithPreRender()
           val controller = PdfDocumentController.finalizeWithPreRender(
-            handle = handle,
+            handle = handleToUse,
             initialPageHint = restoredPage,
             viewportWidthPx = vpW,
             viewportHeightPx = vpH,
@@ -500,30 +507,32 @@ internal class ReaderView(
             mountPdfViewer(controller, finalPage, restoredZoom, restoredSingle, restoredBookmarks)
           }
         } catch (_: InterruptedException) {
-          handleFuture.cancel(true)
-          handleRef.getAndSet(null)?.close()
+          openedHandle?.close()
         } catch (t: Throwable) {
-          handleFuture.cancel(true)
-          handleRef.getAndSet(null)?.close()
-          val msg = (t.cause ?: t).message ?: "Unable to open this file."
+          openedHandle?.close()
+          val root = t.cause ?: t
+          val unavailable = root is DocumentUnavailableException || t is DocumentUnavailableException
+          val msg = root.message ?: "Unable to open this file."
           if (!cancelled.get()) {
             mainHandler.post {
-              if (!cancelled.get()) showError(msg)
+              if (cancelled.get()) return@post
+              val unavailableCb = onFileUnavailable
+              if (unavailable && unavailableCb != null) {
+                unavailableCb()
+              } else {
+                showError(msg)
+              }
             }
           }
         }
       })
-      activeFutures.add(coordFuture)
+      activeFutures.add(openFuture)
     } else {
-      val compileFuture = ioExecutor.submit<CompiledHtml> {
-        compileUriToHtml(appCtx, uri, displayName, extension, cancelled)
-      }
-
-      activeFutures.add(compileFuture)
-      val coordFuture = ioExecutor.submit(Runnable {
+      val openFuture = ioExecutor.submit(Runnable {
         try {
-          val saved = runCatching { savedFuture.get() }.getOrNull()
-          val compiled = compileFuture.get()
+          val compiled = compileUriToHtml(appCtx, uri, displayName, extension, cancelled)
+          if (cancelled.get()) return@Runnable
+          val saved = savedFuture?.let { f -> runCatching { f.get() }.getOrNull() }
           if (cancelled.get()) return@Runnable
           val restoredScrollY = saved?.scrollY ?: 0
           val restoredSingle = (saved?.singlePageMode == true) && compiled.isSlideDeck && compiled.slides.isNotEmpty()
@@ -545,18 +554,25 @@ internal class ReaderView(
             mountHtmlViewer(compiled, firstHtml, effectiveMode, restoredScrollY, restoredSlide, restoredSingle)
           }
         } catch (_: InterruptedException) {
-          compileFuture.cancel(true)
+          Unit
         } catch (t: Throwable) {
-          compileFuture.cancel(true)
-          val msg = (t.cause ?: t).message ?: "Unable to open this file."
+          val root = t.cause ?: t
+          val unavailable = root is DocumentUnavailableException || t is DocumentUnavailableException
+          val msg = root.message ?: "Unable to open this file."
           if (!cancelled.get()) {
             mainHandler.post {
-              if (!cancelled.get()) showError(msg)
+              if (cancelled.get()) return@post
+              val unavailableCb = onFileUnavailable
+              if (unavailable && unavailableCb != null) {
+                unavailableCb()
+              } else {
+                showError(msg)
+              }
             }
           }
         }
       })
-      activeFutures.add(coordFuture)
+      activeFutures.add(openFuture)
     }
   }
 
@@ -792,6 +808,7 @@ internal class ReaderView(
 
     val gen = htmlRenderGen.incrementAndGet()
     if (nextSingle) {
+      scrollY = 0
       // Single-Slide Focus mode builds a tiny ~2 KB HTML fragment instantaneously (< 0.1 ms)!
       val slideHtml = compiled.renderSingleSlideForWebView(targetSlide, targetMode)
       webView?.loadDocumentHtml(
@@ -828,6 +845,7 @@ internal class ReaderView(
     val nextIdx = (currentPage + delta).coerceIn(0, compiled.slides.lastIndex)
     if (nextIdx == currentPage) return false
     currentPage = nextIdx
+    scrollY = 0
     htmlProgress = nextIdx.toFloat() / (compiled.slides.size - 1).toFloat()
     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     val slideHtml = compiled.renderSingleSlideForWebView(nextIdx, readingMode)
@@ -852,6 +870,7 @@ internal class ReaderView(
     currentPage = safeIdx
     htmlProgress = if (compiled.slides.size > 1) safeIdx.toFloat() / (compiled.slides.size - 1).toFloat() else 0f
     if (singlePageMode) {
+      scrollY = 0
       val slideHtml = compiled.renderSingleSlideForWebView(safeIdx, readingMode)
       webView?.loadDocumentHtml(
         html = slideHtml,
@@ -887,13 +906,13 @@ internal class ReaderView(
 
   private fun shareCurrentDocument() {
     runCatching {
+      val shareUri = LocalDocumentProvider.resolveShareableUri(context, uri) ?: return
       val mime = OoxmlHelper.mimeTypeForExtension(extension)
-      if (uri.scheme == "file") return
       val sendIntent = Intent(Intent.ACTION_SEND).apply {
         type = mime
-        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_STREAM, shareUri)
         putExtra(Intent.EXTRA_SUBJECT, displayName)
-        clipData = ClipData.newUri(context.contentResolver, displayName, uri)
+        clipData = ClipData.newUri(context.contentResolver, displayName, shareUri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
       val chooser = Intent.createChooser(sendIntent, "Share $displayName").apply {
@@ -919,7 +938,7 @@ internal class ReaderView(
         previousPageOneBased = lastJumpOriginPage,
         documentTitle = displayName,
         bookmarksZeroBased = bookmarks,
-        canShare = uri.scheme != "file",
+        canShare = true,
       )
     } else {
       val isDeck = compiledHtml?.isSlideDeck == true
@@ -930,7 +949,7 @@ internal class ReaderView(
         singlePageMode = singlePageMode && isDeck,
         textZoomPercent = webView?.getDocumentTextZoom() ?: prefs.officeTextScale,
         documentTitle = displayName,
-        canShare = uri.scheme != "file",
+        canShare = true,
         currentSlideOneBased = if (isDeck && totalPages > 0) currentPage + 1 else 0,
         totalSlides = if (isDeck) totalPages else 0,
       )
@@ -1026,11 +1045,11 @@ internal class ReaderView(
   }
 
   private fun buildCurrentSnapshot(): SavedDocumentState? {
-    if (!stateLoaded || hasError) return null
+    if (!persistInHistory || !stateLoaded || hasError) return null
     return SavedDocumentState(
       uriKey = uriKey,
       displayName = displayName,
-      extension = extension.lowercase(),
+      extension = extension.lowercase(Locale.ROOT),
       pageIndex = currentPage,
       totalPages = totalPages,
       scrollY = scrollY,
@@ -1044,7 +1063,7 @@ internal class ReaderView(
   }
 
   private fun schedulePersistIfChanged() {
-    if (!stateLoaded || hasError) return
+    if (!persistInHistory || !stateLoaded || hasError) return
     val key = PersistedReadingKey(
       pageIndex = currentPage,
       totalPages = totalPages,
@@ -1070,6 +1089,7 @@ internal class ReaderView(
 
   private fun showError(message: String) {
     hasError = true
+    onErrorShown?.invoke()
     activeFutures.clear()
     removeLoadingOverlay()
     mainHandler.removeCallbacks(hideHudRunnable)
@@ -1099,7 +1119,7 @@ internal class ReaderView(
         text = "Cannot Open File"
         setTextColor(primaryText)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        typeface = TypefaceMediumBold
       }
       addView(title)
 
@@ -1125,7 +1145,7 @@ internal class ReaderView(
         text = "Back"
         setTextColor(if (darkMode) 0xFF231C16.toInt() else 0xFF26201B.toInt())
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        typeface = TypefaceMediumBold
         setPadding(context.dp(20f), context.dp(10f), context.dp(20f), context.dp(10f))
         background = withRipple(roundRect(if (darkMode) 0xFFE6D6C0.toInt() else 0xFFE7DCCA.toInt(), context.dpF(12f), 0x265C4D3C, stroke1), 0x245C4D3C)
         setOnClickListener { onBack() }
@@ -1136,17 +1156,19 @@ internal class ReaderView(
         text = "Remove"
         setTextColor(removeText)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        typeface = TypefaceMedium
         setPadding(context.dp(16f), context.dp(10f), context.dp(16f), context.dp(10f))
         background = withRipple(roundRect(removeBg, context.dpF(12f), removeBorder, stroke1), 0x22FFFFFF)
         setOnClickListener { onRemoveFromRecents() }
       }
-      btnRow.addView(
-        removeBtn,
-        LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          marginStart = context.dp(10f)
-        },
-      )
+      if (persistInHistory) {
+        btnRow.addView(
+          removeBtn,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            marginStart = context.dp(10f)
+          },
+        )
+      }
 
       addView(
         btnRow,
@@ -1163,9 +1185,15 @@ internal class ReaderView(
   internal companion object {
     private const val MAX_OOXML_FILE_BYTES = 128L * 1024L * 1024L
     private val SAFE_EXT_REGEX = Regex("[^a-z0-9]")
-    val ioExecutor: ExecutorService = Executors.newCachedThreadPool { r ->
+    val ioExecutor: ExecutorService = ThreadPoolExecutor(
+      4,
+      6,
+      30L,
+      TimeUnit.SECONDS,
+      LinkedBlockingQueue(),
+    ) { r ->
       Thread(r, "rh-reader-io").apply { isDaemon = true }
-    }
+    }.apply { allowCoreThreadTimeOut(true) }
 
     fun compileUriToHtml(
       context: Context,
@@ -1174,22 +1202,24 @@ internal class ReaderView(
       extension: String,
       cancelled: AtomicBoolean,
     ): CompiledHtml {
-      val safeExt = extension.lowercase().replace(SAFE_EXT_REGEX, "").ifEmpty { "txt" }
-      val title = displayName.substringBeforeLast('.')
+      val safeExt = extension.lowercase(Locale.ROOT).replace(SAFE_EXT_REGEX, "").ifEmpty { "txt" }
+      val title = QuickOpenView.stripKnownExtension(displayName, safeExt)
 
-      val isOoxmlZip = safeExt == "docx" || safeExt == "pptx" || safeExt == "xlsx" || safeExt == "xlsm"
+      val isOoxmlZip = safeExt == "docx" || safeExt == "pptx" || safeExt == "ppsx" || safeExt == "potx" || safeExt == "pptm" || safeExt == "odp" || safeExt == "otp" || safeExt == "xlsx" || safeExt == "xlsm"
       // Zero-temp-file fast path for all streamable formats (MD, TXT, LOG, CSV, TSV, RTF, DOC, PPT).
       if (!isOoxmlZip) {
-        val localPath = if (uri.scheme == "file") uri.path else null
+        val localPath = if (uri.scheme.equals("file", ignoreCase = true)) uri.path else null
         val stream = if (localPath != null) {
           val src = File(localPath)
-          if (src.exists() && src.canRead()) src.inputStream() else error("File is unavailable.")
+          if (src.exists() && src.canRead()) src.inputStream() else throw DocumentUnavailableException("File is no longer available.")
         } else {
           try {
             context.contentResolver.openInputStream(uri)
-              ?: error("Permission expired or file is unavailable.")
+              ?: throw DocumentUnavailableException("Permission expired or file is unavailable.")
           } catch (se: SecurityException) {
-            throw IllegalStateException("Permission expired. Please re-open this file from Open Document.", se)
+            throw DocumentUnavailableException("Permission expired. Please re-open this file from Open Document.", se)
+          } catch (fnf: FileNotFoundException) {
+            throw DocumentUnavailableException("This file is no longer available on the device.", fnf)
           }
         }
         return stream.use { input ->
@@ -1201,12 +1231,13 @@ internal class ReaderView(
       fun compileOoxml(file: File): CompiledHtml =
         when (safeExt) {
           "docx" -> DocxToHtml.compile(file)
-          "pptx" -> PptxToHtml.compile(file)
+          "pptx", "ppsx", "potx", "pptm" -> PptxToHtml.compile(file)
+          "odp", "otp" -> OdpToHtml.compile(file)
           else -> XlsxToHtml.compile(file)
         }
 
       // Direct zero-copy path for local file:// DOCX/PPTX/XLSX.
-      val localZipPath = if (uri.scheme == "file") uri.path else null
+      val localZipPath = if (uri.scheme.equals("file", ignoreCase = true)) uri.path else null
       if (localZipPath != null) {
         val src = File(localZipPath)
         if (src.exists() && src.canRead()) {
@@ -1220,8 +1251,10 @@ internal class ReaderView(
         val rawStream = try {
           context.contentResolver.openInputStream(uri)
         } catch (se: SecurityException) {
-          throw IllegalStateException("Permission expired. Please re-open this file from Open Document.", se)
-        } ?: error("Permission expired or file is unavailable.")
+          throw DocumentUnavailableException("Permission expired. Please re-open this file from Open Document.", se)
+        } catch (fnf: FileNotFoundException) {
+          throw DocumentUnavailableException("This file is no longer available on the device.", fnf)
+        } ?: throw DocumentUnavailableException("Permission expired or file is unavailable.")
         rawStream.use { input ->
           tempFile.outputStream().use { output ->
             val buf = ByteArray(128 * 1024)

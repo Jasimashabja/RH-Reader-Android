@@ -65,7 +65,8 @@ object XlsxToHtml {
             val wbRels = OoxmlHelper.loadPartRels(zip, wbPath, zipIndex)
 
             var use1904Dates = false
-            val sheets = ArrayList<Pair<String, String>>() // (sheetName, rId)
+            val visibleSheets = ArrayList<Pair<String, String>>()
+            val fallbackHiddenSheets = ArrayList<Pair<String, String>>()
 
             zip.getInputStream(wbEntry).use { stream ->
                 val p = OoxmlHelper.newParser(stream)
@@ -78,11 +79,13 @@ object XlsxToHtml {
                                 use1904Dates = v == "1" || v.equals("true", ignoreCase = true)
                             }
                             "sheet" -> {
-                                val name = attrAnyNs(p, "name") ?: "Sheet ${sheets.size + 1}"
+                                val nextIdx = visibleSheets.size + fallbackHiddenSheets.size + 1
+                                val name = attrAnyNs(p, "name") ?: "Sheet $nextIdx"
                                 val rId = relIdAttr(p, "id")
                                 val state = attrAnyNs(p, "state")
                                 if (!rId.isNullOrEmpty() && state != "veryHidden") {
-                                    sheets.add(name to rId)
+                                    if (state == "hidden") fallbackHiddenSheets.add(name to rId)
+                                    else visibleSheets.add(name to rId)
                                 }
                             }
                         }
@@ -90,6 +93,7 @@ object XlsxToHtml {
                     ev = p.next()
                 }
             }
+            val sheets = if (visibleSheets.isNotEmpty()) visibleSheets else fallbackHiddenSheets
 
             val sharedStrings = loadSharedStrings(zip, zipIndex, wbPath, wbRels)
             val cellXfs = loadStyles(zip, zipIndex, wbPath, wbRels)

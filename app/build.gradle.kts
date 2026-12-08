@@ -11,8 +11,8 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 61
-    versionName = "10.1"
+    versionCode = 80
+    versionName = "12.2"
 
     if (enableNativeKernel) {
       ndk {

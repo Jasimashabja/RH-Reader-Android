@@ -10,6 +10,8 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import com.rhreader.app.ReadingMode
+import com.rhreader.app.data.DocumentUnavailableException
+import java.io.FileNotFoundException
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -221,8 +223,14 @@ class PdfDocumentController private constructor(
 
     val modeKey = PageIndexMode(pageIndex, mode)
     val candidateWidth = synchronized(indexLock) {
-      cachedWidthsByPage[modeKey]?.filter { it >= neededWidth }?.minOrNull()
-    } ?: return null
+      val widths = cachedWidthsByPage[modeKey] ?: return@synchronized -1
+      var best = Int.MAX_VALUE
+      for (w in widths) {
+        if (w >= neededWidth && w < best) best = w
+      }
+      if (best != Int.MAX_VALUE) best else -1
+    }
+    if (candidateWidth <= 0) return null
 
     return bitmapCache.get(PageCacheKey(pageIndex, candidateWidth, mode))
   }
@@ -234,10 +242,17 @@ class PdfDocumentController private constructor(
 
     val modeKey = PageIndexMode(pageIndex, mode)
     val candidateWidth = synchronized(indexLock) {
-      val widths = cachedWidthsByPage[modeKey] ?: return@synchronized null
+      val widths = cachedWidthsByPage[modeKey] ?: return@synchronized -1
       // Prefer the smallest width >= exactWidth (sharp downscale), else the highest cached width.
-      widths.filter { it >= exactWidth }.minOrNull() ?: widths.maxOrNull()
-    } ?: return null
+      var bestAtLeast = Int.MAX_VALUE
+      var maxWidth = -1
+      for (w in widths) {
+        if (w >= exactWidth && w < bestAtLeast) bestAtLeast = w
+        if (w > maxWidth) maxWidth = w
+      }
+      if (bestAtLeast != Int.MAX_VALUE) bestAtLeast else maxWidth
+    }
+    if (candidateWidth <= 0) return null
 
     return bitmapCache.get(PageCacheKey(pageIndex, candidateWidth, mode))
   }
@@ -350,7 +365,7 @@ class PdfDocumentController private constructor(
           } else {
             try {
               darkModeExecutor.execute {
-                if (closed.get()) {
+                if (closed.get() || !entry.isStillRelevant()) {
                   rawBitmap.recycle()
                   inFlight.remove(key, entry)
                   return@execute
@@ -611,12 +626,12 @@ class PdfDocumentController private constructor(
       try {
         if (cancelled.get()) throw InterruptedException("Cancelled")
 
-        if (uri.scheme == "file") {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
           val filePath = uri.path
           if (filePath != null) {
             val file = File(filePath)
             if (!file.exists() || !file.canRead()) {
-              error("File not found or permission denied.")
+              throw DocumentUnavailableException("File not found or permission denied.")
             }
             pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
             try {
@@ -651,8 +666,10 @@ class PdfDocumentController private constructor(
           val rawStream = try {
             context.contentResolver.openInputStream(uri)
           } catch (se: SecurityException) {
-            throw IllegalStateException("Permission expired. Please re-open this file from Open Document.", se)
-          } ?: error("Permission expired or file is unavailable.")
+            throw DocumentUnavailableException("Permission expired. Please re-open this file from Open Document.", se)
+          } catch (fnf: FileNotFoundException) {
+            throw DocumentUnavailableException("This file is no longer available on the device.", fnf)
+          } ?: throw DocumentUnavailableException("Permission expired or file is unavailable.")
           var totalCopied = 0L
           rawStream.use { input ->
             copied.outputStream().use { output ->

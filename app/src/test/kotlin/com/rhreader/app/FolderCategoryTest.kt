@@ -79,4 +79,15 @@ class FolderCategoryTest {
     assertEquals(6, FolderCategory.allCategories.size)
     assertEquals(FolderCategory.OTHER, FolderCategory.allCategories.last())
   }
+
+  @Test
+  fun everyCategoryProvidesNonZeroTonalBorderTokensAcrossAllThemes() {
+    for (cat in FolderCategory.allCategories) {
+      for (theme in FolderSurfaceTheme.entries) {
+        val tokens = cat.tokensFor(theme)
+        assertTrue(tokens.borderColor != 0)
+        assertTrue((tokens.borderColor ushr 24) in 0x10..0x40)
+      }
+    }
+  }
 }

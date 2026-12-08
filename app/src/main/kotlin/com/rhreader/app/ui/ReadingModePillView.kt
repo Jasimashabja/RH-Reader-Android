@@ -1,7 +1,6 @@
 package com.rhreader.app.ui
 
 import android.content.Context
-import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -76,7 +75,7 @@ internal class ReadingModePillView(
     val label = TextView(context).apply {
       text = title
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
-      typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+      typeface = TypefaceMedium
       letterSpacing = 0.01f
     }
     val box = LinearLayout(context).apply {
@@ -120,61 +119,34 @@ internal class ReadingModePillView(
 
   private fun applyModeAppearance(mode: ReadingMode, animateThumb: Boolean) {
     currentMode = mode
-    if (mode == ReadingMode.PAPER) {
-      // Flat, borderless, unshaded Paper Mode switcher: subtle warm earthen highlight, zero drop-shadow distraction.
-      background = roundRect(0xE8F4EDE0.toInt(), context.dpF(18f))
-      elevation = 0f
-      activeThumb.background = roundRect(0xFFE6DCCB.toInt(), context.dpF(15f))
-    } else {
-      val (topFill, botFill, topRim, botRim, sheen, shadow) = when (mode) {
-        ReadingMode.WHITE -> GlassSpec(
-          topFill = 0xEDEEE5D8.toInt(),
-          botFill = 0xF2E2D6C5.toInt(),
-          topRim = 0xCCFFFFFF.toInt(),
-          botRim = 0x366E5E4B,
-          sheen = 0x3EFFFFFF,
-          shadow = 0x303A2F22,
-        )
-        else -> GlassSpec(
-          topFill = 0xE2221E1A.toInt(),
-          botFill = 0xEE161310.toInt(),
-          topRim = 0x54E8DAC6,
-          botRim = 0x1AE8DAC6,
-          sheen = 0x16E8DAC6,
-          shadow = 0xCC000000.toInt(),
-        )
+    val stroke1 = context.dp(1f).coerceAtLeast(1)
+    when (mode) {
+      ReadingMode.PAPER -> {
+        background = roundRect(0xF0EFE7D9.toInt(), context.dpF(12f), 0x1A6B5C4A, stroke1)
+        elevation = 0f
+        activeThumb.background = roundRect(0xFFFBF7EF.toInt(), context.dpF(9f), 0x186B5C4A, stroke1)
       }
-
-      background = liquidGlassPanel(
-        topFill = topFill,
-        bottomFill = botFill,
-        radiusPx = context.dpF(20f),
-        topRim = topRim,
-        bottomRim = botRim,
-        sheenTop = sheen,
-        strokePx = context.dpF(0.9f).coerceAtLeast(1f),
-      )
-      setTintedElevation(8f, shadow)
-
-      val thumbTop = if (mode == ReadingMode.WHITE) 0xFDFFFDF9.toInt() else 0xF5E9DCC8.toInt()
-      val thumbBot = if (mode == ReadingMode.WHITE) 0xF7F6EFE5.toInt() else 0xEEDCCBB3.toInt()
-      val thumbBotRim = if (mode == ReadingMode.DARK) 0x30221C16 else 0x246E5E4B
-      activeThumb.background = liquidGlassPanel(
-        topFill = thumbTop,
-        bottomFill = thumbBot,
-        radiusPx = context.dpF(16.5f),
-        topRim = 0xFFFFFFFF.toInt(),
-        bottomRim = thumbBotRim,
-        sheenTop = 0x38FFFFFF,
-        strokePx = context.dpF(0.75f).coerceAtLeast(1f),
-      )
+      ReadingMode.WHITE -> {
+        background = roundRect(0xF5F2EFEA.toInt(), context.dpF(12f), 0x1C3B342E, stroke1)
+        setTintedElevation(3f, 0x22000000)
+        activeThumb.background = roundRect(0xFFFFFFFF.toInt(), context.dpF(9f), 0x143B342E, stroke1)
+      }
+      ReadingMode.DARK -> {
+        background = roundRect(0xF21B1917.toInt(), context.dpF(12f), 0x22F2E7D8, stroke1)
+        setTintedElevation(4f, 0x70000000)
+        activeThumb.background = roundRect(0xFF2D2926.toInt(), context.dpF(9f), 0x24F2E7D8, stroke1)
+      }
     }
 
-    val activeInk = if (mode == ReadingMode.PAPER) 0xFF26211D.toInt() else 0xFF231D18.toInt()
+    val activeInk = when (mode) {
+      ReadingMode.DARK -> 0xFFF4EFE8.toInt()
+      ReadingMode.PAPER -> 0xFF26211D.toInt()
+      ReadingMode.WHITE -> 0xFF1C1917.toInt()
+    }
     val inactiveInk = when (mode) {
-      ReadingMode.DARK -> 0xC8E5D7C3.toInt()
+      ReadingMode.DARK -> 0xFF9C9389.toInt()
       ReadingMode.PAPER -> 0xFF7D7165.toInt()
-      ReadingMode.WHITE -> 0xFF685C50.toInt()
+      ReadingMode.WHITE -> 0xFF6B635B.toInt()
     }
 
     for (seg in segments) {
@@ -182,7 +154,7 @@ internal class ReadingModePillView(
       val ink = if (active) activeInk else inactiveInk
       seg.icon.setTint(ink)
       seg.label.setTextColor(ink)
-      seg.label.typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
+      seg.label.typeface = if (active) TypefaceMediumBold else TypefaceMedium
     }
 
     val shouldAnimate = animateThumb && thumbInitialized
@@ -245,12 +217,4 @@ internal class ReadingModePillView(
     isSlidingThumb = false
   }
 
-  private data class GlassSpec(
-    val topFill: Int,
-    val botFill: Int,
-    val topRim: Int,
-    val botRim: Int,
-    val sheen: Int,
-    val shadow: Int,
-  )
 }

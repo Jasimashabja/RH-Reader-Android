@@ -5,6 +5,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -276,5 +277,31 @@ class LegacyConverterTest {
     }
     val streams = LegacyOfficeToHtml.readOleStreams(buf)
     assertTrue(streams.isEmpty())
+  }
+
+  @Test
+  fun pptFallbackSkipsEmptyZeroLengthMasterContainerAndExtractsFollowingSlideText() {
+    val textBytes = "AfterEmptyMaster".toByteArray(Charsets.ISO_8859_1)
+    val atomSize = 8 + textBytes.size
+    val slideRecSize = 8 + atomSize
+    val totalSize = 8 + slideRecSize // 8-byte empty MainMaster (0x03F8, len=0) + Slide (0x03EE)
+    val buf = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
+    // Empty MainMaster container (ver=0x0F, type=0x03F8, len=0)
+    buf.putShort(0x000F)
+    buf.putShort(0x03F8)
+    buf.putInt(0)
+    // Slide container (ver=0x0F, type=0x03EE, len=atomSize)
+    buf.putShort(0x000F)
+    buf.putShort(0x03EE)
+    buf.putInt(atomSize)
+    // TextBytesAtom (ver=0x00, type=0x0FA8, len=textBytes.size)
+    buf.putShort(0x0000)
+    buf.putShort(0x0FA8)
+    buf.putInt(textBytes.size)
+    buf.put(textBytes)
+
+    val slides = LegacyOfficeToHtml.extractPptSlides(buf.array(), currentUser = null)
+    assertEquals(1, slides.size)
+    assertEquals(listOf("AfterEmptyMaster"), slides[0])
   }
 }

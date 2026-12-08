@@ -8,6 +8,9 @@
     public static native boolean applyPaperMode(android.graphics.Bitmap);
 }
 
+# Preserve read-only local document share ContentProvider
+-keep class com.rhreader.app.data.LocalDocumentProvider
+
 # Strip Kotlin compiler-generated parameter/expression null-check boilerplate strings safely
 -assumenosideeffects class kotlin.jvm.internal.Intrinsics {
     public static void checkExpressionValueIsNotNull(java.lang.Object, java.lang.String);

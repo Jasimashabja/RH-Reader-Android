@@ -12,7 +12,10 @@ set_target_properties(rh_darkmode PROPERTIES
 )
 
 target_compile_options(rh_darkmode PRIVATE
-    -O2
+    -O3
+    -fomit-frame-pointer
+    -fno-asynchronous-unwind-tables
+    -fno-unwind-tables
     -ffunction-sections
     -fdata-sections
     -fvisibility=hidden

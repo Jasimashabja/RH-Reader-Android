@@ -13,8 +13,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import com.rhreader.app.data.CacheStorageHelper
+import com.rhreader.app.data.DeviceDocument
+import com.rhreader.app.data.DeviceDocumentScanner
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.rhreader.app.data.LibraryDbStats
 import com.rhreader.app.pdf.NativeDarkMode
 import com.rhreader.app.pdf.PdfDocumentController
@@ -55,6 +61,7 @@ internal class SettingsSheetOverlay(
       setPadding(0, context.dp(4f), 0, context.dp(10f))
       addView(handleView, LayoutParams(context.dp(36f), context.dp(4f), Gravity.CENTER))
       setOnTouchListener { _, ev ->
+        if (isDismissing) return@setOnTouchListener false
         when (ev.actionMasked) {
           MotionEvent.ACTION_DOWN -> {
             sheet.animate().cancel()
@@ -88,7 +95,12 @@ internal class SettingsSheetOverlay(
     contentHost = LinearLayout(context).apply {
       orientation = LinearLayout.VERTICAL
     }
-    sheet.addView(contentHost, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    val contentScroll = ScrollView(context).apply {
+      isVerticalScrollBarEnabled = false
+      overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+      addView(contentHost, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+    sheet.addView(contentScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
     addView(
       sheet,
@@ -141,17 +153,15 @@ internal class SettingsSheetOverlay(
   }
 
   private fun styleSheetSurface(dark: Boolean) {
-    val topFill = if (dark) 0xEE1F1C18.toInt() else 0xF7FCF9F5.toInt()
-    val botFill = if (dark) 0xF5151310.toInt() else 0xFAF2ECE3.toInt()
-    val topRim = if (dark) 0x4CE8DAC6 else 0xFFFFFFFF.toInt()
-    val botRim = if (dark) 0x18E8DAC6 else 0x246E5E4B
-    val sheen = if (dark) 0x12E8DAC6 else 0x2CFFFFFF
-    val shadow = if (dark) 0xCC000000.toInt() else 0x3438291E
+    val fill = if (dark) 0xFF1B1917.toInt() else 0xFFFFFFFF.toInt()
+    val border = if (dark) 0x22F2E7D8 else 0x1C3B342E
+    val shadow = if (dark) 0x80000000.toInt() else 0x22000000
+    val stroke1 = context.dp(1f).coerceAtLeast(1)
 
-    sheet.background = liquidGlassPanel(topFill, botFill, context.dpF(24f), topRim, botRim, sheen, context.dpF(1f))
-    sheet.setTintedElevation(12f, shadow)
+    sheet.background = roundRect(fill, context.dpF(18f), border, stroke1)
+    sheet.setTintedElevation(6f, shadow)
     handleView.background = roundRect(
-      if (dark) 0x3AE8DAC6 else 0x2A6E5E4B,
+      if (dark) 0x34F2E7D8 else 0x263B342E,
       context.dpF(2f),
     )
   }
@@ -194,7 +204,7 @@ internal class SettingsSheetOverlay(
     contentHost.addView(title)
 
     val subtitle = TextView(context).apply {
-      text = "Choose what to remove from your offline SQLite library."
+      text = "Starred files and bookmarks are kept unless selected below."
       setTextColor(secondaryText)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
     }
@@ -255,7 +265,7 @@ internal class SettingsSheetOverlay(
       typeface = TypefaceMedium
       gravity = Gravity.CENTER
       setPadding(context.dp(18f), context.dp(10f), context.dp(18f), context.dp(10f))
-      background = withRipple(roundRect(cancelBg, context.dpF(14f), borderCol, stroke1), ripple)
+      background = withRipple(roundRect(cancelBg, context.dpF(10f), borderCol, stroke1), ripple)
       isClickable = true
       attachPressScale(0.95f)
       setOnClickListener {
@@ -270,7 +280,7 @@ internal class SettingsSheetOverlay(
       typeface = TypefaceMediumBold
       gravity = Gravity.CENTER
       setPadding(context.dp(22f), context.dp(10f), context.dp(22f), context.dp(10f))
-      background = withRipple(roundRect(garnet, context.dpF(14f)), 0x33FFFFFF)
+      background = withRipple(roundRect(garnet, context.dpF(10f)), 0x33FFFFFF)
       isClickable = true
       attachPressScale(0.95f)
       setOnClickListener {
@@ -395,7 +405,7 @@ internal class SettingsSheetOverlay(
     contentHost.addView(title)
 
     val sub = TextView(context).apply {
-      text = "RH-Reader v10.1 (61)  ·  Created by Jasim Ashabja"
+      text = "RH-Reader v8.33 (79)  ·  Created by Jasim Ashabja"
       setTextColor(secondaryText)
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
     }
@@ -409,7 +419,7 @@ internal class SettingsSheetOverlay(
 
     val rows = listOf(
       "Creator" to "Jasim Ashabja",
-      "Version & Build" to "v10.1 (61)",
+      "Version & Build" to "v8.33 (79)",
       "Primary ABI" to "$primaryAbi · 16 KB ELF W^X",
       "Dark / Paper Kernel" to kernelText,
       "PDF LRU Memory" to lruSummary,
@@ -453,7 +463,7 @@ internal class SettingsSheetOverlay(
     }
 
     val plainReport = buildString {
-      append("RH-Reader v10.1 (61)\n")
+      append("RH-Reader v8.33 (79)\n")
       for ((k, v) in rows) {
         append(k).append(": ").append(v).append('\n')
       }
@@ -470,7 +480,7 @@ internal class SettingsSheetOverlay(
       typeface = TypefaceMedium
       gravity = Gravity.CENTER
       setPadding(context.dp(18f), context.dp(10f), context.dp(18f), context.dp(10f))
-      background = withRipple(roundRect(cancelBg, context.dpF(14f), borderCol, stroke1), ripple)
+      background = withRipple(roundRect(cancelBg, context.dpF(10f), borderCol, stroke1), ripple)
       isClickable = true
       attachPressScale(0.95f)
       setOnClickListener {
@@ -485,7 +495,7 @@ internal class SettingsSheetOverlay(
       typeface = TypefaceMediumBold
       gravity = Gravity.CENTER
       setPadding(context.dp(20f), context.dp(10f), context.dp(20f), context.dp(10f))
-      background = withRipple(roundRect(garnet, context.dpF(14f)), 0x33FFFFFF)
+      background = withRipple(roundRect(garnet, context.dpF(10f)), 0x33FFFFFF)
       isClickable = true
       attachPressScale(0.95f)
       setOnClickListener {
@@ -513,6 +523,308 @@ internal class SettingsSheetOverlay(
       },
     )
 
+    animateIn()
+  }
+
+  fun showFileDetailsSheet(
+    dark: Boolean,
+    doc: DeviceDocument,
+    onCopied: () -> Unit,
+  ) {
+    styleSheetSurface(dark)
+    contentHost.removeAllViews()
+
+    val primaryText = if (dark) 0xFFF5EFE6.toInt() else 0xFF1C1917.toInt()
+    val secondaryText = if (dark) 0xFFB8AEA2.toInt() else 0xFF57534E.toInt()
+    val mutedText = if (dark) 0xFF8A8076.toInt() else 0xFF78716C.toInt()
+    val dividerCol = if (dark) 0x18F2E7D8 else 0x145C4B3B
+    val garnet = if (dark) 0xFF9C203B.toInt() else 0xFF6D1226.toInt()
+    val borderCol = if (dark) 0x26F2E7D8 else 0x225C4B3B
+    val cancelBg = if (dark) 0x1CF2E7D8 else 0x145C4B3B
+    val ripple = if (dark) 0x24F2E7D8 else 0x166D1226
+    val stroke1 = context.dp(1f).coerceAtLeast(1)
+
+    val title = TextView(context).apply {
+      text = "File Details"
+      setTextColor(primaryText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+      typeface = TypefaceMediumBold
+    }
+    contentHost.addView(title)
+
+    val sub = TextView(context).apply {
+      text = doc.displayName
+      setTextColor(secondaryText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.6f)
+    }
+    contentHost.addView(
+      sub,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = context.dp(4f)
+        bottomMargin = context.dp(12f)
+      },
+    )
+
+    val dateStr = if (doc.lastModifiedMs > 0L) {
+      SimpleDateFormat("MMM d, yyyy · HH:mm", Locale.getDefault()).format(Date(doc.lastModifiedMs))
+    } else {
+      "Unknown"
+    }
+    val displayPath = if (doc.uriKey.startsWith("file://")) {
+      runCatching { android.net.Uri.parse(doc.uriKey).path }.getOrNull()
+        ?.takeIf { it.isNotBlank() }
+        ?: runCatching { android.net.Uri.decode(doc.uriKey.removePrefix("file://")) }.getOrDefault(doc.folderPath)
+    } else {
+      doc.folderPath.ifBlank { doc.folderName }
+    }
+    val rows = listOf(
+      "Format" to doc.extension.uppercase(Locale.ROOT),
+      "Folder" to doc.folderName,
+      "Size" to CacheStorageHelper.formatByteSize(doc.sizeBytes),
+      "Modified" to dateStr,
+      "Location" to displayPath,
+    )
+
+    val dividerH = context.dp(0.8f).coerceAtLeast(1)
+    for ((idx, pair) in rows.withIndex()) {
+      if (idx > 0) {
+        val d = View(context).apply { setBackgroundColor(dividerCol) }
+        contentHost.addView(d, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dividerH))
+      }
+      val row = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.TOP
+        setPadding(0, context.dp(9f), 0, context.dp(9f))
+        val k = TextView(context).apply {
+          text = pair.first
+          setTextColor(mutedText)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+          typeface = TypefaceMedium
+        }
+        val v = TextView(context).apply {
+          text = pair.second
+          setTextColor(primaryText)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.4f)
+          typeface = TypefaceMedium
+          fontFeatureSettings = "tnum"
+          gravity = Gravity.END
+        }
+        addView(k, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        addView(
+          v,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = context.dp(12f)
+          },
+        )
+      }
+      contentHost.addView(row)
+    }
+
+    val btnRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    }
+    val closeBtn = TextView(context).apply {
+      text = "Close"
+      setTextColor(primaryText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+      typeface = TypefaceMedium
+      gravity = Gravity.CENTER
+      setPadding(context.dp(18f), context.dp(10f), context.dp(18f), context.dp(10f))
+      background = withRipple(roundRect(cancelBg, context.dpF(10f), borderCol, stroke1), ripple)
+      isClickable = true
+      attachPressScale(0.95f)
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        dismissOverlay()
+      }
+    }
+    val copyBtn = TextView(context).apply {
+      text = "Copy Path"
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+      typeface = TypefaceMediumBold
+      gravity = Gravity.CENTER
+      setPadding(context.dp(18f), context.dp(10f), context.dp(18f), context.dp(10f))
+      background = withRipple(roundRect(garnet, context.dpF(10f)), 0x33FFFFFF)
+      isClickable = true
+      attachPressScale(0.95f)
+      setOnClickListener {
+        if (isDismissing) return@setOnClickListener
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        runCatching {
+          val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+          cm?.setPrimaryClip(ClipData.newPlainText("File Path", displayPath))
+        }
+        dismissOverlay()
+        onCopied()
+      }
+    }
+    btnRow.addView(closeBtn)
+    btnRow.addView(
+      copyBtn,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        marginStart = context.dp(10f)
+      },
+    )
+    contentHost.addView(
+      btnRow,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = context.dp(14f)
+      },
+    )
+    animateIn()
+  }
+
+  fun showLinkedFoldersSheet(
+    dark: Boolean,
+    linkedUris: List<String>,
+    onAddFolder: () -> Unit,
+    onUnlinkFolder: (String) -> Unit,
+  ) {
+    styleSheetSurface(dark)
+    contentHost.removeAllViews()
+
+    val primaryText = if (dark) 0xFFF5EFE6.toInt() else 0xFF1C1917.toInt()
+    val secondaryText = if (dark) 0xFFB8AEA2.toInt() else 0xFF57534E.toInt()
+    val mutedText = if (dark) 0xFF8A8076.toInt() else 0xFF78716C.toInt()
+    val dividerCol = if (dark) 0x18F2E7D8 else 0x145C4B3B
+    val garnet = if (dark) 0xFF9C203B.toInt() else 0xFF6D1226.toInt()
+    val borderCol = if (dark) 0x26F2E7D8 else 0x225C4B3B
+    val cancelBg = if (dark) 0x1CF2E7D8 else 0x145C4B3B
+    val ripple = if (dark) 0x24F2E7D8 else 0x166D1226
+    val stroke1 = context.dp(1f).coerceAtLeast(1)
+
+    val title = TextView(context).apply {
+      text = "Linked Folders"
+      setTextColor(primaryText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+      typeface = TypefaceMediumBold
+    }
+    contentHost.addView(title)
+
+    val sub = TextView(context).apply {
+      text = "Extra folders included when scanning Files."
+      setTextColor(secondaryText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+    }
+    contentHost.addView(
+      sub,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = context.dp(3f)
+        bottomMargin = context.dp(12f)
+      },
+    )
+
+    if (linkedUris.isEmpty()) {
+      val emptyTv = TextView(context).apply {
+        text = "No extra folders linked yet."
+        setTextColor(mutedText)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setPadding(0, context.dp(8f), 0, context.dp(8f))
+      }
+      contentHost.addView(emptyTv)
+    } else {
+      val dividerH = context.dp(0.8f).coerceAtLeast(1)
+      for ((idx, rawUri) in linkedUris.withIndex()) {
+        if (idx > 0) {
+          val d = View(context).apply { setBackgroundColor(dividerCol) }
+          contentHost.addView(d, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dividerH))
+        }
+        val decoded = runCatching { android.net.Uri.decode(rawUri) }.getOrDefault(rawUri)
+        val folderName = DeviceDocumentScanner.friendlySafFolderName(decoded.substringAfterLast("/tree/", decoded))
+        val row = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+          setPadding(0, context.dp(10f), 0, context.dp(10f))
+          addView(
+            VectorIconView(context, IconKind.FOLDER_OPEN, secondaryText),
+            LinearLayout.LayoutParams(context.dp(18f), context.dp(18f)),
+          )
+          val nameTv = TextView(context).apply {
+            text = folderName
+            setTextColor(primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.8f)
+            typeface = TypefaceMedium
+          }
+          addView(
+            nameTv,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+              marginStart = context.dp(10f)
+              marginEnd = context.dp(10f)
+            },
+          )
+          val removeTv = TextView(context).apply {
+            text = "Remove"
+            setTextColor(garnet)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+            typeface = TypefaceMediumBold
+            setPadding(context.dp(12f), context.dp(6f), context.dp(12f), context.dp(6f))
+            background = withRipple(roundRect(cancelBg, context.dpF(9f), borderCol, stroke1), ripple)
+            isClickable = true
+            attachPressScale(0.95f)
+            setOnClickListener {
+              if (isDismissing) return@setOnClickListener
+              performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+              dismissOverlay()
+              onUnlinkFolder(rawUri)
+            }
+          }
+          addView(removeTv)
+        }
+        contentHost.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+      }
+    }
+
+    val btnRow = LinearLayout(context).apply {
+      orientation = LinearLayout.HORIZONTAL
+      gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    }
+    val closeBtn = TextView(context).apply {
+      text = "Close"
+      setTextColor(primaryText)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+      typeface = TypefaceMedium
+      gravity = Gravity.CENTER
+      setPadding(context.dp(18f), context.dp(10f), context.dp(18f), context.dp(10f))
+      background = withRipple(roundRect(cancelBg, context.dpF(10f), borderCol, stroke1), ripple)
+      isClickable = true
+      attachPressScale(0.95f)
+      setOnClickListener {
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        dismissOverlay()
+      }
+    }
+    val addBtn = TextView(context).apply {
+      text = "Add Folder"
+      setTextColor(Color.WHITE)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+      typeface = TypefaceMediumBold
+      gravity = Gravity.CENTER
+      setPadding(context.dp(18f), context.dp(10f), context.dp(18f), context.dp(10f))
+      background = withRipple(roundRect(garnet, context.dpF(10f)), 0x33FFFFFF)
+      isClickable = true
+      attachPressScale(0.95f)
+      setOnClickListener {
+        if (isDismissing) return@setOnClickListener
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        dismissOverlay()
+        onAddFolder()
+      }
+    }
+    btnRow.addView(closeBtn)
+    btnRow.addView(
+      addBtn,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        marginStart = context.dp(10f)
+      },
+    )
+    contentHost.addView(
+      btnRow,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        topMargin = context.dp(14f)
+      },
+    )
     animateIn()
   }
 }

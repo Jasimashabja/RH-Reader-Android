@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.Charset
+import java.util.Locale
 
 /**
  * Pure-Kotlin reader converters for .md, .txt, .log, .csv, .rtf, and legacy binary OLE2 .doc / .ppt files.
@@ -55,12 +56,12 @@ object LegacyOfficeToHtml {
     fun compileStream(title: String, ext: String, input: InputStream): CompiledHtml {
         var detectedSlideDeck = false
         var slideFragments: List<String> = emptyList()
-        val bodyHtml = when (ext.lowercase()) {
+        val bodyHtml = when (ext.lowercase(Locale.ROOT)) {
             "md", "markdown" -> markdownToHtml(readTextBounded(input))
             "csv", "tsv" -> csvToHtml(readTextBounded(input))
             "rtf" -> rtfToHtml(readTextBounded(input))
-            "doc", "ppt", "xls" -> {
-                val (html, isDeck, slides) = convertLegacyBinary(readBytesBounded(input, MAX_BINARY_BYTES), ext.lowercase())
+            "doc", "ppt", "pps", "xls" -> {
+                val (html, isDeck, slides) = convertLegacyBinary(readBytesBounded(input, MAX_BINARY_BYTES), ext.lowercase(Locale.ROOT))
                 detectedSlideDeck = isDeck
                 slideFragments = slides
                 html
@@ -711,7 +712,7 @@ object LegacyOfficeToHtml {
             val wb = xlsStream ?: return Triple("<p>No readable worksheet found in this .xls file.</p>", false, emptyList())
             return Triple(extractXlsHtml(wb), false, emptyList())
         }
-        if (ext == "ppt" || (hasPptStream && !hasWordStream)) {
+        if (ext == "ppt" || ext == "pps" || (hasPptStream && !hasWordStream)) {
             val ppt = streams["PowerPoint Document"]
                 ?: return Triple("<p>No readable slide text found.</p>", true, emptyList())
             val slides = extractPptSlides(ppt, streams["Current User"]).take(MAX_PPT_SLIDES)
@@ -919,7 +920,7 @@ object LegacyOfficeToHtml {
                 if (ver == 0x0F) {
                     // Skip nested master/notes containers if encountered
                     if (recType == 0x03F8 || recType == 0x03F0 || recType == 0x0FC9) {
-                        if (nextEnd > limit || nextEnd <= p + 8L) break
+                        if (nextEnd > limit || nextEnd <= p) break
                         p = nextEnd.toInt()
                     } else {
                         p += 8
@@ -928,7 +929,7 @@ object LegacyOfficeToHtml {
                 }
                 if (nextEnd > limit) break
                 if (recType == 0x0FA0 || recType == 0x0FA8) {
-                    decodeTextAtom(recType, p + 8, recLen.toInt())?.let { out.add(it) }
+                    decodeTextAtom(recType, p + 8, (nextEnd - (p + 8L)).toInt().coerceAtLeast(0))?.let { out.add(it) }
                 }
                 p = nextEnd.toInt()
             }
@@ -1096,13 +1097,13 @@ object LegacyOfficeToHtml {
                 when (recType) {
                     0x03F8, 0x03F0, 0x0FC9 -> {
                         // Skip Master / Notes / Handout containers entirely
-                        if (recEnd <= pos + 8) break
+                        if (recEnd <= pos) break
                         pos = recEnd
                     }
                     0x03EE -> {
                         val texts = extractTextsInRange(pos + 8, recEnd)
                         if (texts.isNotEmpty()) fallbackSlides.add(texts)
-                        if (recEnd <= pos + 8) break
+                        if (recEnd <= pos) break
                         pos = recEnd
                     }
                     else -> pos += 8
