@@ -375,7 +375,7 @@ class MainActivity : Activity() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       window.isNavigationBarContrastEnforced = false
     }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+    if (Build.VERSION.SDK_INT in Build.VERSION_CODES.R until Build.VERSION_CODES.VANILLA_ICE_CREAM) {
       @Suppress("DEPRECATION")
       window.setDecorFitsSystemWindows(false)
     }
@@ -384,10 +384,12 @@ class MainActivity : Activity() {
 
   private fun applySystemBarContrast(dark: Boolean) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-      @Suppress("DEPRECATION")
-      window.statusBarColor = Color.TRANSPARENT
-      @Suppress("DEPRECATION")
-      window.navigationBarColor = Color.TRANSPARENT
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+      }
       val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
         WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
       window.insetsController?.setSystemBarsAppearance(if (dark) 0 else mask, mask)
@@ -1006,7 +1008,8 @@ class MainActivity : Activity() {
     // while strictly rejecting unsupported media/binary files (MP4, PNG, JPEG, ZIP, APK, etc.).
     val resolvedExt: String? =
       when {
-        sniffed == "ole2" && (rawExt == "ppt" || rawExt == "pps" || mimeExt == "ppt") -> "ppt"
+        sniffed == "ole2" && rawExt == "pps" -> "pps"
+        sniffed == "ole2" && (rawExt == "ppt" || mimeExt == "ppt") -> "ppt"
         sniffed == "ole2" && (rawExt == "xls" || mimeExt == "xls") -> "xls"
         sniffed == "ole2" -> "doc"
         sniffed != null && sniffed in KNOWN_EXTENSIONS -> sniffed
@@ -1080,33 +1083,44 @@ class MainActivity : Activity() {
           val ooxmlExt = ZipInputStream(stream).use { zis ->
             var inspected = 0
             var found: String? = null
+            var sawPptPart = false
             var hasOdfContent = false
             var hasOdfStyles = false
             var sawNonPresentationOdfMime = false
-            while (inspected < 128 && found == null) {
+            while (inspected < 512 && found == null) {
               val name = zis.nextEntry?.name ?: break
               inspected++
               when {
                 name.equals("mimetype", ignoreCase = true) -> {
-                  val mimeBytes = ByteArray(128)
-                  val n = zis.read(mimeBytes)
-                  if (n > 0) {
-                    val mt = String(mimeBytes, 0, n, Charsets.US_ASCII).trim().lowercase(Locale.ROOT)
-                    if (mt.contains("opendocument.presentation")) {
-                      found = "odp"
-                    } else if (mt.contains("opendocument.")) {
-                      sawNonPresentationOdfMime = true
-                    }
+                  val mt = readZipEntryPrefix(zis, 256, Charsets.US_ASCII).trim().lowercase(Locale.ROOT)
+                  if (mt.contains("opendocument.presentation")) {
+                    found = "odp"
+                  } else if (mt.contains("opendocument.")) {
+                    sawNonPresentationOdfMime = true
+                  }
+                }
+                name.equals("[Content_Types].xml", ignoreCase = true) -> {
+                  val ct = readZipEntryPrefix(zis, 32 * 1024, Charsets.UTF_8).lowercase(Locale.ROOT)
+                  when {
+                    ct.contains("presentationml.slideshow.macroenabled.main") -> found = "ppsm"
+                    ct.contains("presentationml.slideshow.main") -> found = "ppsx"
+                    ct.contains("presentationml.presentation.main") -> found = "pptx"
+                    ct.contains("wordprocessingml.document.main") -> found = "docx"
+                    ct.contains("spreadsheetml.sheet.main") -> found = "xlsx"
                   }
                 }
                 name.startsWith("word/", ignoreCase = true) -> found = "docx"
-                name.startsWith("ppt/", ignoreCase = true) -> found = "pptx"
+                name.startsWith("ppt/", ignoreCase = true) -> sawPptPart = true
                 name.startsWith("xl/", ignoreCase = true) -> found = "xlsx"
                 name.equals("content.xml", ignoreCase = true) -> hasOdfContent = true
                 name.equals("styles.xml", ignoreCase = true) -> hasOdfStyles = true
               }
             }
-            found ?: if (hasOdfContent && hasOdfStyles && !sawNonPresentationOdfMime) "odp" else null
+            found ?: when {
+              sawPptPart -> "pptx"
+              hasOdfContent && hasOdfStyles && !sawNonPresentationOdfMime -> "odp"
+              else -> null
+            }
           }
           return@use ooxmlExt ?: SNIFF_BINARY_UNSUPPORTED
         }
@@ -1123,6 +1137,18 @@ class MainActivity : Activity() {
         }
       }
     }.getOrNull()
+
+  private fun readZipEntryPrefix(zis: ZipInputStream, maxBytes: Int, charset: java.nio.charset.Charset): String {
+    val buf = ByteArray(maxBytes)
+    var total = 0
+    while (total < buf.size) {
+      val n = zis.read(buf, total, buf.size - total)
+      if (n < 0) break
+      if (n == 0) continue
+      total += n
+    }
+    return if (total > 0) String(buf, 0, total, charset) else ""
+  }
 
   private fun queryDisplayNameAndSize(uri: Uri): Pair<String?, Long> {
     if (uri.scheme.equals("file", ignoreCase = true)) {
@@ -1183,6 +1209,8 @@ class MainActivity : Activity() {
       "application/vnd.openxmlformats-officedocument.presentationml.template",
       "application/vnd.ms-powerpoint.presentation.macroenabled.12",
       "application/vnd.ms-powerpoint.slideshow.macroenabled.12",
+      "application/vnd.ms-powerpoint.slideshow",
+      "application/mspowerpoint",
       "application/vnd.ms-powerpoint",
       "application/vnd.oasis.opendocument.presentation",
       "application/x-vnd.oasis.opendocument.presentation",
@@ -1204,10 +1232,12 @@ class MainActivity : Activity() {
         "application/pdf" -> "pdf"
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
         "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
-        "application/vnd.openxmlformats-officedocument.presentationml.slideshow" -> "ppsx"
+        "application/vnd.openxmlformats-officedocument.presentationml.slideshow",
+        "application/vnd.ms-powerpoint.slideshow" -> "ppsx"
         "application/vnd.openxmlformats-officedocument.presentationml.template" -> "potx"
-        "application/vnd.ms-powerpoint.presentation.macroenabled.12",
-        "application/vnd.ms-powerpoint.slideshow.macroenabled.12" -> "pptm"
+        "application/vnd.ms-powerpoint.presentation.macroenabled.12" -> "pptm"
+        "application/vnd.ms-powerpoint.slideshow.macroenabled.12" -> "ppsm"
+        "application/mspowerpoint" -> "ppt"
         "application/vnd.oasis.opendocument.presentation",
         "application/x-vnd.oasis.opendocument.presentation" -> "odp"
         "application/vnd.oasis.opendocument.presentation-template" -> "otp"

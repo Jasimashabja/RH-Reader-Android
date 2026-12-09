@@ -107,7 +107,7 @@ internal class OoxmlMediaStore {
 
 internal object OoxmlHelper {
     const val ASSET_URL_PREFIX = "https://rh.local/m/"
-    internal const val SLIDE_DECK_CSS = "* { box-sizing: border-box; } html, body { margin: 0; padding: 10px 10px 64px 10px; background: #e2e8f0; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; -webkit-text-size-adjust: none; text-size-adjust: none; } .slide-wrap { margin-bottom: 14px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .slide { position: relative; width: 100%; container-type: inline-size; background: #ffffff; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.10); overflow: hidden; } .slide-inner { position: absolute; inset: 0; } .sp { position: absolute; display: flex; flex-direction: column; overflow: visible; } .sp-content { width: 100%; } .sp-ctr > .sp-content { margin-top: auto; margin-bottom: auto; } .sp-bot > .sp-content { margin-top: auto; } .sp-p { margin: 0; line-height: 1.15; letter-spacing: -0.012em; white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word; } .sp-blank { min-height: 0.7em; line-height: 0.7; } .sp-sup { vertical-align: super; line-height: 0; } .sp-sub { vertical-align: sub; line-height: 0; } .pic-wrap { position: absolute; overflow: hidden; } .cxn-svg { position: absolute; overflow: visible; pointer-events: none; } .ppt-table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; } .ppt-table td { border: 1px solid #cbd5e1; padding: 0.35cqw 0.55cqw; vertical-align: middle; overflow-wrap: break-word; } .ppt-table td.tc-dark, .ppt-table td.tc-dark .sp-p, .ppt-table td.tc-dark .t-dark, .ppt-table td.tc-dark span:not(.c-accent) { color: #f8fafc !important; }"
+    internal const val SLIDE_DECK_CSS = "* { box-sizing: border-box; } html, body { margin: 0; padding: 10px 10px 64px 10px; background: #e2e8f0; font-family: -apple-system, Roboto, \"Segoe UI\", sans-serif; -webkit-text-size-adjust: none; text-size-adjust: none; } .slide-wrap { margin-bottom: 14px; } .slide-num { display: inline-block; font-size: 11px; color: #475569; background: rgba(15,23,42,0.06); padding: 2px 8px; border-radius: 10px; margin: 0 0 6px 2px; font-weight: 600; } .slide { position: relative; width: 100%; container-type: inline-size; background: #ffffff; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.10); overflow: hidden; } .slide-inner { position: absolute; top: 0; right: 0; bottom: 0; left: 0; } .sp { position: absolute; display: flex; flex-direction: column; overflow: visible; } .sp-content { width: 100%; } .sp-ctr > .sp-content { margin-top: auto; margin-bottom: auto; } .sp-bot > .sp-content { margin-top: auto; } .sp-p { margin: 0; line-height: 1.15; letter-spacing: -0.012em; white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word; } .sp-blank { min-height: 0.7em; line-height: 0.7; } .sp-sup { vertical-align: super; line-height: 0; } .sp-sub { vertical-align: sub; line-height: 0; } .pic-wrap { position: absolute; overflow: hidden; } .cxn-svg { position: absolute; overflow: visible; pointer-events: none; } .ppt-table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; } .ppt-table td { border: 1px solid #cbd5e1; padding: 0.35vw 0.55vw; padding: 0.35cqw 0.55cqw; vertical-align: middle; overflow-wrap: break-word; } .ppt-table td.tc-dark, .ppt-table td.tc-dark .sp-p, .ppt-table td.tc-dark .t-dark, .ppt-table td.tc-dark span:not(.c-accent) { color: #f8fafc !important; }"
     private const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     private const val MAX_IMAGE_DIM = 1024
     private const val DOWNSAMPLE_THRESHOLD_BYTES = 120_000
@@ -132,42 +132,46 @@ internal object OoxmlHelper {
     }
 
     /** Builds a one-time O(1) lowercase entry index for fast OOXML archive lookups. */
+    private fun normalizeZipEntryKey(name: String): String =
+        name.replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+
     fun buildZipIndex(zip: ZipFile): Map<String, ZipEntry> {
         val map = HashMap<String, ZipEntry>(zip.size().coerceIn(16, 4096))
         val entries = zip.entries()
         while (entries.hasMoreElements()) {
             val e = entries.nextElement()
-            map.putIfAbsent(e.name.lowercase(Locale.ROOT), e)
+            map.putIfAbsent(normalizeZipEntryKey(e.name), e)
         }
         return map
     }
 
     /**
-     * Resolves a ZIP entry with exact match first, then percent-decoded match,
-     * then O(1) case-insensitive index lookup (or linear fallback if [zipIndex] is null).
+     * Resolves a ZIP entry with exact match first, then normalized/percent-decoded match,
+     * then O(1) case- and slash-insensitive index lookup (handles Windows backslash ZIP paths).
      */
     fun findZipEntry(
         zip: ZipFile,
         path: String,
         zipIndex: Map<String, ZipEntry>? = null,
     ): ZipEntry? {
-        zip.getEntry(path)?.let { return it }
-        val decoded = if ('%' in path) {
-            runCatching { URLDecoder.decode(path, "UTF-8") }.getOrNull()
+        val clean = path.replace('\\', '/').trimStart('/')
+        zip.getEntry(clean)?.let { return it }
+        val decoded = if ('%' in clean) {
+            runCatching { URLDecoder.decode(clean, "UTF-8") }.getOrNull()
         } else {
             null
         }
-        if (decoded != null && decoded != path) {
+        if (decoded != null && decoded != clean) {
             zip.getEntry(decoded)?.let { return it }
         }
-        val targetLower = (decoded ?: path).lowercase(Locale.ROOT)
+        val targetLower = normalizeZipEntryKey(decoded ?: clean)
         if (zipIndex != null) {
             return zipIndex[targetLower]
         }
         val entries = zip.entries()
         while (entries.hasMoreElements()) {
             val e = entries.nextElement()
-            if (e.name.lowercase(Locale.ROOT) == targetLower) return e
+            if (normalizeZipEntryKey(e.name) == targetLower) return e
         }
         return null
     }
@@ -222,7 +226,7 @@ internal object OoxmlHelper {
         for (seg in normTarget.split('/')) {
             when (seg) {
                 "", "." -> Unit
-                ".." -> if (stack.isNotEmpty()) stack.removeLast()
+                ".." -> if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
                 else -> stack.addLast(seg)
             }
         }
@@ -576,6 +580,7 @@ internal object OoxmlHelper {
             "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
             "ppsx" -> "application/vnd.openxmlformats-officedocument.presentationml.slideshow"
+            "ppsm" -> "application/vnd.ms-powerpoint.slideshow.macroenabled.12"
             "potx" -> "application/vnd.openxmlformats-officedocument.presentationml.template"
             "pptm" -> "application/vnd.ms-powerpoint.presentation.macroenabled.12"
             "odp" -> "application/vnd.oasis.opendocument.presentation"
@@ -634,7 +639,7 @@ internal object OoxmlHelper {
         // (zero competing horizontal CSS scrollers, zero scroll-snap-stop glitches, native Android swipe!).
         val deckModeCss = when {
             isSlideDeck && singlePageMode ->
-                "html { width: 100% !important; height: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; } body { width: 100% !important; min-height: 100vh !important; max-width: none !important; margin: 0 !important; padding: 12px 10px !important; overflow: hidden !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; } .slide-wrap { width: 100% !important; margin: 0 !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; content-visibility: visible !important; } .slide-num { align-self: flex-start; margin-left: 4px; } .slide:not(.legacy-slide) { width: min(100%, calc(82vh * var(--ar, 1.7778))) !important; height: auto !important; padding-top: 0 !important; aspect-ratio: var(--ar, 1.7778) !important; max-height: 84vh !important; } .slide.legacy-slide { width: 100% !important; max-width: 720px !important; max-height: 82vh !important; overflow-y: auto !important; }"
+                "html { width: 100% !important; height: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; } body { width: 100% !important; min-height: 100vh !important; max-width: none !important; margin: 0 !important; padding: 12px 10px !important; overflow: hidden !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; } .slide-wrap { width: 100% !important; margin: 0 !important; display: flex !important; flex-direction: column !important; justify-content: center !important; align-items: center !important; content-visibility: visible !important; } .slide-num { align-self: flex-start; margin-left: 4px; } .slide:not(.legacy-slide) { width: 100% !important; max-width: calc(82vh * var(--ar, 1.7778)) !important; } @supports (aspect-ratio: 1 / 1) { .slide:not(.legacy-slide) { width: min(100%, calc(82vh * var(--ar, 1.7778))) !important; height: auto !important; padding-top: 0 !important; aspect-ratio: var(--ar, 1.7778) !important; max-height: 84vh !important; } } .slide.legacy-slide { width: 100% !important; max-width: 720px !important; max-height: 82vh !important; overflow-y: auto !important; }"
             isSlideDeck ->
                 ".slide-wrap { content-visibility: auto; contain-intrinsic-size: auto 56vw; }"
             else -> ""

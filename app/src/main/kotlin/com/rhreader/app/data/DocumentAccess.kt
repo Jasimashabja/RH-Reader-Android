@@ -52,7 +52,7 @@ internal object DocumentAccessHelper {
   val SUPPORTED_EXTENSIONS: Set<String> = setOf(
     "pdf",
     "docx", "doc", "rtf",
-    "pptx", "ppt", "odp", "otp", "ppsx", "potx", "pptm", "pps",
+    "pptx", "ppt", "odp", "otp", "ppsx", "ppsm", "potx", "pptm", "pps",
     "xlsx", "xlsm", "xls", "csv", "tsv",
     "md", "markdown", "txt", "log",
   )
@@ -193,6 +193,11 @@ internal object DocumentAccessHelper {
       else -> "File format not supported"
     }
     return UnsupportedFileCopy(title = title, body = actionHint)
+  }
+
+  fun isSlideShowExtension(extension: String?): Boolean {
+    val norm = extension?.trim()?.removePrefix(".")?.lowercase(Locale.ROOT).orEmpty()
+    return norm == "ppsx" || norm == "ppsm" || norm == "pps"
   }
 
   fun isSupportedExtension(extension: String?): Boolean {

@@ -746,7 +746,7 @@ internal class QuickOpenView(
     menu.menu.add(0, 1, 0, if (formatFilter == "All") "✓ All Formats" else "All Formats")
     menu.menu.add(0, 2, 1, if (formatFilter == "PDF") "✓ PDF" else "PDF")
     menu.menu.add(0, 3, 2, if (formatFilter == "Docs") "✓ Word & RTF" else "Word & RTF")
-    menu.menu.add(0, 4, 3, if (formatFilter == "Slides") "✓ Slides (PPTX/ODP)" else "Slides (PPTX/ODP)")
+    menu.menu.add(0, 4, 3, if (formatFilter == "Slides") "✓ Slides (PPTX/PPSX/ODP)" else "Slides (PPTX/PPSX/ODP)")
     menu.menu.add(0, 5, 4, if (formatFilter == "Sheets") "✓ Sheets (XLSX/CSV)" else "Sheets (XLSX/CSV)")
     menu.menu.add(0, 6, 5, if (formatFilter == "Text") "✓ Markdown & Text" else "Markdown & Text")
     if (recents.any { FolderCategory.fromExtension(it.extension) == FolderCategory.OTHER }) {
@@ -3291,7 +3291,7 @@ internal class QuickOpenView(
 
     internal fun isSlideDeckExtension(extension: String): Boolean {
       val norm = extension.trim().removePrefix(".").lowercase(Locale.ROOT)
-      return norm == "pptx" || norm == "ppt" || norm == "odp" || norm == "otp" || norm == "ppsx" || norm == "potx" || norm == "pptm" || norm == "pps"
+      return norm == "pptx" || norm == "ppt" || norm == "odp" || norm == "otp" || norm == "ppsx" || norm == "ppsm" || norm == "potx" || norm == "pptm" || norm == "pps"
     }
 
     internal fun isPaginatedExtension(extension: String): Boolean {

@@ -1465,28 +1465,23 @@ internal class PdfCanvasView(
     scrubBubbleRect.set(left, top, right, top + bubbleH)
 
     scrubBubbleBgPaint.color = when (readingMode) {
-      ReadingMode.DARK -> 0xE6201C18.toInt()
-      ReadingMode.PAPER -> 0xF0E6DBCA.toInt()
-      ReadingMode.WHITE -> 0xF0EDE4D6.toInt()
+      ReadingMode.DARK -> 0xFF191715.toInt()
+      ReadingMode.PAPER -> 0xFFF4EDE0.toInt()
+      ReadingMode.WHITE -> 0xFFFFFFFF.toInt()
     }
-    scrubBubbleRimPaint.color = if (darkMode) 0x54E8DAC6 else 0x486E5E4B
-    scrubBubbleTextPaint.color = if (darkMode) 0xFFF0E6D8.toInt() else 0xFF241E19.toInt()
+    scrubBubbleRimPaint.color = when (readingMode) {
+      ReadingMode.DARK -> 0xFF332E2A.toInt()
+      ReadingMode.PAPER -> 0xFFD6C9B8.toInt()
+      ReadingMode.WHITE -> 0xFFE2DCD3.toInt()
+    }
+    scrubBubbleTextPaint.color = when (readingMode) {
+      ReadingMode.DARK -> 0xFFF4EFE8.toInt()
+      ReadingMode.PAPER -> 0xFF26211D.toInt()
+      ReadingMode.WHITE -> 0xFF1A1816.toInt()
+    }
 
-    val r = bubbleH * 0.5f
+    val r = context.dpF(10f)
     canvas.drawRoundRect(scrubBubbleRect, r, r, scrubBubbleBgPaint)
-    // Subtle upper specular highlight matching matte surface pill
-    val sheenTop = scrubBubbleRect.top + context.dpF(1.5f)
-    val sheenH = bubbleH * 0.36f
-    scrubBubbleBgPaint.color = 0x1EFFF2E2
-    canvas.drawRoundRect(
-      scrubBubbleRect.left + context.dpF(4f),
-      sheenTop,
-      scrubBubbleRect.right - context.dpF(4f),
-      sheenTop + sheenH,
-      sheenH * 0.5f,
-      sheenH * 0.5f,
-      scrubBubbleBgPaint,
-    )
     canvas.drawRoundRect(scrubBubbleRect, r, r, scrubBubbleRimPaint)
     val textY = scrubBubbleRect.centerY() - (scrubBubbleTextPaint.descent() + scrubBubbleTextPaint.ascent()) * 0.5f
     canvas.drawText(label, scrubBubbleRect.centerX(), textY, scrubBubbleTextPaint)

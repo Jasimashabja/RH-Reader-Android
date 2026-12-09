@@ -10,7 +10,12 @@ if not exist "local.properties" (
         endlocal
     )
 )
-echo === RH-Reader: Running unit tests ^& building Release APK (with C11 + NEON kernel) ===
+if exist "keystore.properties" if exist "rh-reader-release.jks" (
+    echo === RH-Reader: Release Digital Signature ACTIVE ^(rh-reader-release.jks^) ===
+) else (
+    echo === RH-Reader: No keystore.properties / rh-reader-release.jks found ^(using debug signature^) ===
+)
+echo === RH-Reader: Running unit tests ^& building Release APK ^(with C11 + NEON kernel^) ===
 call gradlew.bat testDebugUnitTest assembleRelease
 if errorlevel 1 (
     echo.

@@ -53,6 +53,13 @@ object LegacyOfficeToHtml {
         }
 
     /** Compiles directly from an InputStream with zero temporary disk file creation. */
+    internal fun isOle2ContainerFile(file: java.io.File): Boolean =
+        runCatching {
+            val hdr = ByteArray(8)
+            val n = file.inputStream().use { it.read(hdr) }
+            n == 8 && ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN).getLong(0) == -0x1ee54e5e1fee3030L
+        }.getOrDefault(false)
+
     fun compileStream(title: String, ext: String, input: InputStream): CompiledHtml {
         var detectedSlideDeck = false
         var slideFragments: List<String> = emptyList()
@@ -602,8 +609,8 @@ object LegacyOfficeToHtml {
                     skipNext = 0
                 }
                 c == '}' -> {
-                    skip = if (skipStack.isNotEmpty()) skipStack.removeLast() else false
-                    uc = if (ucStack.isNotEmpty()) ucStack.removeLast() else 1
+                    skip = if (skipStack.isNotEmpty()) skipStack.removeAt(skipStack.lastIndex) else false
+                    uc = if (ucStack.isNotEmpty()) ucStack.removeAt(ucStack.lastIndex) else 1
                     skipNext = 0
                 }
                 c == '\r' || c == '\n' -> Unit
@@ -704,6 +711,9 @@ object LegacyOfficeToHtml {
         }
 
         val streams = readOleStreams(bytes)
+        if (streams.containsKey("EncryptedPackage") || streams.containsKey("EncryptionInfo")) {
+            throw IllegalArgumentException("This file is password-protected and cannot be opened.")
+        }
         val hasPptStream = streams.containsKey("PowerPoint Document")
         val hasWordStream = streams.containsKey("WordDocument")
         val xlsStream = streams["Workbook"] ?: streams["Book"]

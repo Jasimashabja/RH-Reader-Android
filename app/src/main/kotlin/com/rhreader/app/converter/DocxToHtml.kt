@@ -68,7 +68,7 @@ object DocxToHtml {
 
             fun closeListsDownTo(level: Int) {
                 while (listStack.size > level) {
-                    val top = listStack.removeLast()
+                    val top = listStack.removeAt(listStack.lastIndex)
                     bodySb.append("</").append(top.first).append('>')
                 }
             }
@@ -673,18 +673,18 @@ object DocxToHtml {
                     }
                 }
                 "p" -> parseParagraph(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaStore, dummyStack) {
-                    while (dummyStack.size > it) cellBody.append("</").append(dummyStack.removeLast().first).append('>')
+                    while (dummyStack.size > it) cellBody.append("</").append(dummyStack.removeAt(dummyStack.lastIndex).first).append('>')
                 }
                 "tbl" -> parseTable(p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaStore, nestingDepth + 1)
                 "sdt", "sdtContent", "ins" -> parseBodyChildren(
                     p, cellBody, zip, rels, styles, resolvedCache, numbering, mediaStore, dummyStack, nestingDepth + 1,
                 ) {
-                    while (dummyStack.size > it) cellBody.append("</").append(dummyStack.removeLast().first).append('>')
+                    while (dummyStack.size > it) cellBody.append("</").append(dummyStack.removeAt(dummyStack.lastIndex).first).append('>')
                 }
                 else -> skipElement(p)
             }
         }
-        while (dummyStack.isNotEmpty()) cellBody.append("</").append(dummyStack.removeLast().first).append('>')
+        while (dummyStack.isNotEmpty()) cellBody.append("</").append(dummyStack.removeAt(dummyStack.lastIndex).first).append('>')
 
         val tag = if (isHeader) "th" else "td"
         rowSb.append('<').append(tag)

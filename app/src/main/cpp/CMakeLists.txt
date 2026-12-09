@@ -12,7 +12,7 @@ set_target_properties(rh_darkmode PROPERTIES
 )
 
 # -O2 keeps explicit ARM NEON intrinsics & packed 32-bit Paper LUT loops at full speed
-# while fitting .text inside a single 16 KB ELF page (saving ~33 KB per ABI / ~66 KB in APK).
+# while fitting .text inside a single 16 KB ELF page.
 target_compile_options(rh_darkmode PRIVATE
     -O2
     -fomit-frame-pointer
@@ -26,15 +26,15 @@ target_compile_options(rh_darkmode PRIVATE
     -Wextra
 )
 
-# Standard 16 KB ELF page alignment (Android 15/16 compliant with clean separate W^X segments).
+# Standard 16 KB ELF page alignment (Android 15/16 compliant with clean separate W^X segments)
+# and universal --hash-style=both for Android 8-16 bionic linkers.
 target_link_options(rh_darkmode PRIVATE
     -Wl,-z,max-page-size=16384
     -Wl,-z,common-page-size=16384
     -Wl,--gc-sections
     -Wl,--strip-all
     -Wl,--as-needed
-    -Wl,--hash-style=gnu
-    -Wl,--build-id=none
+    -Wl,--hash-style=both
 )
 
 find_library(jnigraphics-lib jnigraphics REQUIRED)

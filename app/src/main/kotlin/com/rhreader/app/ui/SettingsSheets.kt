@@ -2,6 +2,7 @@ package com.rhreader.app.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -25,6 +26,7 @@ import com.rhreader.app.data.DocumentAccessHelper
 import com.rhreader.app.data.LibraryDbStats
 import com.rhreader.app.pdf.NativeDarkMode
 import com.rhreader.app.pdf.PdfDocumentController
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -529,6 +531,34 @@ internal class SettingsSheetOverlay(
     return row
   }
 
+  private fun resolveApkSignatureSummary(): String {
+    val certBytes = runCatching {
+      val pm = context.packageManager
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val info = pm.getPackageInfo(
+          context.packageName,
+          PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+        )
+        val si = info.signingInfo
+        val signers = if (si != null && si.hasMultipleSigners()) si.apkContentsSigners else si?.signingCertificateHistory ?: si?.apkContentsSigners
+        signers?.firstOrNull()?.toByteArray()
+      } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        @Suppress("DEPRECATION")
+        val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        val si = info.signingInfo
+        val signers = if (si != null && si.hasMultipleSigners()) si.apkContentsSigners else si?.signingCertificateHistory ?: si?.apkContentsSigners
+        signers?.firstOrNull()?.toByteArray()
+      } else {
+        @Suppress("DEPRECATION")
+        val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+        @Suppress("DEPRECATION")
+        info.signatures?.firstOrNull()?.toByteArray()
+      }
+    }.getOrNull() ?: return "Unverified"
+    val digest = runCatching { MessageDigest.getInstance("SHA-256").digest(certBytes) }.getOrNull() ?: return "Signed"
+    return AppBuildInfo.formatShortCertFingerprint(digest)
+  }
+
   fun showEngineInfoSheet(
     dark: Boolean,
     stats: LibraryDbStats,
@@ -561,6 +591,7 @@ internal class SettingsSheetOverlay(
     val runtimeRows = listOf(
       "Kernel" to kernelText,
       "ABI & Alignment" to "$primaryAbi · 16 KB ELF W^X",
+      "APK Signature" to resolveApkSignatureSummary(),
       "Android OS" to osText,
       "Haptics" to if (AppHaptics.enabled) "Enabled" else "Off",
     )
@@ -600,7 +631,7 @@ internal class SettingsSheetOverlay(
     val specs = listOf(
       Triple(FolderCategory.PDF, "PDF", "Native PdfRenderer · C11 Dark & Paper"),
       Triple(FolderCategory.WORD, "DOCX · DOC · RTF", "Native OOXML, OLE2 & Rich Text"),
-      Triple(FolderCategory.PRESENTATIONS, "PPTX · PPT · ODP · OTP · PPSX · POTX · PPTM · PPS", "Slide decks with Single-Slide Focus"),
+      Triple(FolderCategory.PRESENTATIONS, "PPTX · PPSX · PPT · ODP · OTP · PPSM · POTX · PPTM · PPS", "Slide decks & Shows with Single-Slide Focus"),
       Triple(FolderCategory.SPREADSHEETS, "XLSX · XLSM · XLS · CSV · TSV", "Multi-sheet tables & number formats"),
       Triple(FolderCategory.NOTES, "MD · MARKDOWN · TXT · LOG", "Markdown, syntax code & plain text"),
     )
@@ -997,7 +1028,7 @@ internal class SettingsSheetOverlay(
       )
       addView(
         TextView(context).apply {
-          text = "PDF · DOCX · DOC · RTF · PPTX · PPT · ODP\nXLSX · XLS · CSV · TSV · MD · TXT · LOG"
+          text = "PDF · DOCX · DOC · RTF · PPTX · PPSX · PPT · ODP\nXLSX · XLS · CSV · TSV · MD · TXT · LOG"
           setTextColor(p.primaryText)
           setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
           typeface = TypefaceMedium

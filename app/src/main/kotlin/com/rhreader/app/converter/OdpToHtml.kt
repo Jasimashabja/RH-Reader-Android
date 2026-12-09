@@ -775,7 +775,7 @@ object OdpToHtml {
         sb.append("\"><div class=\"slide-inner\">")
         if (!effBgImg.isNullOrEmpty()) {
             sb.append("<img loading=\"lazy\" src=\"").append(effBgImg)
-                .append("\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;\"/>")
+                .append("\" style=\"position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;pointer-events:none;\"/>")
         }
         if (master != null && master.decorHtml.isNotEmpty()) {
             sb.append(master.decorHtml)
@@ -1307,7 +1307,7 @@ object OdpToHtml {
         sb.append("\">")
         if (!fillImg.isNullOrEmpty()) {
             sb.append("<img loading=\"lazy\" src=\"").append(fillImg)
-                .append("\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;\"/>")
+                .append("\" style=\"position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;z-index:0;\"/>")
         }
         if (textHtml.isNotEmpty()) {
             sb.append("<div class=\"sp-content\" style=\"position:relative;z-index:1;\">").append(textHtml).append("</div>")

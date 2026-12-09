@@ -11,9 +11,8 @@ import android.widget.TextView
 import com.rhreader.app.ReadingMode
 
 /**
- * Flagship top-right Liquid Glass 3-mode reading switcher (White | Paper | Dark).
- * Styled in refined Warm Beige / Champagne Sand liquid glass (Light & Paper) and
- * Smoked Umber glass with a Warm Beige active capsule (Dark), with zero Z-occlusion.
+ * Editorial Matte top-right 3-mode reading switcher (White | Paper | Dark).
+ * Solid flat matte surfaces, crisp 1px hairline contrast, and silky sliding active thumb.
  */
 internal class ReadingModePillView(
   context: Context,
@@ -28,7 +27,7 @@ internal class ReadingModePillView(
     val label: TextView,
   )
 
-  private val outerPadPx = context.dp(3.5f).coerceAtLeast(3)
+  private val outerPadPx = context.dp(3f).coerceAtLeast(3)
   private val activeThumb: View
   private val row: LinearLayout
   private val segments: List<Segment>
@@ -71,42 +70,31 @@ internal class ReadingModePillView(
   }
 
   private fun createSegment(mode: ReadingMode, iconKind: IconKind, title: String): Segment {
-    val icon = VectorIconView(context, iconKind, 0xFF251F1A.toInt())
+    val icon = VectorIconView(context, iconKind, 0xFF1A1816.toInt())
     val label = TextView(context).apply {
       text = title
-      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.4f)
+      setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
       typeface = TypefaceMedium
-      letterSpacing = 0.01f
+      letterSpacing = 0.005f
     }
     val box = LinearLayout(context).apply {
       orientation = LinearLayout.HORIZONTAL
       gravity = Gravity.CENTER
-      setPadding(context.dp(9.5f), context.dp(6.5f), context.dp(10.5f), context.dp(6.5f))
+      setPadding(context.dp(10f), context.dp(6.5f), context.dp(11f), context.dp(6.5f))
       isClickable = true
-      addView(icon, LinearLayout.LayoutParams(context.dp(14f), context.dp(14f)))
+      addView(icon, LinearLayout.LayoutParams(context.dp(13.5f), context.dp(13.5f)))
       addView(
         label,
         LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-          marginStart = context.dp(4.5f)
+          marginStart = context.dp(5f)
         },
       )
       setOnClickListener {
         triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
-        icon.animate().cancel()
-        icon.scaleX = 0.84f
-        icon.scaleY = 0.84f
-        icon.animate()
-          .scaleX(1f)
-          .scaleY(1f)
-          .setDuration(190L)
-          .setInterpolator(SnappyOutInterpolator)
-          .start()
         if (currentMode != mode) {
           applyModeAppearance(mode, animateThumb = true)
-          onModeSelected(mode)
-        } else {
-          onModeSelected(mode)
         }
+        onModeSelected(mode)
       }
     }
     return Segment(mode, box, icon, label)
@@ -122,31 +110,31 @@ internal class ReadingModePillView(
     val stroke1 = context.dp(1f).coerceAtLeast(1)
     when (mode) {
       ReadingMode.PAPER -> {
-        background = roundRect(0xF0EFE7D9.toInt(), context.dpF(12f), 0x1A6B5C4A, stroke1)
+        background = roundRect(0xFFEAE1D3.toInt(), context.dpF(11f), 0xFFD6C9B8.toInt(), stroke1)
         elevation = 0f
-        activeThumb.background = roundRect(0xFFFBF7EF.toInt(), context.dpF(9f), 0x186B5C4A, stroke1)
+        activeThumb.background = roundRect(0xFFFBF7EF.toInt(), context.dpF(8.5f), 0xFFD9CDBD.toInt(), stroke1)
       }
       ReadingMode.WHITE -> {
-        background = roundRect(0xF5F2EFEA.toInt(), context.dpF(12f), 0x1C3B342E, stroke1)
-        setTintedElevation(3f, 0x22000000)
-        activeThumb.background = roundRect(0xFFFFFFFF.toInt(), context.dpF(9f), 0x143B342E, stroke1)
+        background = roundRect(0xFFF2EFEA.toInt(), context.dpF(11f), 0xFFE3DCD3.toInt(), stroke1)
+        setTintedElevation(1.5f, 0x16000000)
+        activeThumb.background = roundRect(0xFFFFFFFF.toInt(), context.dpF(8.5f), 0xFFDCD5CB.toInt(), stroke1)
       }
       ReadingMode.DARK -> {
-        background = roundRect(0xF21B1917.toInt(), context.dpF(12f), 0x22F2E7D8, stroke1)
-        setTintedElevation(4f, 0x70000000)
-        activeThumb.background = roundRect(0xFF2D2926.toInt(), context.dpF(9f), 0x24F2E7D8, stroke1)
+        background = roundRect(0xFF181614.toInt(), context.dpF(11f), 0xFF2C2825.toInt(), stroke1)
+        setTintedElevation(2f, 0x55000000)
+        activeThumb.background = roundRect(0xFF2B2723.toInt(), context.dpF(8.5f), 0xFF3C3631.toInt(), stroke1)
       }
     }
 
     val activeInk = when (mode) {
       ReadingMode.DARK -> 0xFFF4EFE8.toInt()
       ReadingMode.PAPER -> 0xFF26211D.toInt()
-      ReadingMode.WHITE -> 0xFF1C1917.toInt()
+      ReadingMode.WHITE -> 0xFF1A1816.toInt()
     }
     val inactiveInk = when (mode) {
-      ReadingMode.DARK -> 0xFF9C9389.toInt()
+      ReadingMode.DARK -> 0xFF8C837A.toInt()
       ReadingMode.PAPER -> 0xFF7D7165.toInt()
-      ReadingMode.WHITE -> 0xFF6B635B.toInt()
+      ReadingMode.WHITE -> 0xFF736B63.toInt()
     }
 
     for (seg in segments) {
@@ -192,7 +180,7 @@ internal class ReadingModePillView(
       isSlidingThumb = true
       activeThumb.animate()
         .translationX(targetX)
-        .setDuration(200L)
+        .setDuration(190L)
         .setInterpolator(SnappyOutInterpolator)
         .withEndAction { isSlidingThumb = false }
         .start()
@@ -216,5 +204,4 @@ internal class ReadingModePillView(
     activeThumb.animate().cancel()
     isSlidingThumb = false
   }
-
 }

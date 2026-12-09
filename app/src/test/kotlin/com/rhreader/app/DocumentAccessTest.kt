@@ -172,4 +172,16 @@ class DocumentAccessTest {
     assertEquals("image/png", DocumentAccessHelper.guessExternalMimeType("png", null))
     assertEquals("video/quicktime", DocumentAccessHelper.guessExternalMimeType("mov", "video/quicktime"))
   }
+
+  @Test
+  fun slideShowExtensionsAreRecognizedAndSupported() {
+    assertTrue(DocumentAccessHelper.isSupportedExtension("ppsx"))
+    assertTrue(DocumentAccessHelper.isSupportedExtension("ppsm"))
+    assertTrue(DocumentAccessHelper.isSupportedExtension("pps"))
+    assertTrue(DocumentAccessHelper.isSlideShowExtension("PPSX"))
+    assertTrue(DocumentAccessHelper.isSlideShowExtension(".ppsm"))
+    assertTrue(DocumentAccessHelper.isSlideShowExtension("pps"))
+    assertFalse(DocumentAccessHelper.isSlideShowExtension("pptx"))
+    assertFalse(DocumentAccessHelper.isSlideShowExtension("pdf"))
+  }
 }

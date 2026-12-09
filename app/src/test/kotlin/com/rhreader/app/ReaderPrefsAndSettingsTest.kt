@@ -260,4 +260,16 @@ class ReaderPrefsAndSettingsTest {
     assertTrue(report.contains("Creator: Jasim Ashabja\n"))
     assertTrue(report.endsWith("Kernel: rh_darkmode.c (C11 NEON)"))
   }
+
+  @Test
+  fun formatShortCertFingerprintFormatsSha256Compactly() {
+    val sample = byteArrayOf(
+      0x88.toByte(), 0xDC.toByte(), 0xA2.toByte(), 0x3E, 0x08, 0x67, 0x31, 0xA5.toByte(),
+      0x62, 0x66, 0x85.toByte(), 0xA0.toByte(), 0x34, 0x53, 0x6D, 0xA1.toByte(),
+      0x42, 0x4D, 0xE5.toByte(), 0xC3.toByte(), 0x82.toByte(), 0x06, 0x66, 0xBE.toByte(),
+      0xBE.toByte(), 0x8A.toByte(), 0x5A, 0xA8.toByte(), 0x66, 0x12, 0xF8.toByte(), 0x60,
+    )
+    assertEquals("SHA-256 88:DC:A2…12:F8:60", AppBuildInfo.formatShortCertFingerprint(sample))
+    assertEquals("Signed", AppBuildInfo.formatShortCertFingerprint(byteArrayOf(1, 2)))
+  }
 }

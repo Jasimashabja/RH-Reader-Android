@@ -298,7 +298,7 @@ object PptxToHtml {
                 if (!rawTarget.isNullOrBlank()) OoxmlHelper.resolveZipPath("", rawTarget) else "ppt/presentation.xml"
             }
             val presEntry = OoxmlHelper.findZipEntry(zip, presPath, zipIndex)
-                ?: throw IllegalArgumentException("Invalid .pptx file: missing ppt/presentation.xml")
+                ?: throw IllegalArgumentException("Invalid presentation file: missing ppt/presentation.xml")
             val presRels = OoxmlHelper.loadPartRels(zip, presPath, zipIndex)
 
             val baseThemeColors = loadThemeColors(zip, presPath, presRels, zipIndex)
@@ -396,7 +396,7 @@ object PptxToHtml {
                 sectionSb.append("\"><div class=\"slide-inner\">")
                 bgImgUri?.let { uri ->
                     sectionSb.append("<img loading=\"lazy\" src=\"").append(uri)
-                        .append("\" style=\"position:absolute;inset:0;width:100%;height:100%;object-fit:cover;pointer-events:none;\"/>")
+                        .append("\" style=\"position:absolute;top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:cover;pointer-events:none;\"/>")
                 }
                 if (showMasterShapes && layoutInfo.decorHtml.isNotEmpty()) {
                     sectionSb.append(layoutInfo.decorHtml)
@@ -446,6 +446,109 @@ object PptxToHtml {
         val isHiddenSlide: Boolean = false,
     )
 
+    /**
+     * Evaluates OOXML `<mc:AlternateContent>` blocks cleanly without dropping fallback previews
+     * (equations, charts, media poster frames) or double-rendering when `<mc:Choice>` already emitted content.
+     */
+    private fun parseAlternateContent(
+        p: XmlPullParser,
+        slidePath: String,
+        slideRels: Map<String, OoxmlRel>,
+        slideWIn: Double,
+        slideHIn: Double,
+        zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
+        theme: Map<String, String>,
+        layoutInfo: LayoutInfo,
+        presDefaultStyles: Map<Int, LevelStyle>,
+        mediaStore: OoxmlMediaStore,
+        groupTransform: GroupTransform?,
+        slideBg: String?,
+        sb: StringBuilder,
+        nestingDepth: Int,
+        skipPlaceholders: Boolean,
+    ) {
+        val acDepth = p.depth
+        var choiceRendered = false
+        while (true) {
+            val ev = p.next()
+            if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == acDepth)) break
+            if (ev != XmlPullParser.START_TAG) continue
+            when (p.name) {
+                "Choice" -> {
+                    val cDepth = p.depth
+                    val choiceBuf = StringBuilder()
+                    while (true) {
+                        val cev = p.next()
+                        if (cev == XmlPullParser.END_DOCUMENT || (cev == XmlPullParser.END_TAG && p.depth == cDepth)) break
+                        if (cev != XmlPullParser.START_TAG) continue
+                        dispatchSlideElement(
+                            p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo,
+                            presDefaultStyles, mediaStore, groupTransform, slideBg, choiceBuf, nestingDepth, skipPlaceholders,
+                        )
+                    }
+                    if (choiceBuf.isNotEmpty()) {
+                        sb.append(choiceBuf)
+                        choiceRendered = true
+                    }
+                }
+                "Fallback" -> {
+                    if (choiceRendered) {
+                        skipElement(p)
+                    } else {
+                        val fDepth = p.depth
+                        while (true) {
+                            val fev = p.next()
+                            if (fev == XmlPullParser.END_DOCUMENT || (fev == XmlPullParser.END_TAG && p.depth == fDepth)) break
+                            if (fev != XmlPullParser.START_TAG) continue
+                            dispatchSlideElement(
+                                p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo,
+                                presDefaultStyles, mediaStore, groupTransform, slideBg, sb, nestingDepth, skipPlaceholders,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dispatchSlideElement(
+        p: XmlPullParser,
+        slidePath: String,
+        slideRels: Map<String, OoxmlRel>,
+        slideWIn: Double,
+        slideHIn: Double,
+        zip: ZipFile,
+        zipIndex: Map<String, ZipEntry>,
+        theme: Map<String, String>,
+        layoutInfo: LayoutInfo,
+        presDefaultStyles: Map<Int, LevelStyle>,
+        mediaStore: OoxmlMediaStore,
+        groupTransform: GroupTransform?,
+        slideBg: String?,
+        sb: StringBuilder,
+        nestingDepth: Int,
+        skipPlaceholders: Boolean,
+    ) {
+        when (p.name) {
+            "AlternateContent" -> parseAlternateContent(
+                p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo,
+                presDefaultStyles, mediaStore, groupTransform, slideBg, sb, nestingDepth, skipPlaceholders,
+            )
+            "sp" -> parseShape(
+                p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo,
+                presDefaultStyles, mediaStore, groupTransform, slideBg, sb, skipPlaceholders,
+            )
+            "cxnSp" -> parseConnector(p, slideWIn, slideHIn, theme, groupTransform, sb)
+            "pic" -> parsePic(p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo.placeholders, mediaStore, groupTransform, sb, skipPlaceholders)
+            "graphicFrame" -> parseTableFrame(p, slideWIn, slideHIn, theme, layoutInfo.txStyles.other, presDefaultStyles, groupTransform, sb)
+            "grpSp" -> parseGroupShape(
+                p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo,
+                presDefaultStyles, mediaStore, groupTransform, slideBg, sb, nestingDepth + 1, skipPlaceholders,
+            )
+        }
+    }
+
     private fun parseSlideContent(
         p: XmlPullParser,
         slidePath: String,
@@ -475,6 +578,11 @@ object PptxToHtml {
                         val sh = attrAnyNs(p, "show")
                         if (sh == "0" || sh.equals("false", ignoreCase = true)) isHiddenSlide = true
                     }
+                    "AlternateContent" -> parseAlternateContent(
+                        p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, effTheme,
+                        layoutInfo, presDefaultStyles, mediaStore, null, slideBgFill?.primaryColor?.hex, sb,
+                        nestingDepth = 0, skipPlaceholders = false,
+                    )
                     "Fallback" -> skipElement(p)
                     "overrideClrMapping" -> {
                         val ovr = readClrMapAttrs(p)
@@ -1050,6 +1158,10 @@ object PptxToHtml {
                         }
                     }
                 }
+                "AlternateContent" -> if (isHiddenGroup) skipElement(p) else parseAlternateContent(
+                    p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo,
+                    presDefaultStyles, mediaStore, composedTransform, slideBg, sb, nestingDepth, skipPlaceholders,
+                )
                 "Fallback" -> skipElement(p)
                 "sp" -> if (isHiddenGroup) skipElement(p) else parseShape(
                     p, slidePath, slideRels, slideWIn, slideHIn, zip, zipIndex, theme, layoutInfo,
@@ -1451,7 +1563,7 @@ object PptxToHtml {
                 .append("%;width:").append(fmt(imgW)).append("%;height:").append(fmt(imgH))
                 .append("%;object-fit:fill;")
         } else {
-            sb.append("inset:0;width:100%;height:100%;object-fit:").append(fitMode).append(';')
+            sb.append("top:0;right:0;bottom:0;left:0;width:100%;height:100%;object-fit:").append(fitMode).append(';')
         }
         if (zZero) sb.append("z-index:0;")
         sb.append("\"/>")
@@ -1473,12 +1585,15 @@ object PptxToHtml {
             if (ev == XmlPullParser.END_DOCUMENT || (ev == XmlPullParser.END_TAG && p.depth == bfDepth)) break
             if (ev != XmlPullParser.START_TAG) continue
             when (p.name) {
-                "blip" -> {
-                    val rId = relIdAttr(p, "embed") ?: attrAnyNs(p, "embed")
+                "blip", "svgBlip" -> {
+                    val rId = relIdAttr(p, "embed") ?: attrAnyNs(p, "embed") ?: relIdAttr(p, "link")
                     val rel = if (!rId.isNullOrEmpty()) partRels[rId] else null
-                    if (rel != null) {
+                    if (rel != null && !rel.target.startsWith("http://", ignoreCase = true) && !rel.target.startsWith("https://", ignoreCase = true)) {
                         val zp = OoxmlHelper.resolveZipPath(partPath, rel.target)
-                        imgUri = OoxmlHelper.getMediaAssetUrl(zip, zp, mediaStore, zipIndex) ?: imgUri
+                        val resolved = OoxmlHelper.getMediaAssetUrl(zip, zp, mediaStore, zipIndex)
+                        if (resolved != null && (imgUri == null || p.name == "blip")) {
+                            imgUri = resolved
+                        }
                     }
                 }
                 "srcRect" -> {

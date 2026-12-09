@@ -1,6 +1,7 @@
 package com.rhreader.app
 
 import com.rhreader.app.converter.LegacyOfficeToHtml
+import com.rhreader.app.converter.OoxmlHelper
 import com.rhreader.app.converter.PptxToHtml
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -558,5 +559,184 @@ class PptxAndPptTest {
     val html = PptxToHtml.compile(file).renderForWebView(ReadingMode.WHITE)
     assertTrue(html.contains("Slide 1 / 1"))
     assertTrue(html.contains("Macro __SLIDE_IDX__ / __SLIDE_TOTAL__"))
+  }
+
+  @Test
+  fun ppsxSlideShowCompilesAllSlidesAndSupportsSingleSlideFocusRendering() {
+    val ppsxFile = tempFolder.newFile("lecture_show.ppsx")
+    ZipOutputStream(ppsxFile.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "[Content_Types].xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+            <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml"/>
+            <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+            <Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+          </Types>""",
+      )
+      put(
+        "_rels/.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst>
+              <p:sldId id="256" r:id="rId1"/>
+              <p:sldId id="257" r:id="rId2"/>
+            </p:sldIdLst>
+            <p:sldSz cx="12192000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="9144000" cy="1828800"/></a:xfrm></p:spPr>
+                <p:txBody><a:bodyPr/><a:p><a:r><a:t>PPSX Cover Slide</a:t></a:r></a:p></p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+      put(
+        "ppt/slides/slide2.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="9144000" cy="1828800"/></a:xfrm></p:spPr>
+                <p:txBody><a:bodyPr/><a:p><a:r><a:t>PPSX Second Slide</a:t></a:r></a:p></p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val compiled = PptxToHtml.compile(ppsxFile)
+    assertTrue(compiled.isSlideDeck)
+    assertEquals(2, compiled.slides.size)
+
+    val slide1Html = compiled.renderSingleSlideForWebView(0, ReadingMode.WHITE)
+    val slide2Html = compiled.renderSingleSlideForWebView(1, ReadingMode.DARK)
+    assertTrue(slide1Html.contains("PPSX Cover Slide"))
+    assertFalse(slide1Html.contains("PPSX Second Slide"))
+    assertTrue(slide2Html.contains("PPSX Second Slide"))
+    assertFalse(slide2Html.contains("PPSX Cover Slide"))
+    assertEquals("application/vnd.openxmlformats-officedocument.presentationml.slideshow", OoxmlHelper.mimeTypeForExtension("ppsx"))
+    assertEquals("application/vnd.ms-powerpoint.slideshow.macroenabled.12", OoxmlHelper.mimeTypeForExtension("ppsm"))
+  }
+
+  @Test
+  fun slideDeckCssAvoidsUnfallbackInsetAndGuardsAspectRatioForOlderWebViews() {
+    assertFalse(OoxmlHelper.SLIDE_DECK_CSS.contains("inset:"))
+    assertTrue(OoxmlHelper.SLIDE_DECK_CSS.contains("top: 0; right: 0; bottom: 0; left: 0;"))
+    val singleHtml = OoxmlHelper.wrapHtmlDocument(
+      title = "Show",
+      css = OoxmlHelper.SLIDE_DECK_CSS,
+      bodyHtml = "<div class=\"slide-wrap\"><div class=\"slide\"></div></div>",
+      readingMode = ReadingMode.WHITE,
+      isSlideDeck = true,
+      singlePageMode = true,
+    )
+    assertTrue(singleHtml.contains("@supports (aspect-ratio: 1 / 1)"))
+    assertTrue(singleHtml.contains("aspect-ratio: var(--ar"))
+  }
+
+  @Test
+  fun ppsxWithWindowsBackslashZipEntriesAndAlternateContentFallbackRendersCleanly() {
+    val ppsxFile = tempFolder.newFile("win_compat.ppsx")
+    ZipOutputStream(ppsxFile.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt\\presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="12192000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt\\_rels\\presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides\\slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt\\slides\\slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                 xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+            <p:cSld><p:spTree>
+              <mc:AlternateContent>
+                <mc:Choice Requires="p14"><p:oleObj name="UnsupportedVideo"/></mc:Choice>
+                <mc:Fallback>
+                  <p:sp>
+                    <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="9144000" cy="1828800"/></a:xfrm></p:spPr>
+                    <p:txBody><a:bodyPr/><a:p><a:r><a:t>Fallback Shape Recovered</a:t></a:r></a:p></p:txBody>
+                  </p:sp>
+                </mc:Fallback>
+              </mc:AlternateContent>
+              <mc:AlternateContent>
+                <mc:Choice Requires="p14">
+                  <p:sp>
+                    <p:spPr><a:xfrm><a:off x="914400" y="3000000"/><a:ext cx="9144000" cy="1828800"/></a:xfrm></p:spPr>
+                    <p:txBody><a:bodyPr/><a:p><a:r><a:t>Primary Choice Rendered</a:t></a:r></a:p></p:txBody>
+                  </p:sp>
+                </mc:Choice>
+                <mc:Fallback>
+                  <p:sp>
+                    <p:spPr><a:xfrm><a:off x="914400" y="3000000"/><a:ext cx="9144000" cy="1828800"/></a:xfrm></p:spPr>
+                    <p:txBody><a:bodyPr/><a:p><a:r><a:t>Duplicate Fallback Must Not Render</a:t></a:r></a:p></p:txBody>
+                  </p:sp>
+                </mc:Fallback>
+              </mc:AlternateContent>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val compiled = PptxToHtml.compile(ppsxFile)
+    assertTrue(compiled.isSlideDeck)
+    assertEquals(1, compiled.slides.size)
+    val html = compiled.renderSingleSlideForWebView(0, ReadingMode.WHITE)
+    assertTrue(html.contains("Fallback Shape Recovered"))
+    assertTrue(html.contains("Primary Choice Rendered"))
+    assertFalse(html.contains("Duplicate Fallback Must Not Render"))
+  }
+
+  @Test
+  fun ole2HeaderProbeDetectsLegacyOrEncryptedPpsxContainers() {
+    val oleFile = tempFolder.newFile("encrypted_or_legacy.ppsx")
+    oleFile.writeBytes(byteArrayOf(0xD0.toByte(), 0xCF.toByte(), 0x11, 0xE0.toByte(), 0xA1.toByte(), 0xB1.toByte(), 0x1A, 0xE1.toByte(), 0, 0))
+    assertTrue(LegacyOfficeToHtml.isOle2ContainerFile(oleFile))
+
+    val zipFile = tempFolder.newFile("normal.ppsx")
+    zipFile.writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00))
+    assertFalse(LegacyOfficeToHtml.isOle2ContainerFile(zipFile))
   }
 }

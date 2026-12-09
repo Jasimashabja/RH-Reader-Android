@@ -55,7 +55,7 @@ internal enum class FolderCategory(
   PRESENTATIONS(
     key = "Slides",
     displayName = "Presentations",
-    extensions = setOf("pptx", "ppt", "odp", "otp", "ppsx", "potx", "pptm", "pps"),
+    extensions = setOf("pptx", "ppt", "odp", "otp", "ppsx", "ppsm", "potx", "pptm", "pps"),
     iconRes = R.drawable.ic_folder_slides,
     whiteTokens = FolderIconTokens(containerColor = 0x1FA84D24, foregroundColor = 0xFF8F3E19.toInt(), borderColor = 0x1A8F3E19),
     paperTokens = FolderIconTokens(containerColor = 0x1FA84D24, foregroundColor = 0xFF873916.toInt(), borderColor = 0x1A873916),

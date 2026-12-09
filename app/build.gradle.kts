@@ -14,13 +14,13 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 94
-    versionName = "15.5"
+    versionCode = 98
+    versionName = "16.6"
 
     if (enableNativeKernel) {
       ndk {
-        // Cover 100% of ARM Android phones; x86_64 emulators seamlessly use the pure-Kotlin fallback.
-        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        // Cover ARM64/ARMv7 phones plus x86_64 tablets, Chromebooks, and emulators cleanly.
+        abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
       }
     }
   }

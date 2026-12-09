@@ -35,10 +35,23 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Restore Release Keystore (when CI secrets are configured)
+        env:
+          RH_KEYSTORE_BASE64: ${{ secrets.RH_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$RH_KEYSTORE_BASE64" ]; then
+            echo "$RH_KEYSTORE_BASE64" | base64 --decode > rh-reader-release.jks
+            echo "RH_KEYSTORE_FILE=rh-reader-release.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Make gradlew executable
         run: chmod +x ./gradlew
 
       - name: Run unit tests & build Release APK (C11 + NEON)
+        env:
+          RH_KEYSTORE_PASSWORD: ${{ secrets.RH_KEYSTORE_PASSWORD }}
+          RH_KEY_ALIAS: ${{ secrets.RH_KEY_ALIAS }}
+          RH_KEY_PASSWORD: ${{ secrets.RH_KEY_PASSWORD }}
         run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
       - name: Copy APK to friendly filename

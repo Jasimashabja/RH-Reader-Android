@@ -151,7 +151,7 @@ internal object DeviceDocumentScanner {
     stack.addLast(root to 0)
 
     while (stack.isNotEmpty() && !cancelled.get() && out.size < maxFiles) {
-      val (dir, depth) = stack.removeLast()
+      val (dir, depth) = stack.removeAt(stack.lastIndex)
       val canon = runCatching { dir.canonicalPath }.getOrNull() ?: continue
       if (!visitedDirs.add(canon)) continue
 
@@ -213,7 +213,7 @@ internal object DeviceDocumentScanner {
     val visited = HashSet<String>(64)
 
     while (stack.isNotEmpty() && !cancelled.get() && out.size < maxFiles) {
-      val (docId, folderLabel, depth) = stack.removeLast()
+      val (docId, folderLabel, depth) = stack.removeAt(stack.lastIndex)
       if (!visited.add(docId)) continue
       val childrenUri = runCatching { DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId) }.getOrNull()
         ?: continue

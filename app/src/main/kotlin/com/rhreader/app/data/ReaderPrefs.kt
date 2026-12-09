@@ -336,8 +336,8 @@ internal object CacheStorageHelper {
  */
 internal object AppBuildInfo {
   const val APP_NAME = "RH-Reader"
-  const val VERSION_NAME = "8.48"
-  const val VERSION_CODE = 94
+  const val VERSION_NAME = "8.52"
+  const val VERSION_CODE = 98
   const val CREATOR = "Jasim Ashabja"
   const val LICENSE_NAME = "MIT License"
   const val COPYRIGHT_YEAR = "2026"
@@ -349,6 +349,21 @@ internal object AppBuildInfo {
     val abi = primaryAbi.trim().ifBlank { "arm64-v8a" }
     val kernel = if (nativeKernelReady) "C11 NEON" else "Kotlin Engine"
     return "$abi · $kernel · 16 KB ELF"
+  }
+
+  fun formatShortCertFingerprint(sha256Bytes: ByteArray): String {
+    if (sha256Bytes.size < 8) return "Signed"
+    val hex = CharArray(sha256Bytes.size * 2)
+    val digits = "0123456789ABCDEF"
+    for (i in sha256Bytes.indices) {
+      val v = sha256Bytes[i].toInt() and 0xFF
+      hex[i * 2] = digits[v ushr 4]
+      hex[i * 2 + 1] = digits[v and 0x0F]
+    }
+    val head = "${hex[0]}${hex[1]}:${hex[2]}${hex[3]}:${hex[4]}${hex[5]}"
+    val n = hex.size
+    val tail = "${hex[n - 6]}${hex[n - 5]}:${hex[n - 4]}${hex[n - 3]}:${hex[n - 2]}${hex[n - 1]}"
+    return "SHA-256 $head…$tail"
   }
 
   fun formatDiagnosticReport(rows: List<Pair<String, String>>): String =

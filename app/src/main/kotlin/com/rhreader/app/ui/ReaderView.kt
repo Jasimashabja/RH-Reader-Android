@@ -179,7 +179,6 @@ internal class ReaderView(
       initialMode = readingMode,
       onModeSelected = { nextMode ->
         applyReadingMode(nextMode)
-        onSystemBarDarkChanged(nextMode == ReadingMode.DARK)
         schedulePersistIfChanged()
         if (jumpOverlay?.visibility != VISIBLE) {
           showThemeToggle(autoHideMs = 5000L)
@@ -568,7 +567,8 @@ internal class ReaderView(
           val saved = savedFuture?.let { f -> runCatching { f.get() }.getOrNull() }
           if (cancelled.get()) return@Runnable
           val restoredScrollY = saved?.scrollY ?: 0
-          val restoredSingle = (saved?.singlePageMode == true) && compiled.isSlideDeck && compiled.slides.isNotEmpty()
+          val defaultSlideShowSingle = DocumentAccessHelper.isSlideShowExtension(extension)
+          val restoredSingle = (saved?.singlePageMode ?: defaultSlideShowSingle) && compiled.isSlideDeck && compiled.slides.isNotEmpty()
           val restoredSlide = if (compiled.slides.isNotEmpty()) {
             (saved?.pageIndex ?: 0).coerceIn(0, compiled.slides.lastIndex)
           } else {
@@ -797,6 +797,7 @@ internal class ReaderView(
         totalPages = totalPages,
         zoom = 1f,
         singlePageMode = singlePageMode,
+        isSlideDeck = true,
         onClickPill = { onHudPillClicked() },
       )
     } else {
@@ -1007,21 +1008,17 @@ internal class ReaderView(
     if (themeToggleShown == show) return
     themeToggleShown = show
     modeSwitcherPill.animate().cancel()
-    val slideY = -context.dpF(10f)
+    val slideY = -context.dpF(6f)
     if (show) {
       if (modeSwitcherPill.visibility != VISIBLE) {
         modeSwitcherPill.alpha = 0f
         modeSwitcherPill.translationY = slideY
-        modeSwitcherPill.scaleX = 0.95f
-        modeSwitcherPill.scaleY = 0.95f
         modeSwitcherPill.visibility = VISIBLE
       }
       modeSwitcherPill.animate()
         .alpha(1f)
         .translationY(0f)
-        .scaleX(1f)
-        .scaleY(1f)
-        .setDuration(190L)
+        .setDuration(165L)
         .setInterpolator(SnappyOutInterpolator)
         .withEndAction(null)
         .start()
@@ -1030,9 +1027,7 @@ internal class ReaderView(
       modeSwitcherPill.animate()
         .alpha(0f)
         .translationY(slideY)
-        .scaleX(0.96f)
-        .scaleY(0.96f)
-        .setDuration(190L)
+        .setDuration(175L)
         .setInterpolator(SnappyOutInterpolator)
         .withEndAction {
           if (!themeToggleShown) modeSwitcherPill.visibility = GONE
@@ -1197,7 +1192,7 @@ internal class ReaderView(
         hdrText.addView(
           TextView(context).apply {
             text = when {
-              message.contains("password", ignoreCase = true) -> "Password-protected PDF"
+              message.contains("password", ignoreCase = true) -> if (isPdf) "Password-protected PDF" else "Password-protected file"
               message.contains("not support", ignoreCase = true) -> "File format not supported"
               else -> "Can’t open file"
             }
@@ -1327,7 +1322,7 @@ internal class ReaderView(
       }
       val title = QuickOpenView.stripKnownExtension(displayName, safeExt)
 
-      val isOoxmlZip = safeExt == "docx" || safeExt == "pptx" || safeExt == "ppsx" || safeExt == "potx" || safeExt == "pptm" || safeExt == "odp" || safeExt == "otp" || safeExt == "xlsx" || safeExt == "xlsm"
+      val isOoxmlZip = safeExt == "docx" || safeExt == "pptx" || safeExt == "ppsx" || safeExt == "ppsm" || safeExt == "potx" || safeExt == "pptm" || safeExt == "odp" || safeExt == "otp" || safeExt == "xlsx" || safeExt == "xlsm"
       // Zero-temp-file fast path for all streamable formats (MD, TXT, LOG, CSV, TSV, RTF, DOC, PPT).
       if (!isOoxmlZip) {
         val localPath = if (uri.scheme.equals("file", ignoreCase = true)) uri.path else null
@@ -1350,13 +1345,27 @@ internal class ReaderView(
         }
       }
 
-      fun compileOoxml(file: File): CompiledHtml =
-        when (safeExt) {
+      fun compileOoxml(file: File): CompiledHtml {
+        // Office password-protected OOXML (.ppsx/.pptx/.docx/.xlsx) and misnamed legacy .pps/.ppt/.doc/.xls
+        // use an OLE2 Compound File header instead of ZIP; route cleanly to detect encryption or legacy slides.
+        if (LegacyOfficeToHtml.isOle2ContainerFile(file)) {
+          val fallbackExt = when (safeExt) {
+            "pptx", "ppsx", "ppsm", "potx", "pptm" -> "pps"
+            "docx" -> "doc"
+            "xlsx", "xlsm" -> "xls"
+            else -> safeExt
+          }
+          return file.inputStream().use { input ->
+            LegacyOfficeToHtml.compileStream(title, fallbackExt, input)
+          }
+        }
+        return when (safeExt) {
           "docx" -> DocxToHtml.compile(file)
-          "pptx", "ppsx", "potx", "pptm" -> PptxToHtml.compile(file)
+          "pptx", "ppsx", "ppsm", "potx", "pptm" -> PptxToHtml.compile(file)
           "odp", "otp" -> OdpToHtml.compile(file)
           else -> XlsxToHtml.compile(file)
         }
+      }
 
       // Direct zero-copy path for local file:// DOCX/PPTX/ODP/XLSX.
       if (uri.scheme.equals("file", ignoreCase = true)) {

@@ -1,11 +1,10 @@
 package com.rhreader.app.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -13,7 +12,6 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.util.TypedValue
 import android.view.Gravity
-import android.annotation.SuppressLint
 import android.view.MotionEvent
 import android.view.View
 import android.widget.LinearLayout
@@ -23,47 +21,32 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Zero-layout-pass 120Hz GPU progress thread rendered directly on Canvas with smooth easing.
+ * Zero-layout-pass 120Hz GPU hairline progress bar rendered directly on Canvas (flat solid ink, zero gradients).
  */
 private class ProgressThreadView(
   context: Context,
-  initialStartColor: Int,
-  initialEndColor: Int,
+  initialFillColor: Int,
 ) : View(context) {
   private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-  private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = initialFillColor }
   private val trackRect = RectF()
   private val fillRect = RectF()
 
-  private var startColor = initialStartColor
-  private var endColor = initialEndColor
   private var targetFraction = 0f
   private var drawnFraction = 0f
   private var initialized = false
 
-  fun setColors(trackColor: Int, fillStart: Int, fillEnd: Int) {
+  fun setColors(trackColor: Int, fillColor: Int) {
     var changed = false
     if (trackPaint.color != trackColor) {
       trackPaint.color = trackColor
       changed = true
     }
-    if (startColor != fillStart || endColor != fillEnd) {
-      startColor = fillStart
-      endColor = fillEnd
-      rebuildShader()
+    if (fillPaint.color != fillColor) {
+      fillPaint.color = fillColor
       changed = true
     }
     if (changed) invalidate()
-  }
-
-  private fun rebuildShader() {
-    if (width > 0 && height > 0) {
-      fillPaint.shader = LinearGradient(
-        0f, 0f, width.toFloat(), 0f,
-        startColor, endColor,
-        Shader.TileMode.CLAMP,
-      )
-    }
   }
 
   fun setTargetFraction(fraction: Float) {
@@ -78,10 +61,6 @@ private class ProgressThreadView(
     if (abs(targetFraction - drawnFraction) > 0.002f) {
       postInvalidateOnAnimation()
     }
-  }
-
-  override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-    rebuildShader()
   }
 
   override fun onDraw(canvas: Canvas) {
@@ -110,15 +89,14 @@ private class ProgressThreadView(
 }
 
 /**
- * Adaptive reading footer:
- * - Paper Mode: Flat, unshaded edge-to-edge ultra-thin progress line (#E5DCD0) anchored by tiny
- *   faded sepia text ("Page 11 of 240 (5%)") directly on the matte #F4EDE0 paper surface.
- * - White & Dark Modes: Minimal Warm Beige / Smoked Umber Liquid Glass status capsule.
+ * Editorial Matte reading footer HUD:
+ * - Paper Mode: Flat, unshaded edge-to-edge hairline progress rule anchored by warm sepia tabular typography.
+ * - White & Dark Modes: Crisp, low-profile matte capsule with hairline border, solid progress thread, and zero gloss.
  */
 @SuppressLint("ClickableViewAccessibility")
 internal class PageHudPillView(context: Context) : LinearLayout(context) {
-  private val capsuleTrackWidthPx = context.dp(92f)
-  private val capsuleTrackHeightPx = context.dp(2.0f).coerceAtLeast(2)
+  private val capsuleTrackWidthPx = context.dp(88f)
+  private val capsuleTrackHeightPx = context.dp(2f).coerceAtLeast(2)
   private val paperLineHeightPx = context.dp(1.5f).coerceAtLeast(2)
 
   private val progressThread: ProgressThreadView
@@ -126,10 +104,11 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
 
   private var isShownState = false
   private var currentMode = ReadingMode.WHITE
-  private var primaryInk = 0xFF241E19.toInt()
-  private var mutedInk = 0xFF6B5F53.toInt()
+  private var primaryInk = 0xFF1A1816.toInt()
+  private var mutedInk = 0xFF6E6760.toInt()
 
   private var isPaginated = false
+  private var isSlideDeck = false
   private var lastPageOneBased = 1
   private var lastTotalPages = 1
   private var lastZoom = 1f
@@ -144,29 +123,21 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
       when (ev.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
           v.animate().cancel()
-          if (currentMode == ReadingMode.PAPER) {
-            v.animate().alpha(0.76f).setDuration(80L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
-          } else {
-            v.animate().scaleX(0.96f).scaleY(0.96f).setDuration(80L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
-          }
+          v.animate().alpha(0.82f).setDuration(75L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
         }
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
           v.animate().cancel()
-          if (currentMode == ReadingMode.PAPER) {
-            v.animate().alpha(1f).setDuration(140L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
-          } else {
-            v.animate().scaleX(1f).scaleY(1f).setDuration(140L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
-          }
+          v.animate().alpha(1f).setDuration(135L).setInterpolator(SnappyOutInterpolator).withEndAction(null).start()
         }
       }
       false
     }
 
-    progressThread = ProgressThreadView(context, 0xFFB09677.toInt(), 0xFF8B7154.toInt())
+    progressThread = ProgressThreadView(context, 0xFF6D1226.toInt())
     labelText = TextView(context).apply {
       setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
       typeface = TypefaceMedium
-      letterSpacing = 0.015f
+      letterSpacing = 0.01f
       fontFeatureSettings = "tnum"
       setTextColor(primaryInk)
     }
@@ -175,7 +146,7 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     addView(
       progressThread,
       LayoutParams(capsuleTrackWidthPx, capsuleTrackHeightPx).apply {
-        topMargin = context.dp(4.5f)
+        topMargin = context.dp(5f)
       },
     )
 
@@ -190,10 +161,9 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     val isDark = mode == ReadingMode.DARK
 
     if (isPaper) {
-      // Flat, borderless, matte paper footer with edge-to-edge ultra-thin progress indicator line
-      background = roundRect(0xF0F4EDE0.toInt(), 0f)
+      background = roundRect(0xF6F4EDE0.toInt(), 0f)
       elevation = 0f
-      setPadding(0, 0, 0, context.dp(8f))
+      setPadding(0, 0, 0, context.dp(9f))
 
       if (getChildAt(0) !== progressThread) {
         removeAllViews()
@@ -201,20 +171,20 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
         addView(
           labelText,
           LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = context.dp(6f)
+            topMargin = context.dp(6.5f)
           },
         )
       } else {
         progressThread.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, paperLineHeightPx)
       }
-      labelText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-      primaryInk = 0xFF7D7165.toInt()
-      mutedInk = 0xFF8F8275.toInt()
-      progressThread.setColors(0xFFE5DCD0.toInt(), 0xFFB5A490.toInt(), 0xFF9E8D79.toInt())
+      labelText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.2f)
+      primaryInk = 0xFF6E6256.toInt()
+      mutedInk = 0xFF8C7E70.toInt()
+      progressThread.setColors(0xFFE3D8C8.toInt(), 0xFF8C765C.toInt())
     } else {
-      val padH = context.dp(17f)
-      val padTop = context.dp(7.5f)
-      val padBot = context.dp(7f)
+      val padH = context.dp(18f)
+      val padTop = context.dp(8f)
+      val padBot = context.dp(7.5f)
       setPadding(padH, padTop, padH, padBot)
 
       if (getChildAt(0) !== labelText) {
@@ -223,30 +193,30 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
         addView(
           progressThread,
           LayoutParams(capsuleTrackWidthPx, capsuleTrackHeightPx).apply {
-            topMargin = context.dp(4.5f)
+            topMargin = context.dp(5f)
           },
         )
       } else {
         progressThread.layoutParams = LayoutParams(capsuleTrackWidthPx, capsuleTrackHeightPx).apply {
-          topMargin = context.dp(4.5f)
+          topMargin = context.dp(5f)
         }
       }
       labelText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
 
-      val fillBg = if (isDark) 0xF41B1917.toInt() else 0xF8FAF8F5.toInt()
-      val borderCol = if (isDark) 0x22F2E7D8 else 0x1F3B342E
-      val shadow = if (isDark) 0x70000000 else 0x1E000000
+      val fillBg = if (isDark) 0xFF191715.toInt() else 0xFFFFFFFF.toInt()
+      val borderCol = if (isDark) 0xFF2E2A26.toInt() else 0xFFE2DCD3.toInt()
+      val shadow = if (isDark) 0x55000000 else 0x16000000
       val stroke1 = context.dp(1f).coerceAtLeast(1)
 
-      primaryInk = if (isDark) 0xFFF2ECE4.toInt() else 0xFF1C1917.toInt()
-      mutedInk = if (isDark) 0xFF9C9389.toInt() else 0xFF6B635B.toInt()
+      primaryInk = if (isDark) 0xFFF4EFE8.toInt() else 0xFF1A1816.toInt()
+      mutedInk = if (isDark) 0xFF9A9086.toInt() else 0xFF6E6760.toInt()
 
-      val trackBg = if (isDark) 0x26F2E7D8 else 0x1C3B342E
-      val fillSolid = if (isDark) 0xFFD6C8B8.toInt() else 0xFF6D1226.toInt()
+      val trackBg = if (isDark) 0xFF2D2926.toInt() else 0xFFEAE4DC.toInt()
+      val fillSolid = if (isDark) 0xFFE2D6C8.toInt() else 0xFF6D1226.toInt()
 
-      background = roundRect(fillBg, context.dpF(14f), borderCol, stroke1)
-      setTintedElevation(3f, shadow)
-      progressThread.setColors(trackBg, fillSolid, fillSolid)
+      background = roundRect(fillBg, context.dpF(13f), borderCol, stroke1)
+      setTintedElevation(2f, shadow)
+      progressThread.setColors(trackBg, fillSolid)
     }
 
     renderStyledLabel()
@@ -258,8 +228,9 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
       val safeTotal = lastTotalPages.coerceAtLeast(1)
       val safeCur = lastPageOneBased.coerceIn(1, safeTotal)
       val pct = ((safeCur.toFloat() / safeTotal.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+      val unit = if (isSlideDeck) "Slide" else "Page"
       if (currentMode == ReadingMode.PAPER) {
-        ssb.append("Page ").append(safeCur.toString()).append(" of ").append(safeTotal.toString())
+        ssb.append(unit).append(' ').append(safeCur.toString()).append(" of ").append(safeTotal.toString())
           .append(" (").append(pct.toString()).append("%)")
         if (lastZoom > 1.05f) {
           val tenths = (lastZoom * 10f).roundToInt()
@@ -268,10 +239,16 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
         if (lastSinglePage) ssb.append("  ·  Single")
         ssb.setSpan(ForegroundColorSpan(primaryInk), 0, ssb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
       } else {
+        if (isSlideDeck) {
+          val prefix = "Slide "
+          ssb.append(prefix)
+          ssb.setSpan(ForegroundColorSpan(mutedInk), 0, prefix.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        val numStart = ssb.length
         val curStr = safeCur.toString()
         ssb.append(curStr)
-        ssb.setSpan(StyleSpan(Typeface.BOLD), 0, curStr.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        ssb.setSpan(ForegroundColorSpan(primaryInk), 0, curStr.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        ssb.setSpan(StyleSpan(Typeface.BOLD), numStart, numStart + curStr.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        ssb.setSpan(ForegroundColorSpan(primaryInk), numStart, numStart + curStr.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         val tailStart = ssb.length
         ssb.append(" / ").append(safeTotal.toString())
         if (lastZoom > 1.05f) {
@@ -307,9 +284,11 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     totalPages: Int,
     zoom: Float = 1f,
     singlePageMode: Boolean = false,
+    isSlideDeck: Boolean = false,
     onClickPill: (() -> Unit)?,
   ) {
     isPaginated = true
+    this.isSlideDeck = isSlideDeck
     lastPageOneBased = currentPageOneBased
     lastTotalPages = totalPages.coerceAtLeast(1)
     lastZoom = zoom
@@ -326,6 +305,7 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     onClickPill: (() -> Unit)? = null,
   ) {
     isPaginated = false
+    isSlideDeck = false
     lastFraction = fraction.coerceIn(0f, 1f)
     lastSinglePage = singlePageMode
     renderStyledLabel()
@@ -347,21 +327,17 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
     if (isShownState == show) return
     isShownState = show
     animate().cancel()
-    val slideOffset = context.dpF(if (currentMode == ReadingMode.PAPER) 6f else 10f)
+    val slideOffset = context.dpF(6f)
     if (show) {
       if (visibility != VISIBLE) {
         alpha = 0f
         translationY = slideOffset
-        scaleX = if (currentMode == ReadingMode.PAPER) 1f else 0.96f
-        scaleY = if (currentMode == ReadingMode.PAPER) 1f else 0.96f
         visibility = VISIBLE
       }
       animate()
         .alpha(1f)
         .translationY(0f)
-        .scaleX(1f)
-        .scaleY(1f)
-        .setDuration(180L)
+        .setDuration(165L)
         .setInterpolator(SnappyOutInterpolator)
         .withEndAction(null)
         .start()
@@ -369,9 +345,7 @@ internal class PageHudPillView(context: Context) : LinearLayout(context) {
       animate()
         .alpha(0f)
         .translationY(slideOffset)
-        .scaleX(if (currentMode == ReadingMode.PAPER) 1f else 0.97f)
-        .scaleY(if (currentMode == ReadingMode.PAPER) 1f else 0.97f)
-        .setDuration(200L)
+        .setDuration(180L)
         .setInterpolator(SnappyOutInterpolator)
         .withEndAction {
           if (!isShownState) visibility = GONE
