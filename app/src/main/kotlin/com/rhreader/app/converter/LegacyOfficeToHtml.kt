@@ -1385,10 +1385,11 @@ object LegacyOfficeToHtml {
         return if (lines.isEmpty()) "<p>Empty document.</p>" else lines.joinToString("") { "<p>${htmlEscape(it)}</p>" }
     }
 
-    internal fun readOleStreams(data: ByteArray): Map<String, ByteArray> {
+    internal fun readOleStreams(data: ByteArray, maxTotalExtractedBytes: Long = 64L * 1024L * 1024L): Map<String, ByteArray> {
         val result = HashMap<String, ByteArray>()
         if (data.size < 512) return result
         val bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        val majorVer = bb.getShort(26).toInt() and 0xFFFF
         val sectorShift = bb.getShort(30).toInt() and 0xFFFF
         val miniShift = bb.getShort(32).toInt() and 0xFFFF
         if (sectorShift !in 6..16) return result
@@ -1477,16 +1478,19 @@ object LegacyOfficeToHtml {
 
         var off = 0
         var totalExtractedBytes = 0L
-        val maxTotalExtractedBytes = 64L * 1024L * 1024L
         while (off + 128 <= dir.size && totalExtractedBytes < maxTotalExtractedBytes) {
             if (dir[off + 66].toInt() == 2) {
                 val nLen = db.getShort(off + 64).toInt() and 0xFFFF
                 if (nLen in 2..64) {
                     val name = String(dir, off, (nLen - 2) and 1.inv(), Charsets.UTF_16LE)
                     val startSec = db.getInt(off + 116)
-                    val sz = db.getInt(off + 120)
-                    val remainingBudget = (maxTotalExtractedBytes - totalExtractedBytes).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                    val safeSz = minOf(sz, data.size, remainingBudget)
+                    val rawSz = if (majorVer >= 4) {
+                        db.getLong(off + 120).coerceAtLeast(0L)
+                    } else {
+                        db.getInt(off + 120).toLong() and 0xFFFFFFFFL
+                    }
+                    val remainingBudget = (maxTotalExtractedBytes - totalExtractedBytes).coerceAtMost(Int.MAX_VALUE.toLong())
+                    val safeSz = minOf(rawSz, data.size.toLong(), remainingBudget).toInt()
                     if (safeSz > 0 && startSec >= 0) {
                         val extracted = if (safeSz >= miniCutoff) {
                             readChain(startSec, safeSz)

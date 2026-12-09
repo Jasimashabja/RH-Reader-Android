@@ -1008,6 +1008,7 @@ class MainActivity : Activity() {
     // while strictly rejecting unsupported media/binary files (MP4, PNG, JPEG, ZIP, APK, etc.).
     val resolvedExt: String? =
       when {
+        sniffed == "ole2" && mimeExt in setOf("ppsx", "ppsm", "pptx", "potx", "pptm", "docx", "xlsx", "xlsm") -> mimeExt
         sniffed == "ole2" && rawExt == "pps" -> "pps"
         sniffed == "ole2" && (rawExt == "ppt" || mimeExt == "ppt") -> "ppt"
         sniffed == "ole2" && (rawExt == "xls" || mimeExt == "xls") -> "xls"
@@ -1178,7 +1179,7 @@ class MainActivity : Activity() {
   private fun cleanupStaleCacheFiles() {
     val cutoff = System.currentTimeMillis() - 12L * 60L * 60L * 1000L
     cacheDir.listFiles()?.forEach { file ->
-      if ((file.name.startsWith("rh_pdf_") || file.name.startsWith("rh_doc_")) && file.lastModified() < cutoff) {
+      if ((file.name.startsWith("rh_pdf_") || file.name.startsWith("rh_doc_") || file.name.startsWith("rh_dec_")) && file.lastModified() < cutoff) {
         runCatching { file.delete() }
       }
     }

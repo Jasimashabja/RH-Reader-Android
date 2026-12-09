@@ -14,13 +14,19 @@ import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.text.InputType
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.rhreader.app.ReadingMode
 import com.rhreader.app.converter.CompiledHtml
 import com.rhreader.app.converter.OdpToHtml
+import com.rhreader.app.converter.OfficeDecryptor
+import com.rhreader.app.converter.OfficePasswordRequiredException
 import com.rhreader.app.converter.OoxmlHelper
 import com.rhreader.app.converter.DocxToHtml
 import com.rhreader.app.converter.LegacyOfficeToHtml
@@ -97,6 +103,8 @@ internal class ReaderView(
   private val darkMode: Boolean get() = readingMode == ReadingMode.DARK
   private var stateLoaded = false
   private var hasError = false
+  private var awaitingPasswordPrompt = false
+  private var lastPasswordWrong = false
 
   private var currentPage = 0
   private var totalPages = 0
@@ -346,7 +354,8 @@ internal class ReaderView(
     jumpOverlay?.setImeBottomInset(maxOf(bottomPx, imePx), leftPx, rightPx, topPx)
     errorView?.let { ev ->
       val p = context.dp(24f)
-      ev.setPadding(leftPx + p, topPx + p, rightPx + p, bottomPx + p)
+      val effBottom = if (awaitingPasswordPrompt) maxOf(bottomPx, imePx) else bottomPx
+      ev.setPadding(leftPx + p, topPx + p, rightPx + p, effBottom + p)
     }
   }
 
@@ -418,8 +427,12 @@ internal class ReaderView(
     }
 
     if (errorView != null) {
-      val msg = (errorView?.tag as? String) ?: "Unable to open this file."
-      showError(msg)
+      if (awaitingPasswordPrompt) {
+        showPasswordPrompt(wrongPassword = lastPasswordWrong)
+      } else {
+        val msg = (errorView?.tag as? String) ?: "Unable to open this file."
+        showError(msg)
+      }
     }
     schedulePersistIfChanged()
   }
@@ -476,7 +489,7 @@ internal class ReaderView(
     webView = null
   }
 
-  private fun startParallelOpen() {
+  private fun startParallelOpen(officePassword: String? = null) {
     val defaultOpenMode = prefs.resolveInitialReadingMode(isSystemNight)
     val defaultSinglePdf = prefs.defaultPdfLayout == PdfLayoutDefault.SINGLE_PAGE
     val autoTrim = prefs.paperAutoTrim
@@ -562,7 +575,7 @@ internal class ReaderView(
     } else {
       val openFuture = ioExecutor.submit(Runnable {
         try {
-          val compiled = compileUriToHtml(appCtx, uri, displayName, extension, cancelled)
+          val compiled = compileUriToHtml(appCtx, uri, displayName, extension, cancelled, officePassword)
           if (cancelled.get()) return@Runnable
           val saved = savedFuture?.let { f -> runCatching { f.get() }.getOrNull() }
           if (cancelled.get()) return@Runnable
@@ -588,8 +601,22 @@ internal class ReaderView(
           }
         } catch (_: InterruptedException) {
           Unit
+        } catch (pwEx: OfficePasswordRequiredException) {
+          if (!cancelled.get()) {
+            mainHandler.post {
+              if (!cancelled.get()) showPasswordPrompt(wrongPassword = pwEx.wrongPassword)
+            }
+          }
         } catch (t: Throwable) {
           val root = t.cause ?: t
+          if (root is OfficePasswordRequiredException) {
+            if (!cancelled.get()) {
+              mainHandler.post {
+                if (!cancelled.get()) showPasswordPrompt(wrongPassword = root.wrongPassword)
+              }
+            }
+            return@Runnable
+          }
           val unavailable = root is DocumentUnavailableException || t is DocumentUnavailableException
           val msg = root.message ?: "Unable to open this file."
           if (!cancelled.get()) {
@@ -696,6 +723,11 @@ internal class ReaderView(
   ) {
     activeFutures.clear()
     removeLoadingOverlay()
+    awaitingPasswordPrompt = false
+    lastPasswordWrong = false
+    hasError = false
+    errorView?.let { removeView(it) }
+    errorView = null
     compiledHtml = compiled
     zoom = 1f
     val slideCount = if (compiled.isSlideDeck) compiled.slides.size else 0
@@ -1119,7 +1151,217 @@ internal class ReaderView(
     loadingSkeleton = null
   }
 
+  private fun showPasswordPrompt(wrongPassword: Boolean) {
+    awaitingPasswordPrompt = true
+    lastPasswordWrong = wrongPassword
+    hasError = true
+    activeFutures.clear()
+    removeLoadingOverlay()
+    mainHandler.removeCallbacks(hideHudRunnable)
+    mainHandler.removeCallbacks(hideThemeToggleRunnable)
+    hudShown = false
+    hudPill.setPillVisible(false)
+    setThemeToggleVisible(false)
+    setContentBlur(false)
+    jumpOverlay?.visibility = GONE
+    errorView?.let { removeView(it) }
+
+    val isPaper = readingMode == ReadingMode.PAPER
+    val cardBg = when {
+      darkMode -> 0xFF1B1917.toInt()
+      isPaper -> 0xFFFCF8F0.toInt()
+      else -> 0xFFFFFFFF.toInt()
+    }
+    val cardBorder = if (darkMode) 0xFF2B2825.toInt() else 0xFFE6E1D9.toInt()
+    val badgeBg = if (darkMode) 0xFF25221F.toInt() else 0xFFF0ECE5.toInt()
+    val fieldBg = if (darkMode) 0xFF141210.toInt() else if (isPaper) 0xFFECE2D4.toInt() else 0xFFF5F2ED.toInt()
+    val primaryText = if (darkMode) 0xFFF4EFE8.toInt() else 0xFF1A1816.toInt()
+    val secondaryText = if (darkMode) 0xFFB0A79D.toInt() else 0xFF5C5650.toInt()
+    val hintText = if (darkMode) 0xFF7D746B.toInt() else 0xFF8A827A.toInt()
+    val garnet = if (darkMode) 0xFF9C203B.toInt() else 0xFF6D1226.toInt()
+    val secondaryBtnBg = if (darkMode) 0xFF24211E.toInt() else 0xFFF3EFEA.toInt()
+    val ripple = if (darkMode) 0x22F2E7D8 else 0x146D1226
+    val stroke1 = context.dp(1f).coerceAtLeast(1)
+    val extBadgeText = extension.trim().removePrefix(".").uppercase(Locale.ROOT).take(4)
+
+    lateinit var passwordInput: EditText
+    fun submitPassword() {
+      val entered = passwordInput.text?.toString().orEmpty()
+      if (entered.isEmpty()) return
+      triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+      runCatching {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(passwordInput.windowToken, 0)
+      }
+      awaitingPasswordPrompt = false
+      hasError = false
+      errorView?.let { removeView(it) }
+      errorView = null
+      ensureLoadingOverlay().visibility = VISIBLE
+      startParallelOpen(officePassword = entered)
+    }
+
+    val container = LinearLayout(context).apply {
+      orientation = LinearLayout.VERTICAL
+      gravity = Gravity.CENTER
+      val p = context.dp(24f)
+      setPadding(leftInsetPx + p, topInsetPx + p, rightInsetPx + p, maxOf(bottomInsetPx, imeBottomPx) + p)
+
+      val card = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundRect(cardBg, context.dpF(16f), cardBorder, stroke1)
+        setPadding(context.dp(20f), context.dp(20f), context.dp(20f), context.dp(18f))
+
+        val hdrRow = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+        }
+        val badge = FrameLayout(context).apply {
+          background = roundRect(badgeBg, context.dpF(10f), cardBorder, stroke1)
+          addView(
+            TextView(context).apply {
+              text = extBadgeText.ifEmpty { "DOC" }
+              setTextColor(secondaryText)
+              setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.8f)
+              typeface = TypefaceMediumBold
+              letterSpacing = 0.04f
+              maxLines = 1
+            },
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER),
+          )
+        }
+        hdrRow.addView(badge, LinearLayout.LayoutParams(context.dp(44f), context.dp(44f)))
+
+        val hdrText = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        hdrText.addView(
+          TextView(context).apply {
+            text = "Password required"
+            setTextColor(primaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f)
+            typeface = TypefaceMediumBold
+            letterSpacing = -0.015f
+          },
+        )
+        hdrText.addView(
+          TextView(context).apply {
+            text = displayName
+            setTextColor(secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+          },
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(2f)
+          },
+        )
+        hdrRow.addView(
+          hdrText,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = context.dp(12f)
+          },
+        )
+        addView(hdrRow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        addView(
+          TextView(context).apply {
+            text = if (wrongPassword) {
+              "Incorrect password. Please check and try again."
+            } else {
+              "Enter the document password to unlock offline."
+            }
+            setTextColor(if (wrongPassword) garnet else secondaryText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
+            setLineSpacing(context.dpF(2.5f), 1f)
+          },
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(12f)
+          },
+        )
+
+        passwordInput = EditText(context).apply {
+          hint = "Document password"
+          setHintTextColor(hintText)
+          setTextColor(primaryText)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+          typeface = TypefaceSansNormal
+          isSingleLine = true
+          inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+          imeOptions = EditorInfo.IME_ACTION_DONE
+          setPadding(context.dp(14f), context.dp(11f), context.dp(14f), context.dp(11f))
+          background = roundRect(fieldBg, context.dpF(11f), if (wrongPassword) garnet else cardBorder, stroke1)
+          setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO) {
+              submitPassword()
+              true
+            } else {
+              false
+            }
+          }
+        }
+        addView(
+          passwordInput,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(12f)
+          },
+        )
+
+        val btnRow = LinearLayout(context).apply {
+          orientation = LinearLayout.HORIZONTAL
+          gravity = Gravity.CENTER_VERTICAL
+        }
+        val backBtn = TextView(context).apply {
+          text = "Back"
+          setTextColor(primaryText)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+          typeface = TypefaceMedium
+          gravity = Gravity.CENTER
+          setPadding(context.dp(16f), context.dp(10.5f), context.dp(16f), context.dp(10.5f))
+          background = withRipple(roundRect(secondaryBtnBg, context.dpF(10f), cardBorder, stroke1), ripple)
+          isClickable = true
+          attachPressScale(0.96f)
+          setOnClickListener {
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            runCatching {
+              val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+              imm?.hideSoftInputFromWindow(passwordInput.windowToken, 0)
+            }
+            onBack()
+          }
+        }
+        val unlockBtn = TextView(context).apply {
+          text = "Unlock"
+          setTextColor(Color.WHITE)
+          setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+          typeface = TypefaceMediumBold
+          gravity = Gravity.CENTER
+          setPadding(context.dp(18f), context.dp(10.5f), context.dp(18f), context.dp(10.5f))
+          background = withRipple(roundRect(garnet, context.dpF(10f)), 0x2CFFFFFF)
+          isClickable = true
+          attachPressScale(0.96f)
+          setOnClickListener { submitPassword() }
+        }
+        btnRow.addView(backBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        btnRow.addView(
+          unlockBtn,
+          LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginStart = context.dp(10f)
+          },
+        )
+        addView(
+          btnRow,
+          LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = context.dp(14f)
+          },
+        )
+      }
+      addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
+    errorView = container
+    addView(container, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+  }
+
   private fun showError(message: String) {
+    awaitingPasswordPrompt = false
     hasError = true
     onErrorShown?.invoke()
     activeFutures.clear()
@@ -1315,6 +1557,7 @@ internal class ReaderView(
       displayName: String,
       extension: String,
       cancelled: AtomicBoolean,
+      officePassword: String? = null,
     ): CompiledHtml {
       val safeExt = extension.lowercase(Locale.ROOT).replace(SAFE_EXT_REGEX, "")
       if (!DocumentAccessHelper.isSupportedExtension(safeExt)) {
@@ -1322,9 +1565,9 @@ internal class ReaderView(
       }
       val title = QuickOpenView.stripKnownExtension(displayName, safeExt)
 
-      val isOoxmlZip = safeExt == "docx" || safeExt == "pptx" || safeExt == "ppsx" || safeExt == "ppsm" || safeExt == "potx" || safeExt == "pptm" || safeExt == "odp" || safeExt == "otp" || safeExt == "xlsx" || safeExt == "xlsm"
+      val isOoxmlOrOle2 = safeExt == "docx" || safeExt == "pptx" || safeExt == "ppsx" || safeExt == "ppsm" || safeExt == "potx" || safeExt == "pptm" || safeExt == "odp" || safeExt == "otp" || safeExt == "xlsx" || safeExt == "xlsm" || safeExt == "doc" || safeExt == "ppt" || safeExt == "pps" || safeExt == "xls"
       // Zero-temp-file fast path for all streamable formats (MD, TXT, LOG, CSV, TSV, RTF, DOC, PPT).
-      if (!isOoxmlZip) {
+      if (!isOoxmlOrOle2) {
         val localPath = if (uri.scheme.equals("file", ignoreCase = true)) uri.path else null
         val stream = if (localPath != null) {
           val src = File(localPath)
@@ -1345,10 +1588,29 @@ internal class ReaderView(
         }
       }
 
+      fun dispatchZipOoxml(zipFile: File, resolvedKind: String = safeExt): CompiledHtml =
+        when (resolvedKind) {
+          "docx" -> DocxToHtml.compile(zipFile)
+          "pptx", "ppsx", "ppsm", "potx", "pptm" -> PptxToHtml.compile(zipFile)
+          "odp", "otp" -> OdpToHtml.compile(zipFile)
+          else -> XlsxToHtml.compile(zipFile)
+        }
+
       fun compileOoxml(file: File): CompiledHtml {
-        // Office password-protected OOXML (.ppsx/.pptx/.docx/.xlsx) and misnamed legacy .pps/.ppt/.doc/.xls
-        // use an OLE2 Compound File header instead of ZIP; route cleanly to detect encryption or legacy slides.
+        // Office modify-protected / encrypted OOXML (.ppsx/.pptx/.docx/.xlsx) and legacy .pps/.ppt/.doc/.xls
+        // use an OLE2 Compound File header instead of ZIP. Try MS-OFFCRYPTO decryption first (auto-unlocking
+        // PowerPoint/Excel read-only files), then fall back to legacy binary parsing if unencrypted OLE2.
         if (LegacyOfficeToHtml.isOle2ContainerFile(file)) {
+          val decryptedTemp = File.createTempFile("rh_dec_", ".$safeExt", context.cacheDir)
+          try {
+            if (OfficeDecryptor.tryDecryptOle2Package(file, decryptedTemp, officePassword)) {
+              if (cancelled.get()) throw InterruptedException("Cancelled")
+              val kind = OfficeDecryptor.detectDecryptedOoxmlKind(decryptedTemp) ?: safeExt
+              return dispatchZipOoxml(decryptedTemp, kind)
+            }
+          } finally {
+            runCatching { decryptedTemp.delete() }
+          }
           val fallbackExt = when (safeExt) {
             "pptx", "ppsx", "ppsm", "potx", "pptm" -> "pps"
             "docx" -> "doc"
@@ -1359,12 +1621,12 @@ internal class ReaderView(
             LegacyOfficeToHtml.compileStream(title, fallbackExt, input)
           }
         }
-        return when (safeExt) {
-          "docx" -> DocxToHtml.compile(file)
-          "pptx", "ppsx", "ppsm", "potx", "pptm" -> PptxToHtml.compile(file)
-          "odp", "otp" -> OdpToHtml.compile(file)
-          else -> XlsxToHtml.compile(file)
+        if (safeExt == "doc" || safeExt == "ppt" || safeExt == "pps" || safeExt == "xls") {
+          return file.inputStream().use { input ->
+            LegacyOfficeToHtml.compileStream(title, safeExt, input)
+          }
         }
+        return dispatchZipOoxml(file)
       }
 
       // Direct zero-copy path for local file:// DOCX/PPTX/ODP/XLSX.
