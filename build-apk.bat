@@ -13,7 +13,7 @@ if not exist "local.properties" (
 if exist "keystore.properties" if exist "rh-reader-release.jks" (
     echo === RH-Reader: Release Digital Signature ACTIVE ^(rh-reader-release.jks^) ===
 ) else (
-    echo === RH-Reader: No keystore.properties / rh-reader-release.jks found ^(using debug signature^) ===
+    echo === WARNING: keystore.properties or rh-reader-release.jks missing — APK will use DEBUG signature! ===
 )
 echo === RH-Reader: Running unit tests ^& building Release APK ^(with C11 + NEON kernel^) ===
 call gradlew.bat testDebugUnitTest assembleRelease
@@ -31,4 +31,16 @@ copy /Y "app\build\outputs\apk\release\app-release.apk" "RH-Reader.apk" >nul
 echo.
 echo SUCCESS! Release APK ready at: %CD%\RH-Reader.apk
 for %%A in ("RH-Reader.apk") do echo APK size: %%~zA bytes
+echo === Verifying APK Signature ===
+set "APKSIGNER="
+for /f "delims=" %%D in ('dir /b /ad /o-n "%LOCALAPPDATA%\Android\Sdk\build-tools" 2^>nul') do (
+    if not defined APKSIGNER if exist "%LOCALAPPDATA%\Android\Sdk\build-tools\%%D\apksigner.bat" (
+        set "APKSIGNER=%LOCALAPPDATA%\Android\Sdk\build-tools\%%D\apksigner.bat"
+    )
+)
+if defined APKSIGNER (
+    call "%APKSIGNER%" verify --print-certs "RH-Reader.apk"
+) else (
+    keytool -printcert -jarfile "RH-Reader.apk" | findstr /I "Owner: SHA256:"
+)
 pause

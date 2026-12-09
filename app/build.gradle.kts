@@ -14,7 +14,7 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 98
+    versionCode = 99
     versionName = "16.6"
 
     if (enableNativeKernel) {
@@ -60,8 +60,10 @@ android {
   val ksKeyPass = keystoreProps.getProperty("keyPassword")?.trim()
     ?: providers.environmentVariable("RH_KEY_PASSWORD").orNull?.trim()
     ?: ksStorePass
-  val ksFile = ksPath?.takeIf { it.isNotBlank() }?.let { rootProject.file(it) }
-  val hasReleaseKeystore = ksFile != null && ksFile.isFile && !ksStorePass.isNullOrBlank() && !ksKeyPass.isNullOrBlank()
+  val ksRegFile = ksPath?.takeIf { it.isNotBlank() }?.let { rootProject.layout.projectDirectory.file(it) }
+  val ksBytesPresent = ksRegFile?.let { providers.fileContents(it).asBytes.isPresent } ?: false
+  val ksFile = ksRegFile?.asFile
+  val hasReleaseKeystore = ksFile != null && ksBytesPresent && !ksStorePass.isNullOrBlank() && !ksKeyPass.isNullOrBlank()
 
   signingConfigs {
     if (hasReleaseKeystore) {

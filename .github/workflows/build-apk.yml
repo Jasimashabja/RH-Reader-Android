@@ -54,8 +54,10 @@ jobs:
           RH_KEY_PASSWORD: ${{ secrets.RH_KEY_PASSWORD }}
         run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
-      - name: Copy APK to friendly filename
-        run: cp app/build/outputs/apk/release/app-release.apk RH-Reader.apk
+      - name: Copy APK & print signing fingerprint
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk RH-Reader.apk
+          keytool -printcert -jarfile RH-Reader.apk | grep -E "Owner:|SHA256:" || true
 
       - name: Upload RH-Reader.apk artifact
         uses: actions/upload-artifact@v4
