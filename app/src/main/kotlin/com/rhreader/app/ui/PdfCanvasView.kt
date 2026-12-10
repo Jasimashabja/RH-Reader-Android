@@ -113,6 +113,9 @@ internal class PdfCanvasView(
   // Single-page horizontal swipe drag & smooth mode-transition vertical glide
   private var pagerDragX = 0f
   private var pendingSnapPage = -1
+  private val pagerSpring = SwipeSpringPhysics.Spring1D()
+  private var pagerSpringActive = false
+  private var pagerHapticFired = false
   private var modeGlideY = 0f
   private var modeGlideFromY = 0f
   private var modeGlideStartMs = 0L
@@ -865,10 +868,13 @@ internal class PdfCanvasView(
   }
 
   private fun cancelFlingAndAnimations() {
-    // Commit any in-flight Single-Page snap before aborting so rapid gallery swipes never stick halfway.
+    // Commit any in-flight Single-Page snap before aborting so programmatic transitions never stick halfway.
     if (scrollerMode == SCROLLER_PAGER_SNAP) {
       val target = pendingSnapPage
       pendingSnapPage = -1
+      pagerSpringActive = false
+      pagerSpring.abort()
+      pagerHapticFired = false
       pagerDragX = 0f
       if (target in 0 until controller.pageCount && target != currentPage) {
         currentPage = target
@@ -881,6 +887,30 @@ internal class PdfCanvasView(
     zoomAnimActive = false
     modeGlideActive = false
     modeGlideY = 0f
+  }
+
+  /**
+   * Catches an in-flight Single-Page spring right under the user's thumb with ZERO visual jump:
+   * if already past 50%, commits the incoming page and adjusts `pagerDragX` by one slide step so
+   * the page remains locked to the exact pixel on screen.
+   */
+  private fun catchPagerSpringOnTouchDown(): Boolean {
+    if (scrollerMode != SCROLLER_PAGER_SNAP || !pagerSpringActive) return false
+    pagerSpringActive = false
+    pagerSpring.abort()
+    pagerHapticFired = false
+    scrollerMode = SCROLLER_NONE
+    val target = pendingSnapPage
+    pendingSnapPage = -1
+    val slideStep = (width + pageGapPx).coerceAtLeast(1f)
+    if (target in 0 until controller.pageCount && target != currentPage && abs(pagerDragX) >= slideStep * 0.5f) {
+      val delta = target - currentPage
+      currentPage = target
+      pagerDragX += if (delta > 0) slideStep else -slideStep
+      onPageChanged(currentPage)
+      triggerPrefetch()
+    }
+    return abs(pagerDragX) > 1f
   }
 
   private fun noteScrollActivity() {
@@ -959,7 +989,28 @@ internal class PdfCanvasView(
   override fun computeScroll() {
     var needsNextFrame = stepSmoothAnimations()
 
-    if (scroller.computeScrollOffset()) {
+    if (scrollerMode == SCROLLER_PAGER_SNAP && pagerSpringActive) {
+      val running = pagerSpring.step(SystemClock.uptimeMillis())
+      pagerDragX = pagerSpring.position
+      SwipeSpringPhysics.reportFrameVelocity(this, pagerSpring.velocity)
+      if (!running) {
+        if (pendingSnapPage in 0 until controller.pageCount && pendingSnapPage != currentPage) {
+          currentPage = pendingSnapPage
+          if (!pagerHapticFired) {
+            triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+          }
+          onPageChanged(currentPage)
+          triggerPrefetch()
+        }
+        pendingSnapPage = -1
+        pagerDragX = 0f
+        pagerSpringActive = false
+        pagerHapticFired = false
+        scrollerMode = SCROLLER_NONE
+      } else {
+        needsNextFrame = true
+      }
+    } else if (scroller.computeScrollOffset()) {
       val cx = scroller.currX
       val cy = scroller.currY
       val dx = cx - lastScrollX
@@ -1011,22 +1062,6 @@ internal class PdfCanvasView(
             needsNextFrame = true
           }
         }
-        SCROLLER_PAGER_SNAP -> {
-          pagerDragX = cx.toFloat()
-          if (scroller.isFinished) {
-            if (pendingSnapPage in 0 until controller.pageCount && pendingSnapPage != currentPage) {
-              currentPage = pendingSnapPage
-              triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
-              onPageChanged(currentPage)
-              triggerPrefetch()
-            }
-            pendingSnapPage = -1
-            pagerDragX = 0f
-            scrollerMode = SCROLLER_NONE
-          } else {
-            needsNextFrame = true
-          }
-        }
       }
     } else if (scrollerMode == SCROLLER_PAGER_SNAP) {
       if (pendingSnapPage in 0 until controller.pageCount && pendingSnapPage != currentPage) {
@@ -1036,6 +1071,8 @@ internal class PdfCanvasView(
       }
       pendingSnapPage = -1
       pagerDragX = 0f
+      pagerSpringActive = false
+      pagerHapticFired = false
       scrollerMode = SCROLLER_NONE
     }
 
@@ -1356,10 +1393,15 @@ internal class PdfCanvasView(
     val px = if (isCurrent) panX else 0f
     val py = if (isCurrent) panY + modeGlideY else 0f
 
-    // Gallery-grade swipe depth: subtly scale down & dim outgoing page during horizontal swipe.
-    val dragFrac = if (isCurrent && z <= 1.02f && vpW > 0) (abs(pagerDragX) / vpW.toFloat()).coerceIn(0f, 1f) else 0f
-    val depthScale = 1f - 0.035f * dragFrac
-    val swipeAlpha = (255f - 41f * dragFrac).roundToInt().coerceIn(214, 255)
+    // Cohesive 120 Hz carousel depth applied symmetrically to both outgoing and incoming pages.
+    val slideStep = (vpW.toFloat() + pageGapPx).coerceAtLeast(1f)
+    val pageTransform = if (z <= 1.02f && vpW > 0 && abs(pagerDragX) > 0.5f) {
+      SwipeSpringPhysics.computePageTransform(offsetX, slideStep)
+    } else {
+      SwipeSpringPhysics.PageTransform(1f, 1f)
+    }
+    val depthScale = pageTransform.scale
+    val swipeAlpha = (pageTransform.alpha * 255f).roundToInt().coerceIn(214, 255)
 
     val scaledW = fittedW * z * depthScale
     val scaledH = fittedH * z * depthScale
@@ -1585,13 +1627,16 @@ internal class PdfCanvasView(
     // Initialize ACTION_DOWN BEFORE gestureDetector so onDoubleTap animations are NEVER killed!
     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
       stoppedFlingOnDown = !scroller.isFinished && scrollerMode != SCROLLER_PAGER_SNAP
-      cancelFlingAndAnimations()
+      val caughtPagerMidFlight = catchPagerSpringOnTouchDown()
+      if (!caughtPagerMidFlight) {
+        cancelFlingAndAnimations()
+      }
       activePointerId = event.getPointerId(0)
       downX = event.x
       downY = event.y
       lastTouchX = downX
       lastTouchY = downY
-      isDragging = false
+      isDragging = caughtPagerMidFlight
       hadMultiTouch = false
       pannedAfterScale = false
       suppressAfterDoubleTap = false
@@ -1630,8 +1675,20 @@ internal class PdfCanvasView(
         val dy = y - lastTouchY
 
         if (!isDragging) {
-          val distSq = (x - downX) * (x - downX) + (y - downY) * (y - downY)
+          val totalDx = x - downX
+          val totalDy = y - downY
+          val distSq = totalDx * totalDx + totalDy * totalDy
           if (distSq > touchSlop * touchSlop) {
+            if (singlePageMode && zoom <= 1.02f) {
+              // Require clear horizontal intent in Single-Page mode so vertical system gestures never wiggle the page.
+              if (abs(totalDx) <= abs(totalDy) * 1.1f) {
+                return true
+              }
+              isDragging = true
+              lastTouchX = x
+              lastTouchY = y
+              return true
+            }
             isDragging = true
           }
         }
@@ -1834,29 +1891,56 @@ internal class PdfCanvasView(
         postInvalidateOnAnimation()
       }
     } else if (pagerDragX != 0f) {
-      val threshold = width * 0.24f
-      val target = when {
-        (vx < -420f || pagerDragX < -threshold) && currentPage + 1 < controller.pageCount -> currentPage + 1
-        (vx > 420f || pagerDragX > threshold) && currentPage > 0 -> currentPage - 1
-        else -> currentPage
+      val stepDir = SwipeSpringPhysics.resolveSwipeStep(
+        dragX = pagerDragX,
+        velocityX = vx,
+        pageWidth = width.toFloat(),
+        canGoPrev = currentPage > 0,
+        canGoNext = currentPage + 1 < controller.pageCount,
+        density = resources.displayMetrics.density,
+      )
+      val target = (currentPage + stepDir).coerceIn(0, (controller.pageCount - 1).coerceAtLeast(0))
+      if (target != currentPage) {
+        triggerHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        pagerHapticFired = true
+      } else {
+        pagerHapticFired = false
       }
-      startPagerSnap(target)
+      startPagerSnap(target, initialVelocity = vx)
     }
   }
 
-  private fun startPagerSnap(targetPage: Int) {
-    val slideStep = (width + pageGapPx).roundToInt()
+  private fun startPagerSnap(targetPage: Int, initialVelocity: Float = 0f) {
+    val slideStep = (width + pageGapPx).coerceAtLeast(1f)
     val targetOffset = when {
       targetPage > currentPage -> -slideStep
       targetPage < currentPage -> slideStep
-      else -> 0
+      else -> 0f
     }
     pendingSnapPage = targetPage
     scrollerMode = SCROLLER_PAGER_SNAP
-    val startX = pagerDragX.roundToInt()
-    lastScrollX = startX
-    lastScrollY = 0
-    scroller.startScroll(startX, 0, targetOffset - startX, 0, 210)
+    pagerSpring.start(
+      startPos = pagerDragX,
+      targetPos = targetOffset,
+      initialVelocity = initialVelocity,
+      nowMs = SystemClock.uptimeMillis(),
+    )
+    if (pagerSpring.isFinished) {
+      pagerSpringActive = false
+      if (targetPage in 0 until controller.pageCount && targetPage != currentPage) {
+        currentPage = targetPage
+        onPageChanged(currentPage)
+        triggerPrefetch()
+      }
+      pendingSnapPage = -1
+      pagerDragX = 0f
+      pagerHapticFired = false
+      scrollerMode = SCROLLER_NONE
+      invalidate()
+      return
+    }
+    pagerSpringActive = true
+    SwipeSpringPhysics.reportFrameVelocity(this, pagerSpring.velocity)
     postInvalidateOnAnimation()
   }
 

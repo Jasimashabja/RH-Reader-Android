@@ -336,8 +336,8 @@ internal object CacheStorageHelper {
  */
 internal object AppBuildInfo {
   const val APP_NAME = "RH-Reader"
-  const val VERSION_NAME = "17.7"
-  const val VERSION_CODE = 102
+  const val VERSION_NAME = "18.8"
+  const val VERSION_CODE = 103
   const val CREATOR = "Jasim Ashabja"
   const val LICENSE_NAME = "MIT License"
   const val COPYRIGHT_YEAR = "2026"

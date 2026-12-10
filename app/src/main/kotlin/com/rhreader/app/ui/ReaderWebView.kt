@@ -316,6 +316,39 @@ internal class ReaderWebView(
     runCatching { zoomBy(ratio) }
   }
 
+  fun resetZoomIfNeeded() {
+    if (destroyed) return
+    if (isZoomedIn()) {
+      resetZoomToFit()
+      currentScale = baseScale
+    }
+    scrollTo(0, 0)
+  }
+
+  /** Lightweight single-slide loader used by [SlideDeckPagerView] pre-warmed GPU slots. */
+  fun loadSingleSlideHtml(html: String, readingMode: ReadingMode) {
+    if (destroyed) return
+    cancelPendingCallbacks()
+    animate().cancel()
+    loadGeneration++
+    baseScale = 0f
+    currentScale = 0f
+    isRestoringScroll = false
+    pendingScrollY = null
+    pendingScrollFraction = null
+    isSingleSlideMode = true
+    isVerticalScrollBarEnabled = false
+    val bgHex = when (readingMode) {
+      ReadingMode.WHITE -> "#ECEDF0"
+      ReadingMode.PAPER -> "#EBE2D4"
+      ReadingMode.DARK -> "#0C0E14"
+    }
+    setBackgroundColor(Color.parseColor(bgHex))
+    hasLoadedOnce = true
+    scrollTo(0, 0)
+    loadDataWithBaseURL("https://rh.local/", html, "text/html", "utf-8", null)
+  }
+
   fun loadDocumentHtml(
     html: String,
     readingMode: ReadingMode,

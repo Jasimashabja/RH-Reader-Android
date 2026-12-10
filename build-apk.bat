@@ -36,7 +36,7 @@ echo === Step 2/2: Building Release APK ^(with C11 + NEON kernel^) ===
 call gradlew.bat assembleRelease
 if errorlevel 1 (
     echo.
-    echo Native NDK/CMake build unavailable locally — retrying with pure-Kotlin fallback...
+    echo Native NDK/CMake build unavailable locally -- retrying with pure-Kotlin fallback...
     call gradlew.bat assembleRelease -PskipNative=true
     if errorlevel 1 (
         echo Build failed! Check Android SDK path in local.properties and JDK 17 setup.
@@ -57,6 +57,12 @@ for /f "delims=" %%D in ('dir /b /ad /o-n "%LOCALAPPDATA%\Android\Sdk\build-tool
 )
 if defined APKSIGNER (
     call "%APKSIGNER%" verify --print-certs "RH-Reader.apk" > "%TEMP%\rh_sig_check.txt"
+    if errorlevel 1 (
+        type "%TEMP%\rh_sig_check.txt"
+        echo ERROR: apksigner verification failed!
+        pause
+        exit /b 1
+    )
     type "%TEMP%\rh_sig_check.txt"
     findstr /I /C:"%EXPECTED_SHA_HEX%" "%TEMP%\rh_sig_check.txt" >nul
     if errorlevel 1 (
@@ -68,7 +74,14 @@ if defined APKSIGNER (
     )
     del /q "%TEMP%\rh_sig_check.txt" >nul 2>&1
 ) else (
-    keytool -printcert -jarfile "RH-Reader.apk" > "%TEMP%\rh_sig_check.txt"
+    set "KEYTOOL_BIN=keytool"
+    if defined JAVA_HOME if exist "%JAVA_HOME%\bin\keytool.exe" set "KEYTOOL_BIN=%JAVA_HOME%\bin\keytool.exe"
+    "%KEYTOOL_BIN%" -printcert -jarfile "RH-Reader.apk" > "%TEMP%\rh_sig_check.txt"
+    if errorlevel 1 (
+        echo ERROR: keytool signature check failed!
+        pause
+        exit /b 1
+    )
     findstr /I "Owner: SHA256:" "%TEMP%\rh_sig_check.txt"
     findstr /I /C:"%EXPECTED_SHA_COLON%" "%TEMP%\rh_sig_check.txt" >nul
     if errorlevel 1 (

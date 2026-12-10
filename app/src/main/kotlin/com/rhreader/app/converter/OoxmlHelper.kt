@@ -62,14 +62,15 @@ data class CompiledHtml(
     fun renderForWebView(readingMode: ReadingMode, singlePageMode: Boolean = false): String =
         render(readingMode = readingMode, singlePageMode = singlePageMode, inlineMedia = false)
 
-    /** Ultra-fast (~1-3 KB) single-slide focus render for 0-lag PPT/PPTX Single-Slide mode. */
+    /** Ultra-fast (~1-3 KB) single-slide focus render with eager image decode for zero-pop preloaded slides. */
     fun renderSingleSlideForWebView(slideIndex: Int, readingMode: ReadingMode): String {
         if (slides.isEmpty()) return renderForWebView(readingMode, singlePageMode = true)
         val safeIdx = slideIndex.coerceIn(0, slides.lastIndex)
+        val eagerSlideBody = slides[safeIdx].replace("loading=\"lazy\"", "loading=\"eager\" decoding=\"sync\"")
         return OoxmlHelper.wrapHtmlDocument(
             title = title,
             css = css,
-            bodyHtml = slides[safeIdx],
+            bodyHtml = eagerSlideBody,
             readingMode = readingMode,
             isSlideDeck = true,
             singlePageMode = true,
