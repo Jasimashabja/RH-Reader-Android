@@ -1,5 +1,10 @@
 import java.io.StringReader
 import java.util.Properties
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.TaskAction
 
 plugins {
   alias(libs.plugins.android.application)
@@ -14,8 +19,8 @@ android {
     applicationId = "com.rhreader.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 101
-    versionName = "16.6"
+    versionCode = 102
+    versionName = "17.7"
 
     if (enableNativeKernel) {
       ndk {
@@ -50,17 +55,17 @@ android {
       load(StringReader(keystorePropsText))
     }
   }
-  val ksPath = keystoreProps.getProperty("storeFile")?.trim()
-    ?: providers.environmentVariable("RH_KEYSTORE_FILE").orNull?.trim()
-  val ksStorePass = keystoreProps.getProperty("storePassword")?.trim()
-    ?: providers.environmentVariable("RH_KEYSTORE_PASSWORD").orNull?.trim()
-  val ksAlias = keystoreProps.getProperty("keyAlias")?.trim()
-    ?: providers.environmentVariable("RH_KEY_ALIAS").orNull?.trim()
+  val ksPath = keystoreProps.getProperty("storeFile")?.trim()?.takeIf { it.isNotBlank() }
+    ?: providers.environmentVariable("RH_KEYSTORE_FILE").orNull?.trim()?.takeIf { it.isNotBlank() }
+  val ksStorePass = keystoreProps.getProperty("storePassword")?.trim()?.takeIf { it.isNotBlank() }
+    ?: providers.environmentVariable("RH_KEYSTORE_PASSWORD").orNull?.trim()?.takeIf { it.isNotBlank() }
+  val ksAlias = keystoreProps.getProperty("keyAlias")?.trim()?.takeIf { it.isNotBlank() }
+    ?: providers.environmentVariable("RH_KEY_ALIAS").orNull?.trim()?.takeIf { it.isNotBlank() }
     ?: "rhreader"
-  val ksKeyPass = keystoreProps.getProperty("keyPassword")?.trim()
-    ?: providers.environmentVariable("RH_KEY_PASSWORD").orNull?.trim()
+  val ksKeyPass = keystoreProps.getProperty("keyPassword")?.trim()?.takeIf { it.isNotBlank() }
+    ?: providers.environmentVariable("RH_KEY_PASSWORD").orNull?.trim()?.takeIf { it.isNotBlank() }
     ?: ksStorePass
-  val ksRegFile = ksPath?.takeIf { it.isNotBlank() }?.let { rootProject.layout.projectDirectory.file(it) }
+  val ksRegFile = ksPath?.let { rootProject.layout.projectDirectory.file(it) }
   val ksBytesPresent = ksRegFile?.let { providers.fileContents(it).asBytes.isPresent } ?: false
   val ksFile = ksRegFile?.asFile
   val hasReleaseKeystore = ksFile != null && ksBytesPresent && !ksStorePass.isNullOrBlank() && !ksKeyPass.isNullOrBlank()
@@ -146,4 +151,32 @@ dependencies {
   // Zero runtime dependencies — built 100% on Android OS + Kotlin stdlib + tiny C11 NEON kernel.
   testImplementation(libs.junit)
   testImplementation(libs.kxml2)
+}
+
+abstract class VerifyReleaseSigningTask : DefaultTask() {
+  @get:Input
+  abstract val releaseSigned: Property<Boolean>
+
+  @get:Input
+  abstract val allowDebugRelease: Property<Boolean>
+
+  @TaskAction
+  fun verify() {
+    if (!releaseSigned.get() && !allowDebugRelease.get()) {
+      throw GradleException(
+        "Refusing to build an unsigned/debug-signed Release APK (would break in-place updates). " +
+          "Place rh-reader-release.jks + keystore.properties in the project root, set RH_KEYSTORE_* env vars, " +
+          "or pass -PallowDebugRelease=true for non-release CI checks.",
+      )
+    }
+  }
+}
+
+val verifyReleaseSigning = tasks.register<VerifyReleaseSigningTask>("verifyReleaseSigning") {
+  releaseSigned.set(android.signingConfigs.findByName("release") != null)
+  allowDebugRelease.set(providers.gradleProperty("allowDebugRelease").map { it == "true" }.orElse(false))
+}
+
+tasks.matching { it.name == "assembleRelease" || it.name == "packageRelease" }.configureEach {
+  dependsOn(verifyReleaseSigning)
 }

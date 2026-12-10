@@ -35,13 +35,19 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Restore Release Keystore (when CI secrets are configured)
+      - name: Restore Release Keystore (required for version tags)
         env:
           RH_KEYSTORE_BASE64: ${{ secrets.RH_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$RH_KEYSTORE_BASE64" ]; then
             echo "$RH_KEYSTORE_BASE64" | base64 --decode > rh-reader-release.jks
             echo "RH_KEYSTORE_FILE=rh-reader-release.jks" >> "$GITHUB_ENV"
+            echo "GRADLE_EXTRA_FLAGS=" >> "$GITHUB_ENV"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            echo "::error::Missing RH_KEYSTORE_BASE64 secret! Refusing to publish a debug-signed release tag."
+            exit 1
+          else
+            echo "GRADLE_EXTRA_FLAGS=-PallowDebugRelease=true" >> "$GITHUB_ENV"
           fi
 
       - name: Make gradlew executable
@@ -52,12 +58,20 @@ jobs:
           RH_KEYSTORE_PASSWORD: ${{ secrets.RH_KEYSTORE_PASSWORD }}
           RH_KEY_ALIAS: ${{ secrets.RH_KEY_ALIAS }}
           RH_KEY_PASSWORD: ${{ secrets.RH_KEY_PASSWORD }}
-        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
+        run: ./gradlew testDebugUnitTest assembleRelease ${GRADLE_EXTRA_FLAGS} --no-daemon
 
-      - name: Copy APK & print signing fingerprint
+      - name: Copy APK & verify signing fingerprint
         run: |
           cp app/build/outputs/apk/release/app-release.apk RH-Reader.apk
-          keytool -printcert -jarfile RH-Reader.apk | grep -E "Owner:|SHA256:" || true
+          if [ -n "${RH_KEYSTORE_FILE:-}" ]; then
+            CERT_SHA256=$(keytool -printcert -jarfile RH-Reader.apk |
+              awk -F': ' '/SHA256:/ { gsub(/[^[:xdigit:]]/, "", $2); print toupper($2); exit }')
+            EXPECTED_SHA256="88DCA23E086731A5626685A034536DA1424DE5C3820666BEBE8A5AA86612F860"
+            if [ -z "$CERT_SHA256" ] || [ "$CERT_SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "::error::Built APK signature does not match the expected release certificate."
+              exit 1
+            fi
+          fi
 
       - name: Upload RH-Reader.apk artifact
         uses: actions/upload-artifact@v4

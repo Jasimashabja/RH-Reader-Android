@@ -739,4 +739,672 @@ class PptxAndPptTest {
     zipFile.writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00))
     assertFalse(LegacyOfficeToHtml.isOle2ContainerFile(zipFile))
   }
+
+  @Test
+  fun pptxEliminatesGhostStrutInflationAndResolvesSchemaOrderSpacing() {
+    val file = tempFolder.newFile("strut_and_spacing.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/_rels/slide1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slideMasters/slideMaster1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree/></p:cSld>
+            <p:txStyles>
+              <p:bodyStyle>
+                <a:lvl1pPr marL="457200" indent="-228600">
+                  <a:buChar char="•"/>
+                  <a:defRPr sz="2800"/>
+                </a:lvl1pPr>
+              </p:bodyStyle>
+            </p:txStyles>
+          </p:sldMaster>""",
+      )
+      put(
+        "ppt/slideLayouts/slideLayout1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="Body"/><p:cNvSpPr/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="4572000"/></a:xfrm></p:spPr>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sldLayout>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="4294967295"/></p:nvPr></p:nvSpPr>
+                <p:txBody>
+                  <a:bodyPr/>
+                  <a:p>
+                    <a:pPr><a:lnSpc><a:spcPts val="3600"/></a:lnSpc><a:buNone/><a:defRPr sz="3600"/></a:pPr>
+                    <a:r><a:rPr sz="3600"/><a:t>ExactLineHeading</a:t></a:r>
+                  </a:p>
+                  <a:p>
+                    <a:pPr><a:buNone/></a:pPr>
+                    <a:r><a:rPr sz="1080"/><a:t>CompactFootnoteRun</a:t></a:r>
+                  </a:p>
+                </p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("left:10%;"))
+    assertTrue(html.contains("line-height:1;"))
+    assertTrue(html.contains("font-size:1.5cqw;line-height:1.15;\"><span"))
+    assertFalse(html.contains("text-indent:-"))
+  }
+
+  @Test
+  fun pptxAlignsBulletsWithTabStopBoxAndFormatsMultiLevelAutoNumbers() {
+    val file = tempFolder.newFile("bullets_and_autonum.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="List"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="4572000"/></a:xfrm></p:spPr>
+                <p:txBody>
+                  <a:bodyPr/>
+                  <a:p>
+                    <a:pPr lvl="0" marL="457200" marR="228600" indent="-228600"><a:buAutoNum type="romanUcPeriod"/></a:pPr>
+                    <a:r><a:rPr sz="1800"/><a:t>FirstSection</a:t></a:r>
+                  </a:p>
+                  <a:p>
+                    <a:pPr lvl="1" marL="914400" indent="-228600"><a:buAutoNum type="alphaLcParenR"/></a:pPr>
+                    <a:r><a:rPr sz="1600"/><a:t>SubPointA</a:t></a:r>
+                  </a:p>
+                  <a:p>
+                    <a:pPr lvl="1" marL="914400" indent="-228600"><a:buAutoNum type="alphaLcParenR"/></a:pPr>
+                    <a:r><a:rPr sz="1600"/><a:t>SubPointB</a:t></a:r>
+                  </a:p>
+                  <a:p>
+                    <a:pPr lvl="0" marL="457200" indent="-228600"><a:buAutoNum type="romanUcPeriod"/></a:pPr>
+                    <a:r><a:rPr sz="1800"/><a:t>SecondSection</a:t></a:r>
+                  </a:p>
+                  <a:p>
+                    <a:pPr lvl="1" marL="914400" indent="-228600"><a:buAutoNum type="alphaLcParenR"/></a:pPr>
+                    <a:r><a:rPr sz="1600"/><a:t>ResetSubPointA</a:t></a:r>
+                  </a:p>
+                </p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("<span class=\"sp-bu\" style=\"min-width:2.5cqw;\">I.</span>"))
+    assertTrue(html.contains("<span class=\"sp-bu\" style=\"min-width:2.5cqw;\">a)</span>"))
+    assertTrue(html.contains("<span class=\"sp-bu\" style=\"min-width:2.5cqw;\">b)</span>"))
+    assertTrue(html.contains("<span class=\"sp-bu\" style=\"min-width:2.5cqw;\">II.</span>"))
+    assertTrue(html.contains("padding-right:2.5cqw;"))
+    assertTrue(html.contains("ResetSubPointA"))
+  }
+
+  @Test
+  fun pptxSupportsVerticalAxisTextAndTableCellMarginsWithoutMidWordBreakCss() {
+    val file = tempFolder.newFile("vert_and_table_pad.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="YAxis"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="457200" y="914400"/><a:ext cx="457200" cy="3657600"/></a:xfrm></p:spPr>
+                <p:txBody>
+                  <a:bodyPr vert="vert270" wrap="none" anchorCtr="1"/>
+                  <a:p><a:r><a:rPr sz="1400"/><a:t>Current (mA)</a:t></a:r></a:p>
+                </p:txBody>
+              </p:sp>
+              <p:graphicFrame>
+                <p:nvGraphicFramePr><p:cNvPr id="3" name="Tbl"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+                <p:xfrm><a:off x="1828800" y="1828800"/><a:ext cx="5486400" cy="1828800"/></p:xfrm>
+                <a:graphic><a:graphicData><a:tbl>
+                  <a:tblGrid><a:gridCol w="5486400"/></a:tblGrid>
+                  <a:tr h="914400">
+                    <a:tc>
+                      <a:txBody><a:bodyPr/><a:p><a:r><a:t>BandGap</a:t></a:r></a:p></a:txBody>
+                      <a:tcPr marL="182880" marR="182880" marT="91440" marB="91440"/>
+                    </a:tc>
+                  </a:tr>
+                </a:tbl></a:graphicData></a:graphic>
+              </p:graphicFrame>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("writing-mode:vertical-rl;") && html.contains("transform:rotate(180deg);"))
+    assertTrue(html.contains("align-items:center;"))
+    assertTrue(html.contains("padding:1cqw 2cqw 1cqw 2cqw;"))
+    assertTrue(OoxmlHelper.SLIDE_DECK_CSS.contains("word-break: normal;"))
+    assertFalse(OoxmlHelper.SLIDE_DECK_CSS.contains("word-break: break-word;"))
+  }
+
+  @Test
+  fun pptxNormalizesArabicParenAndAlphaUppercaseAutoNumbersCleanly() {
+    val file = tempFolder.newFile("autonum_variants.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="Num"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="7315200" cy="3657600"/></a:xfrm></p:spPr>
+                <p:txBody>
+                  <a:bodyPr/>
+                  <a:p><a:pPr><a:buAutoNum type="arabicParenR" startAt="3"/></a:pPr><a:r><a:t>StepThree</a:t></a:r></a:p>
+                  <a:p><a:pPr><a:buAutoNum type="alphaUcPeriod"/></a:pPr><a:r><a:t>StepFour</a:t></a:r></a:p>
+                </p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("3) "))
+    assertTrue(html.contains("A. "))
+  }
+
+  @Test
+  fun pptxHandlesBodyTextRotationIndependentOfShapeBox() {
+    val file = tempFolder.newFile("body_rot.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="RotText"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="914400" y="914400"/><a:ext cx="2743200" cy="914400"/></a:xfrm></p:spPr>
+                <p:txBody>
+                  <a:bodyPr rot="5400000"/>
+                  <a:p><a:r><a:t>TiltedLabel</a:t></a:r></a:p>
+                </p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("transform:rotate(90deg);"))
+    assertTrue(html.contains("TiltedLabel"))
+  }
+
+  @Test
+  fun pptxAutoShapesCenterTextByDefaultWhileTextBoxesStayTopLeft() {
+    val file = tempFolder.newFile("autoshape_vs_txbox.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="DiagramBox"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                <p:spPr>
+                  <a:xfrm><a:off x="914400" y="914400"/><a:ext cx="2743200" cy="1371600"/></a:xfrm>
+                  <a:prstGeom prst="roundRect"/>
+                  <a:solidFill><a:srgbClr val="1E3A8A"/></a:solidFill>
+                </p:spPr>
+                <p:txBody><a:bodyPr/><a:p><a:r><a:t>P-N Junction</a:t></a:r></a:p></p:txBody>
+              </p:sp>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="3" name="NoteBox"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+                <p:spPr>
+                  <a:xfrm><a:off x="914400" y="2743200"/><a:ext cx="3657600" cy="914400"/></a:xfrm>
+                  <a:prstGeom prst="rect"/>
+                </p:spPr>
+                <p:txBody><a:bodyPr/><a:p><a:r><a:t>LeftAlignedNote</a:t></a:r></a:p></p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("sp sp-dark-fill sp-ctr"))
+    assertTrue(html.contains("text-align:center") && html.contains("P-N Junction"))
+    assertTrue(html.contains("text-align:left") && html.contains("LeftAlignedNote"))
+  }
+
+  @Test
+  fun pptxCentersOverflowingNoWrapLabelsSymmetricallyAndRendersStructuredOmmlFractions() {
+    val file = tempFolder.newFile("nowrap_and_omml.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                 xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"
+                 xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="TightLabel"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="3657600" y="914400"/><a:ext cx="914400" cy="457200"/></a:xfrm></p:spPr>
+                <p:txBody>
+                  <a:bodyPr wrap="none"/>
+                  <a:p><a:pPr algn="ctr"/><a:r><a:t>Centered Wide Label</a:t></a:r></a:p>
+                </p:txBody>
+              </p:sp>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="3" name="Formula"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="914400" y="2286000"/><a:ext cx="6400800" cy="914400"/></a:xfrm></p:spPr>
+                <p:txBody>
+                  <a:bodyPr/>
+                  <a:p>
+                    <m:oMath>
+                      <m:f>
+                        <m:num><m:sSub><m:e><m:r><m:t>I</m:t></m:r></m:e><m:sub><m:r><m:t>C</m:t></m:r></m:sub></m:sSub></m:num>
+                        <m:den><m:sSub><m:e><m:r><m:t>I</m:t></m:r></m:e><m:sub><m:r><m:t>B</m:t></m:r></m:sub></m:sSub></m:den>
+                      </m:f>
+                    </m:oMath>
+                    <mc:AlternateContent>
+                      <mc:Choice Requires="unsupported"/>
+                      <mc:Fallback><a:r><a:t> = Beta</a:t></a:r></mc:Fallback>
+                    </mc:AlternateContent>
+                  </a:p>
+                </p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("display:flex;justify-content:center;white-space:nowrap;"))
+    assertTrue(html.contains("I<sub class=\"sp-sub\">C</sub>/I<sub class=\"sp-sub\">B</sub>"))
+    assertTrue(html.contains(" = Beta"))
+  }
+
+  @Test
+  fun pptxLoadsSlideMasterSpecificThemeAndInheritsCtrTitleFromMasterTitle() {
+    val file = tempFolder.newFile("master_theme_and_ctrtitle.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/_rels/slide1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/theme/theme1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <a:themeElements><a:clrScheme name="CustomMaster">
+              <a:dk1><a:srgbClr val="112233"/></a:dk1>
+              <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+              <a:accent1><a:srgbClr val="8B1E3F"/></a:accent1>
+            </a:clrScheme></a:themeElements>
+          </a:theme>""",
+      )
+      put(
+        "ppt/slideMasters/slideMaster1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="MasterTitle"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+                <p:spPr><a:xfrm><a:off x="914400" y="1371600"/><a:ext cx="7315200" cy="1371600"/></a:xfrm></p:spPr>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sldMaster>""",
+      )
+      put(
+        "ppt/slideLayouts/slideLayout1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="2" name="CoverTitle"/><p:cNvSpPr/><p:nvPr><p:ph type="ctrTitle"/></p:nvPr></p:nvSpPr>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sldLayout>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:sp>
+                <p:nvSpPr><p:cNvPr id="3" name="SlideTitle"/><p:cNvSpPr/><p:nvPr><p:ph type="ctrTitle"/></p:nvPr></p:nvSpPr>
+                <p:txBody><a:bodyPr/><a:p><a:r><a:rPr><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:rPr><a:t>Semiconductors</a:t></a:r></a:p></p:txBody>
+              </p:sp>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("#8B1E3F"))
+    assertTrue(html.contains("left:10%;top:20%;"))
+  }
+
+  @Test
+  fun pptxRendersSmartArtDiagramDrawingShapesInsideGraphicFrame() {
+    val file = tempFolder.newFile("smartart_diagram.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/_rels/slide1.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="../diagrams/data1.xml"/>
+            <Relationship Id="rId3" Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" Target="../diagrams/drawing1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/diagrams/drawing1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <dsp:drawing xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <dsp:spTree>
+              <dsp:sp>
+                <dsp:nvSpPr><dsp:cNvPr id="1" name="Node1"/><dsp:cNvSpPr/></dsp:nvSpPr>
+                <dsp:spPr>
+                  <a:xfrm><a:off x="0" y="0"/><a:ext cx="2743200" cy="1371600"/></a:xfrm>
+                  <a:prstGeom prst="roundRect"/>
+                  <a:solidFill><a:srgbClr val="2563EB"/></a:solidFill>
+                </dsp:spPr>
+                <dsp:txBody><a:bodyPr/><a:p><a:r><a:t>SmartArtNodeAlpha</a:t></a:r></a:p></dsp:txBody>
+              </dsp:sp>
+            </dsp:spTree>
+          </dsp:drawing>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                 xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"
+                 xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:cSld><p:spTree>
+              <p:graphicFrame>
+                <p:nvGraphicFramePr><p:cNvPr id="5" name="Diagram"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+                <p:xfrm><a:off x="914400" y="1371600"/><a:ext cx="5486400" cy="2743200"/></p:xfrm>
+                <a:graphic><a:graphicData><dgm:relIds r:dm="rId2"/></a:graphicData></a:graphic>
+              </p:graphicFrame>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("SmartArtNodeAlpha"))
+    assertTrue(html.contains("left:10%;top:20%;"))
+  }
+
+  @Test
+  fun pptxRespectsTableFirstRowZeroFlagWithoutForcingBoldHeaderBackground() {
+    val file = tempFolder.newFile("table_no_header.pptx")
+    ZipOutputStream(file.outputStream()).use { zos ->
+      fun put(name: String, content: String) {
+        zos.putNextEntry(ZipEntry(name))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+      }
+      put(
+        "ppt/presentation.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+            <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+            <p:sldSz cx="9144000" cy="6858000"/>
+          </p:presentation>""",
+      )
+      put(
+        "ppt/_rels/presentation.xml.rels",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+          </Relationships>""",
+      )
+      put(
+        "ppt/slides/slide1.xml",
+        """<?xml version="1.0" encoding="UTF-8"?>
+          <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+            <p:cSld><p:spTree>
+              <p:graphicFrame>
+                <p:nvGraphicFramePr><p:cNvPr id="3" name="PlainTbl"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>
+                <p:xfrm><a:off x="914400" y="914400"/><a:ext cx="5486400" cy="1828800"/></p:xfrm>
+                <a:graphic><a:graphicData><a:tbl>
+                  <a:tblPr firstRow="0"/>
+                  <a:tblGrid><a:gridCol w="5486400"/></a:tblGrid>
+                  <a:tr h="914400"><a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:t>PlainDataCell</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+                </a:tbl></a:graphicData></a:graphic>
+              </p:graphicFrame>
+            </p:spTree></p:cSld>
+          </p:sld>""",
+      )
+    }
+
+    val html = PptxToHtml.compile(file).render(ReadingMode.WHITE)
+    assertTrue(html.contains("PlainDataCell"))
+    assertFalse(html.contains("background:#e2e8f0;"))
+    assertTrue(html.contains("overflow:visible;"))
+  }
 }
